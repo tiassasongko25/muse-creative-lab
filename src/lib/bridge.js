@@ -1,0 +1,569 @@
+import { createClient } from "@supabase/supabase-js";
+
+export const APP_NAME = "Muse Creative Lab";
+export const APP_TAGLINE = "Agentic UGC Studio";
+export const OWNER_DISPLAY_NAME = "Pak Bos Tias";
+
+export const SUPABASE_URL = "https://ixirwysinvevhhrgcida.supabase.co";
+export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_bQNqWf7LxrgDCiv4yAnnYw_dMSTDPJ_";
+export const BRIDGE_URL = `${SUPABASE_URL}/functions/v1/bridge`;
+
+export const TOKEN_KEY = "bridge_owner_token";
+export const DISMISSED_KEY = "bridge_dismissed_alerts_v3";
+export const PUSH_ENABLED_KEY = "bridge_push_enabled_v3";
+export const SOUND_ENABLED_KEY = "bridge_sound_enabled_v3";
+export const LAST_SEEN_KEY = "bridge_last_seen_v3";
+export const UI_PREFS_KEY = "bridge_ui_prefs_v3";
+
+export const STALL_MINUTES = 5;
+export const STALL_WINDOW_MINUTES = 90;
+export const TYPING_WINDOW_MINUTES = 3.5;
+
+export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+  },
+});
+
+export const MENTION_OPTIONS = [
+  { handle: "@semua", recipient: "semua", hint: "Kirim ke seluruh tim" },
+  { handle: "@Manager", recipient: "Manager", hint: "Koordinator Produksi" },
+  { handle: "@RnD", recipient: "RnD", hint: "Riset Angle & Hook" },
+  { handle: "@Eksekusi", recipient: "Eksekusi", hint: "Penulis Naskah & Visual" },
+  { handle: "@QA", recipient: "QA", hint: "Kurator & Audit Klaim" },
+];
+
+export const AGENTS = [
+  {
+    name: "Manager",
+    division: "Creative Producer & Koordinator",
+    specialty: "Alur & Keputusan Ringan",
+    desc: "Mengatur estafet kerja antar agen, menyetujui brief riset, dan mengirim ringkasan akhir UGC ke Pak Bos Tias.",
+  },
+  {
+    name: "RnD",
+    division: "Riset Produk & Strategi Hook",
+    specialty: "Angle, Hook & Batas Klaim",
+    desc: "Menggali pain point audiens, merancang 3 variasi hook pembuka, serta memetakan klaim terlarang dan data produk yang belum ada.",
+  },
+  {
+    name: "Eksekusi",
+    division: "Penulis Naskah & Prompt Visual",
+    specialty: "Storyboard & Shotlist UGC",
+    desc: "Menerjemahkan brief menjadi draf naskah voice-over, adegan per detik, caption afiliasi, dan log prompt visual tanpa publish.",
+  },
+  {
+    name: "QA",
+    division: "Kurator Kualitas & Kepatuhan",
+    specialty: "Audit Klaim & Disclosure",
+    desc: "Menguji kelayakan naskah UGC dengan checklist ketat, memastikan disclosure #affiliate jelas, dan memutuskan lolos atau revisi.",
+  },
+];
+
+export function formatDisplayName(name) {
+  if (!name) return "-";
+  if (name === "Owner") return OWNER_DISPLAY_NAME;
+  return name;
+}
+
+export function parseMentionRecipient(text, fallback = "semua") {
+  const raw = text || "";
+  const match = raw.match(/@(semua|manager|rnd|eksekusi|qa)\b/i);
+  if (!match) return { recipient: fallback, explicit: false };
+  const key = match[1].toLowerCase();
+  const map = {
+    semua: "semua",
+    manager: "Manager",
+    rnd: "RnD",
+    eksekusi: "Eksekusi",
+    qa: "QA",
+  };
+  return { recipient: map[key] || fallback, explicit: true };
+}
+
+export function formatBillionTokens(rawVal) {
+  if (rawVal === null || rawVal === undefined) return { label: "-", numericB: null };
+  const str = String(rawVal).trim();
+  if (!str || str === "-") return { label: "-", numericB: null };
+
+  // Already has B suffix like "31B"
+  const matchB = str.match(/^(\d+(?:[.,]\d+)?)\s*b\b/i);
+  if (matchB) {
+    const num = parseFloat(matchB[1].replace(",", "."));
+    return { label: `${num}B Token`, numericB: num };
+  }
+
+  // Raw large number like 31000000000 -> 31B
+  const digitsOnly = str.replace(/[\s._,]/g, "");
+  if (/^\d+$/.test(digitsOnly)) {
+    const num = Number(digitsOnly);
+    if (num >= 1_000_000_000) {
+      const bVal = num / 1_000_000_000;
+      const formatted = Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
+      return { label: `${formatted}B Token`, numericB: bVal };
+    }
+    if (num >= 1_000_000) {
+      const mVal = (num / 1_000_000).toFixed(1);
+      return { label: `${mVal}M Token`, numericB: num / 1_000_000_000 };
+    }
+    return { label: `${num} Token`, numericB: num / 1_000_000_000 };
+  }
+
+  return { label: str, numericB: null };
+}
+
+function parsePercentNumber(rawVal) {
+  if (!rawVal || rawVal === "-") return null;
+  const str = String(rawVal).trim();
+  const m = str.match(/(\d+(?:[.,]\d+)?)/);
+  if (!m) return null;
+  const val = parseFloat(m[1].replace(",", "."));
+  if (Number.isNaN(val)) return null;
+  return Math.max(0, Math.min(100, val));
+}
+
+export function extractAgentTelemetry(messages, agentName) {
+  const fromAgent = messages.filter((m) => m.sender === agentName);
+  let skills = null;
+  let rawUsed = null;
+  let rawTokenLeft = null;
+  let rawLimitLeft = null;
+  let resetNote = "";
+
+  for (let i = fromAgent.length - 1; i >= 0; i -= 1) {
+    const body = fromAgent[i].body || "";
+    if (!skills) {
+      const mSkill = body.match(/\[SKILLS:\s*([^\]]+)\]/i);
+      if (mSkill) {
+        const list = mSkill[1]
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s && s !== "-");
+        if (list.length > 0) skills = list;
+      }
+    }
+    if (!rawUsed || !rawTokenLeft || !rawLimitLeft) {
+      const mUsed = body.match(/token[_ ]?terpakai\s*[:=]\s*([^,;\n\]]+)/i);
+      const mLeft = body.match(/sisa[_ ]?token\s*[:=]\s*([^,;\n\]]+)/i);
+      const mLim = body.match(/sisa[_ ]?limit\s*[:=]\s*([^,;\n\]]+)/i);
+      if (mUsed && !rawUsed) rawUsed = mUsed[1].trim();
+      if (mLeft && !rawTokenLeft) rawTokenLeft = mLeft[1].trim();
+      if (mLim && !rawLimitLeft) {
+        rawLimitLeft = mLim[1].trim();
+        const resetMatch = rawLimitLeft.match(/\(([^)]+)\)/);
+        if (resetMatch) resetNote = resetMatch[1];
+      }
+    }
+  }
+
+  const usedPct = parsePercentNumber(rawUsed);
+  const leftPctFromRaw = parsePercentNumber(rawLimitLeft);
+  const computedUsedPct =
+    usedPct !== null
+      ? usedPct
+      : leftPctFromRaw !== null
+        ? Math.max(0, 100 - leftPctFromRaw)
+        : null;
+  const computedLeftPct =
+    leftPctFromRaw !== null
+      ? leftPctFromRaw
+      : computedUsedPct !== null
+        ? Math.max(0, 100 - computedUsedPct)
+        : null;
+
+  const tokenInfo = formatBillionTokens(rawTokenLeft);
+
+  return {
+    hasTelemetry: computedUsedPct !== null || tokenInfo.label !== "-",
+    usedPct: computedUsedPct,
+    leftPct: computedLeftPct,
+    resetNote,
+    tokenLeftLabel: tokenInfo.label,
+    tokenNumericB: tokenInfo.numericB,
+    skills: skills || [],
+    messageCount: fromAgent.length,
+  };
+}
+
+export function formatTimeWIB(iso) {
+  return (
+    new Date(iso).toLocaleTimeString("id-ID", {
+      timeZone: "Asia/Jakarta",
+      hour: "2-digit",
+      minute: "2-digit",
+    }) + " WIB"
+  );
+}
+
+export function formatDateTimeWIB(iso) {
+  return (
+    new Date(iso).toLocaleString("id-ID", {
+      timeZone: "Asia/Jakarta",
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    }) + " WIB"
+  );
+}
+
+export function formatDurationShort(ms) {
+  if (ms === null || ms === undefined || ms < 0) return "-";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}d`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}d` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}j ${remMins}m`;
+}
+
+export const REACTION_EMOJIS = ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F525}", "\u{1F44F}", "\u{1F914}"];
+
+export function isReactionMessage(m) {
+  return /^\[REACT:\s*#\d+\]/i.test((m.body || "").trim());
+}
+
+export function isStatusMessage(m) {
+  const b = (m.body || "").trim();
+  const tid = (m.task_id || "").trim();
+  return (
+    /^\[(STATUS|LOG)\b/i.test(b) ||
+    /^(METRICS|METRIKS)$/i.test(tid) ||
+    isReactionMessage(m)
+  );
+}
+
+// Hides the [OBROLAN] marker that the web adds so agents know a #general message is casual chat, not a task
+export function cleanBody(body) {
+  return (body || "").replace(/^\[OBROLAN\]\s*/i, "");
+}
+
+// Returns [{emoji, senders[]}] per target message id. Latest reaction per sender wins; "-" removes it.
+export function computeReactions(messages) {
+  const bySenderMap = {};
+  messages.forEach((m) => {
+    const r = (m.body || "").trim().match(/^\[REACT:\s*#(\d+)\]\s*(\S+)/i);
+    if (!r) return;
+    const target = Number(r[1]);
+    if (!bySenderMap[target]) bySenderMap[target] = {};
+    if (r[2] === "-") delete bySenderMap[target][m.sender];
+    else bySenderMap[target][m.sender] = r[2];
+  });
+  const out = {};
+  Object.entries(bySenderMap).forEach(([target, bySender]) => {
+    const groups = {};
+    Object.entries(bySender).forEach(([sender, emoji]) => {
+      (groups[emoji] = groups[emoji] || []).push(sender);
+    });
+    out[target] = Object.entries(groups).map(([emoji, senders]) => ({ emoji, senders }));
+  });
+  return out;
+}
+
+// Owner decision that answers a given message id: [KEPUTUSAN: X] [RE: #id] ...
+export function findDecision(messages, msgId) {
+  const re = new RegExp(`^\\[KEPUTUSAN[^\\]]*\\]\\s*\\[RE:\\s*#${msgId}\\]`, "i");
+  return messages.find((m) => m.sender === "Owner" && re.test((m.body || "").trim())) || null;
+}
+
+export function decisionLabel(m) {
+  const b = (m.body || "").toUpperCase();
+  if (b.includes("TIDAK SETUJU")) return "Tidak Setuju";
+  if (b.includes("PERLU PENYESUAIAN")) return "Perlu Penyesuaian";
+  if (b.includes("SETUJU")) return "Setuju";
+  if (b.includes("LANJUT JADI TASK")) return "Dijadikan Task";
+  if (b.includes("TIDAK DIJADIKAN TASK")) return "Cukup Obrolan";
+  return "Sudah diputuskan";
+}
+
+export function isOwnerApprovalRequest(m) {
+  return (
+    m.sender !== "Owner" &&
+    m.recipient === "Owner" &&
+    /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test((m.body || "").trim())
+  );
+}
+
+export function isProposalMessage(m) {
+  return m.sender !== "Owner" && /^\[USUL-TASK\]/i.test((m.body || "").trim());
+}
+
+export function isApprovalMessage(m) {
+  if (m.sender === "Owner") return false;
+  const b = (m.body || "").trim();
+  return (
+    /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(b) ||
+    /needs review|perlu persetujuan owner/i.test(b)
+  );
+}
+
+export function isUgcDraftMessage(m) {
+  if (m.sender !== "Eksekusi") return false;
+  const b = m.body || "";
+  return b.length > 220 || /scene\s*1|storyboard|naskah|hook/i.test(b);
+}
+
+// Strict whitelist + system blacklist so CLI flags like "--task-id" never spawn fake projects
+export function isProjectTaskId(tid) {
+  if (!tid || typeof tid !== "string") return false;
+  const clean = tid.trim();
+  if (!clean) return false;
+  // Must start with alphanumeric, contain only alphanumeric/-/_ (2-40 chars); rejects "--task-id", "-t", spaces
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/.test(clean)) return false;
+  if (/^(GENERAL|METRICS|METRIKS|STATUS|LOG|NULL|NONE|UNDEFINED|TASK|TASK-ID|TASK_ID)$/i.test(clean)) {
+    return false;
+  }
+  if (/^(ATURAN|METRIC|METRIK|SETUP|UPDATE)-/i.test(clean)) return false;
+  return true;
+}
+
+export function isDoneMessage(m) {
+  const b = (m.body || "").toLowerCase();
+  return (
+    m.sender === "Manager" &&
+    (b.includes("lolos qa") ||
+      b.includes("alur tes selesai") ||
+      b.includes("selesai sampai tahap qa"))
+  );
+}
+
+export function computeProjects(messages) {
+  const map = new Map();
+  messages.forEach((m) => {
+    if (!isProjectTaskId(m.task_id)) return;
+    const tid = m.task_id.trim();
+    if (!map.has(tid)) {
+      map.set(tid, {
+        id: tid,
+        messages: [],
+        chatMessages: [],
+        statusMessages: [],
+        rolesDone: { RnD: false, Manager: false, Eksekusi: false, QA: false },
+        roleFirstTime: { RnD: null, Manager: null, Eksekusi: null, QA: null },
+        startTimeIso: m.created_at,
+        doneTimeIso: null,
+        isDone: false,
+        lastMessage: null,
+        titleSnippet: "",
+      });
+    }
+    const p = map.get(tid);
+    p.messages.push(m);
+    if (isStatusMessage(m)) {
+      p.statusMessages.push(m);
+    } else {
+      p.chatMessages.push(m);
+    }
+    if (!p.titleSnippet && !isStatusMessage(m)) {
+      const cleaned = (m.body || "").replace(/^(\[[^\]]+\]\s*)+/, "").trim();
+      p.titleSnippet = cleaned.length > 88 ? `${cleaned.slice(0, 88)}...` : cleaned;
+    }
+    if (Object.prototype.hasOwnProperty.call(p.rolesDone, m.sender) && !isStatusMessage(m)) {
+      p.rolesDone[m.sender] = true;
+      if (!p.roleFirstTime[m.sender]) {
+        p.roleFirstTime[m.sender] = m.created_at;
+      }
+    }
+    if (isDoneMessage(m)) {
+      p.isDone = true;
+      p.doneTimeIso = m.created_at;
+    }
+    p.lastMessage = m;
+  });
+
+  // Compute step timing series for each project
+  return Array.from(map.values())
+    .map((p) => {
+      const t0 = new Date(p.startTimeIso).getTime();
+      const orderedRoles = ["RnD", "Manager", "Eksekusi", "QA"];
+      let prevTime = t0;
+
+      const stepTimings = orderedRoles.map((role) => {
+        const doneIso = p.roleFirstTime[role];
+        if (!doneIso) {
+          return {
+            role,
+            done: false,
+            timeLabel: "-",
+            durationMs: null,
+            durationLabel: "Menunggu",
+            elapsedMin: null,
+          };
+        }
+        const tRole = new Date(doneIso).getTime();
+        const stepMs = Math.max(5000, tRole - prevTime);
+        const elapsedMin = Math.max(0.2, (tRole - t0) / 60000);
+        if (tRole > prevTime) prevTime = tRole;
+
+        return {
+          role,
+          done: true,
+          timeLabel: formatTimeWIB(doneIso).replace(" WIB", ""),
+          durationMs: stepMs,
+          durationLabel: formatDurationShort(stepMs),
+          elapsedMin: Number(elapsedMin.toFixed(1)),
+        };
+      });
+
+      const endMs = p.doneTimeIso
+        ? new Date(p.doneTimeIso).getTime()
+        : p.lastMessage
+          ? new Date(p.lastMessage.created_at).getTime()
+          : t0;
+      const totalDurationLabel = formatDurationShort(Math.max(0, endMs - t0));
+
+      return {
+        ...p,
+        stepTimings,
+        totalDurationLabel,
+      };
+    })
+    .sort((a, b) => (b.lastMessage ? b.lastMessage.id : 0) - (a.lastMessage ? a.lastMessage.id : 0));
+}
+
+// Detect which agents are currently "typing / working" in a given channel
+export function computeTypingAgents(messages, isGeneral, projectId) {
+  const now = Date.now();
+  const maxAgeMs = TYPING_WINDOW_MINUTES * 60 * 1000;
+
+  const relevant = messages.filter((m) => {
+    if (isGeneral) return !isProjectTaskId(m.task_id) && !/^(METRICS|METRIKS)$/i.test(m.task_id || "");
+    return (m.task_id || "").trim() === projectId;
+  });
+
+  if (relevant.length === 0) return [];
+
+  const typingMap = new Map();
+
+  relevant.forEach((m) => {
+    if (isReactionMessage(m)) return;
+    const age = now - new Date(m.created_at).getTime();
+    if (age > maxAgeMs) return;
+
+    if (isStatusMessage(m) && /diterima|sedang|mengerjakan/i.test(m.body || "")) {
+      typingMap.set(m.sender, `${m.sender} sedang mengerjakan tugas...`);
+    } else if (m.sender === "Owner") {
+      if (m.recipient === "semua") {
+        ["Manager", "RnD", "Eksekusi", "QA"].forEach((ag) => {
+          typingMap.set(ag, `${ag} sedang menyiapkan balasan...`);
+        });
+      } else if (m.recipient && m.recipient !== "Owner") {
+        typingMap.set(m.recipient, `${m.recipient} sedang mengetik...`);
+      }
+    } else if (!isStatusMessage(m)) {
+      // Agent already replied with actual chat message -> remove typing state for that agent!
+      typingMap.delete(m.sender);
+      // If an agent handed off to another agent in a project, mark recipient as working
+      if (!isGeneral && m.recipient && m.recipient !== "Owner" && m.recipient !== "semua" && !isDoneMessage(m)) {
+        typingMap.set(m.recipient, `${m.recipient} sedang memproses operan dari ${m.sender}...`);
+      }
+    }
+  });
+
+  return Array.from(typingMap.entries()).map(([agent, label]) => ({ agent, label }));
+}
+
+export function computeAlerts(messages, projects, dismissedSet) {
+  const alerts = [];
+  const now = Date.now();
+
+  messages.forEach((m) => {
+    if (!isApprovalMessage(m)) return;
+    const key = `msg-${m.id}`;
+    if (dismissedSet.has(key)) return;
+    if (findDecision(messages, m.id)) return;
+    alerts.push({
+      key,
+      type: "approval",
+      projectId: isProjectTaskId(m.task_id) ? m.task_id.trim() : null,
+      agent: m.sender,
+      title: `Perlu Approval ${OWNER_DISPLAY_NAME} dari ${m.sender}${m.task_id ? ` (${m.task_id})` : ""}`,
+      desc: (m.body || "").slice(0, 150),
+      timeIso: m.created_at,
+      msgId: m.id,
+    });
+  });
+
+  projects.forEach((p) => {
+    if (p.isDone || !p.lastMessage) return;
+    const last = p.lastMessage;
+    const ageMin = (now - new Date(last.created_at).getTime()) / 60000;
+    if (ageMin < STALL_MINUTES || ageMin > STALL_WINDOW_MINUTES) return;
+
+    const targetAgent = isStatusMessage(last) ? last.sender : last.recipient;
+    if (!AGENTS.some((a) => a.name === targetAgent)) return;
+
+    const key = `stall-${p.id}-${last.id}`;
+    if (dismissedSet.has(key)) return;
+
+    alerts.push({
+      key,
+      type: "stall",
+      projectId: p.id,
+      agent: targetAgent,
+      title: `${targetAgent} terhenti lebih dari ${Math.floor(ageMin)} menit di #${p.id}`,
+      desc: `Belum ada lanjutan setelah pesan #${last.id}. Cek layar Needs review (Allow/Deny) di chat utama akun ${targetAgent}.`,
+      timeIso: last.created_at,
+      msgId: last.id,
+    });
+  });
+
+  return alerts.sort(
+    (a, b) => new Date(b.timeIso).getTime() - new Date(a.timeIso).getTime()
+  );
+}
+
+export async function fetchMessages(limit = 250) {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/messages?select=id,sender,recipient,body,task_id,created_at&order=id.desc&limit=${limit}`,
+    {
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+      },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? data.reverse() : [];
+}
+
+export async function postBridgeMessage(recipient, body, taskId) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return {
+      ok: false,
+      needToken: true,
+      error: `Isi dan simpan Token ${OWNER_DISPLAY_NAME} dulu di Sesi ${OWNER_DISPLAY_NAME}.`,
+    };
+  }
+  try {
+    const res = await fetch(`${BRIDGE_URL}/post`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        recipient,
+        body,
+        task_id: taskId || null,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `Gagal terkirim: ${data.error || `HTTP ${res.status}`}. Periksa Token ${OWNER_DISPLAY_NAME}.`,
+      };
+    }
+    return { ok: true, id: data.id };
+  } catch {
+    return { ok: false, error: "Gagal terkirim: tidak bisa menghubungi Edge Function bridge." };
+  }
+}

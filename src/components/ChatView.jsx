@@ -1,0 +1,637 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  RefreshCw,
+  Send,
+  Search,
+  Plus,
+  Check,
+  Volume2,
+  VolumeX,
+  Paperclip,
+  X,
+  FileText,
+  Image as ImageIcon,
+  Copy,
+} from "lucide-react";
+import {
+  OWNER_DISPLAY_NAME,
+  MENTION_OPTIONS,
+  formatDisplayName,
+  parseMentionRecipient,
+  isStatusMessage,
+  isProjectTaskId,
+  computeTypingAgents,
+  computeReactions,
+} from "../lib/bridge";
+import {
+  ACCEPT_ATTR,
+  MAX_ATTACHMENTS,
+  BUCKET_SQL,
+  prepareAttachment,
+  buildAttachmentBlock,
+} from "../lib/attachments";
+import { ROLE_AVATARS } from "../lib/avatars";
+import MessageBubble from "./MessageBubble";
+
+export default function ChatView({
+  isGeneral,
+  projectObj,
+  allMessages,
+  loading,
+  draftText,
+  soundEnabled,
+  onToggleSound,
+  onChangeDraft,
+  onSendMessage,
+  onRefresh,
+  onOpenNewProject,
+  onReact,
+  onDecideApproval,
+  onProposalDecision,
+}) {
+  const [roleFilter, setRoleFilter] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [showStatusLogs, setShowStatusLogs] = useState(false);
+  const [expandedIds, setExpandedIds] = useState({});
+  const [copiedId, setCopiedId] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState("");
+  const [mentionQuery, setMentionQuery] = useState(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [pending, setPending] = useState([]);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState("");
+  const [needBucket, setNeedBucket] = useState(false);
+  const [sqlCopied, setSqlCopied] = useState(false);
+  const feedRef = useRef(null);
+  const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const prevCountRef = useRef(0);
+
+  const fallbackRecipient = isGeneral ? "semua" : "Manager";
+  const detected = useMemo(
+    () => parseMentionRecipient(draftText, fallbackRecipient),
+    [draftText, fallbackRecipient]
+  );
+
+  const typingAgents = useMemo(
+    () => computeTypingAgents(allMessages, isGeneral, projectObj?.id),
+    [allMessages, isGeneral, projectObj?.id]
+  );
+
+  const reactionsMap = useMemo(() => computeReactions(allMessages), [allMessages]);
+
+  const filteredMentions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return MENTION_OPTIONS.filter(
+      (opt) =>
+        opt.handle.toLowerCase().includes(q) ||
+        opt.recipient.toLowerCase().includes(q) ||
+        opt.hint.toLowerCase().includes(q)
+    );
+  }, [mentionQuery]);
+
+  let visibleMessages = [];
+  if (isGeneral) {
+    visibleMessages = allMessages.filter(
+      (m) => !isProjectTaskId(m.task_id) && (showStatusLogs || !isStatusMessage(m))
+    );
+  } else if (projectObj) {
+    visibleMessages = showStatusLogs ? projectObj.messages : projectObj.chatMessages;
+  }
+
+  if (roleFilter) {
+    visibleMessages = visibleMessages.filter(
+      (m) => m.sender === roleFilter || m.recipient === roleFilter || m.recipient === "semua"
+    );
+  }
+
+  if (searchText.trim()) {
+    const q = searchText.trim().toLowerCase();
+    visibleMessages = visibleMessages.filter(
+      (m) =>
+        (m.body || "").toLowerCase().includes(q) ||
+        (m.sender || "").toLowerCase().includes(q) ||
+        formatDisplayName(m.sender).toLowerCase().includes(q) ||
+        String(m.id).includes(q)
+    );
+  }
+
+  useEffect(() => {
+    prevCountRef.current = 0;
+    setSendFeedback("");
+    setSearchText("");
+    setRoleFilter("");
+    setMentionQuery(null);
+    setPending([]);
+    setAttachError("");
+    setNeedBucket(false);
+  }, [isGeneral, projectObj?.id]);
+
+  useEffect(() => {
+    if (!feedRef.current) return;
+    if (visibleMessages.length > prevCountRef.current || typingAgents.length > 0) {
+      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    }
+    prevCountRef.current = visibleMessages.length;
+  }, [visibleMessages.length, typingAgents.length]);
+
+  function updateMentionState(val, cursorPos) {
+    const beforeCursor = val.slice(0, cursorPos);
+    const match = beforeCursor.match(/(?:^|\s)@([a-zA-Z0-9_]*)$/);
+    if (match) {
+      setMentionQuery(match[1]);
+      setMentionIndex(0);
+    } else {
+      setMentionQuery(null);
+    }
+  }
+
+  function applyMention(handle) {
+    const el = textareaRef.current;
+    const val = draftText || "";
+    const cursorPos = el ? el.selectionStart : val.length;
+    const before = val.slice(0, cursorPos);
+    const after = val.slice(cursorPos);
+
+    let nextText;
+    let nextCursor;
+    const match = before.match(/(^|\s)@([a-zA-Z0-9_]*)$/);
+    if (match) {
+      const start = cursorPos - match[2].length - 1;
+      nextText = `${val.slice(0, start)}${handle} ${after.replace(/^\s+/, "")}`;
+      nextCursor = start + handle.length + 1;
+    } else {
+      const stripped = val.replace(/^@(semua|manager|rnd|eksekusi|qa)\b\s*/i, "");
+      nextText = `${handle} ${stripped}`;
+      nextCursor = handle.length + 1;
+    }
+
+    onChangeDraft(nextText);
+    setMentionQuery(null);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  async function handleFilesChosen(e) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length === 0) return;
+    setAttachError("");
+    setNeedBucket(false);
+
+    if (pending.length + files.length > MAX_ATTACHMENTS) {
+      setAttachError(`Maksimal ${MAX_ATTACHMENTS} lampiran per pesan.`);
+      return;
+    }
+
+    setAttachBusy(true);
+    const added = [];
+    for (const file of files) {
+      const res = await prepareAttachment(file);
+      if (res.ok) {
+        added.push(res.item);
+      } else {
+        setAttachError(res.error);
+        if (res.needBucket) setNeedBucket(true);
+      }
+    }
+    setAttachBusy(false);
+    if (added.length > 0) setPending((prev) => [...prev, ...added]);
+  }
+
+  async function handleCopySql() {
+    try {
+      await navigator.clipboard.writeText(BUCKET_SQL);
+      setSqlCopied(true);
+      setTimeout(() => setSqlCopied(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }
+
+  async function handleSend() {
+    const raw = (draftText || "").trim();
+    if (!raw && pending.length === 0) {
+      setSendFeedback("Pesan masih kosong.");
+      return;
+    }
+    const recipient = detected.recipient;
+    const tid = isGeneral ? null : projectObj.id;
+    const blocks = pending.map(buildAttachmentBlock).join("\n");
+    const core = raw && blocks ? `${raw}\n${blocks}` : raw || blocks;
+
+    let finalBody = core;
+    if (tid) {
+      if (!/^\[TUGAS:/i.test(core)) {
+        finalBody = `[TUGAS: ${tid}] [DARI: Owner] [UNTUK: ${recipient}] ${core}`;
+      }
+    } else {
+      // Marker so agents know this is casual chat in #general, not a task
+      finalBody = `[OBROLAN] ${core}`;
+    }
+
+    setSending(true);
+    setSendFeedback(`Mengirim ke ${recipient}...`);
+    const res = await onSendMessage(recipient, finalBody, tid);
+    setSending(false);
+    if (res.ok) {
+      onChangeDraft("");
+      setPending([]);
+      setAttachError("");
+      setMentionQuery(null);
+      setSendFeedback(`Terkirim ke ${recipient} sebagai pesan #${res.id}.`);
+    } else {
+      setSendFeedback(res.error);
+    }
+  }
+
+  async function handleCopyDraft(id, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }
+
+  function toggleExpand(id) {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Sticky Header */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E4E1DA] bg-white px-4 py-3.5 sm:px-6">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2 className="truncate text-base font-bold text-[#1A1917]">
+              {isGeneral ? "# general" : `# ${projectObj.id}`}
+            </h2>
+            {!isGeneral && projectObj?.isDone && (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Lolos Audit QA
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-[#5E5A53]">
+            {isGeneral
+              ? "Obrolan santai dengan kru Muse. Pesan di sini tidak otomatis jadi task."
+              : projectObj.titleSnippet || `Ruang produksi khusus project ${projectObj.id}`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!isGeneral && projectObj && (
+            <div className="hidden items-center gap-1.5 xl:flex">
+              {["RnD", "Manager", "Eksekusi", "QA"].map((role, i) => {
+                const done = projectObj.rolesDone[role];
+                return (
+                  <span
+                    key={role}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      done ? "bg-[#EDF5F1] text-[#1E6B52]" : "bg-[#F1EFE9] text-[#5E5A53]"
+                    }`}
+                  >
+                    {done && <Check className="h-3 w-3" />}
+                    {i + 1}. {role}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {isGeneral && (
+            <button
+              type="button"
+              onClick={onOpenNewProject}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#1E6B52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#16533F]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Racik Brief Baru</span>
+            </button>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7A756C]" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Cari pesan..."
+              aria-label="Cari isi pesan"
+              className="min-h-9 w-36 rounded-md border border-[#CFCBC2] bg-white pl-8 pr-2.5 text-xs text-[#1A1917] sm:w-44"
+            />
+          </div>
+
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            aria-label="Filter peran"
+            className="min-h-9 rounded-md border border-[#CFCBC2] bg-white px-2.5 text-xs text-[#1A1917]"
+          >
+            <option value="">Semua Peran</option>
+            <option value="Owner">{OWNER_DISPLAY_NAME}</option>
+            <option value="Manager">Manager</option>
+            <option value="RnD">RnD</option>
+            <option value="Eksekusi">Eksekusi</option>
+            <option value="QA">QA</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={onToggleSound}
+            title={soundEnabled ? "Suara notifikasi aktif" : "Suara notifikasi bisu"}
+            aria-label={soundEnabled ? "Matikan suara notifikasi" : "Nyalakan suara notifikasi"}
+            className="inline-flex min-h-9 items-center gap-1 rounded-md border border-[#CFCBC2] bg-white px-2.5 text-xs font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-3.5 w-3.5 text-[#1E6B52]" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-[#7A756C]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-label="Muat ulang pesan"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-[#CFCBC2] bg-white px-2.5 text-xs font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Muat Ulang</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Chat feed: Pak Bos Tias on the left, agents on the right */}
+      <div ref={feedRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6 lg:px-10">
+        {loading && visibleMessages.length === 0 ? (
+          <div className="mx-auto max-w-2xl rounded-xl border border-[#E4E1DA] bg-white p-8 text-center text-sm text-[#5E5A53]">
+            Memuat percakapan studio...
+          </div>
+        ) : visibleMessages.length === 0 ? (
+          <div className="mx-auto max-w-2xl rounded-xl border border-dashed border-[#CFCBC2] bg-white p-8 text-center text-sm text-[#5E5A53]">
+            {searchText || roleFilter
+              ? "Tidak ada pesan yang cocok dengan filter pencarian."
+              : "Belum ada percakapan di ruang ini. Ketik @semua atau @Manager untuk memulai."}
+          </div>
+        ) : (
+          visibleMessages.map((m) => (
+            <MessageBubble
+              key={m.id}
+              m={m}
+              allMessages={allMessages}
+              reactions={reactionsMap[m.id] || []}
+              expanded={Boolean(expandedIds[m.id])}
+              onToggleExpand={toggleExpand}
+              copied={copiedId === m.id}
+              onCopy={handleCopyDraft}
+              onReact={onReact}
+              onDecideApproval={onDecideApproval}
+              onProposalDecision={onProposalDecision}
+            />
+          ))
+        )}
+
+        {typingAgents.length > 0 && (
+          <div className="space-y-2.5 pt-1" aria-live="polite">
+            {typingAgents.slice(0, 2).map((item) => {
+              const av = ROLE_AVATARS[item.agent];
+              return (
+                <div key={item.agent} className="flex items-center justify-end gap-3">
+                  <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-tr-xs border border-[#E4E1DA] bg-white px-4 py-2.5">
+                    <span className="text-xs font-medium text-[#5E5A53]">{item.label}</span>
+                    <span className="inline-flex items-center gap-1" aria-hidden="true">
+                      <span className="typing-dot-1 h-1.5 w-1.5 rounded-full bg-[#1E6B52]" />
+                      <span className="typing-dot-2 h-1.5 w-1.5 rounded-full bg-[#1E6B52]" />
+                      <span className="typing-dot-3 h-1.5 w-1.5 rounded-full bg-[#1E6B52]" />
+                    </span>
+                  </div>
+                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-[#E4E1DA] bg-white">
+                    {av ? (
+                      <img src={av} alt={`Avatar ${item.agent}`} width={36} height={36} className="h-full w-full object-cover" />
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Composer */}
+      <div className="relative shrink-0 border-t border-[#E4E1DA] bg-white px-4 py-3 sm:px-6">
+        {filteredMentions.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="Pilih agen yang ingin di-mention"
+            className="absolute bottom-full left-4 z-30 mb-2 w-72 overflow-hidden rounded-lg border border-[#CFCBC2] bg-white shadow-lg sm:left-6"
+          >
+            <div className="border-b border-[#E4E1DA] bg-[#F7F6F2] px-3 py-1.5 text-[11px] font-semibold text-[#5E5A53]">
+              Pilih tujuan @mention
+            </div>
+            {filteredMentions.map((opt, idx) => (
+              <button
+                key={opt.handle}
+                type="button"
+                role="option"
+                aria-selected={idx === mentionIndex}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMention(opt.handle);
+                }}
+                className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs ${
+                  idx === mentionIndex ? "bg-[#EDF5F1] text-[#1E6B52]" : "text-[#1A1917] hover:bg-[#F7F6F2]"
+                }`}
+              >
+                <span className="font-mono font-semibold">{opt.handle}</span>
+                <span className="text-[11px] text-[#5E5A53]">{opt.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E5A53]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <strong className="text-[#1A1917]">{OWNER_DISPLAY_NAME}</strong>
+            <span className="text-[#7A756C]">{"\u2022"}</span>
+            <span className="rounded bg-[#EDF5F1] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E6B52]">
+              Tujuan: {detected.recipient}
+            </span>
+            {isGeneral ? (
+              <span className="rounded bg-[#F1EFE9] px-2 py-0.5 text-[11px] font-semibold text-[#5E5A53]">
+                Mode obrolan (bukan task)
+              </span>
+            ) : (
+              projectObj && (
+                <span className="rounded bg-[#F1EFE9] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#5E5A53]">
+                  Task ID: {projectObj.id}
+                </span>
+              )
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {MENTION_OPTIONS.map((opt) => (
+              <button
+                key={opt.handle}
+                type="button"
+                onClick={() => applyMention(opt.handle)}
+                className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                  detected.explicit && detected.recipient === opt.recipient
+                    ? "border-[#1E6B52] bg-[#EDF5F1] font-semibold text-[#1E6B52]"
+                    : "border-[#E4E1DA] bg-[#F7F6F2] text-[#5E5A53] hover:border-[#1E6B52] hover:text-[#1E6B52]"
+                }`}
+              >
+                {opt.handle}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {(pending.length > 0 || attachBusy) && (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {pending.map((a, i) => (
+              <span
+                key={`${a.name}-${i}`}
+                className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-[#E4E1DA] bg-[#F7F6F2] py-1 pl-2 pr-1 text-xs text-[#1A1917]"
+              >
+                {a.kind === "text" ? (
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-[#1E6B52]" />
+                ) : (
+                  <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#1E6B52]" />
+                )}
+                <span className="truncate">{a.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Hapus lampiran ${a.name}`}
+                  onClick={() => setPending((prev) => prev.filter((_, idx) => idx !== i))}
+                  className="rounded p-0.5 text-[#5E5A53] hover:bg-[#E4E1DA]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {attachBusy && <span className="text-xs text-[#5E5A53]">Memproses lampiran...</span>}
+          </div>
+        )}
+
+        {attachError && (
+          <div role="alert" className="mb-2 rounded-md border border-[#FCA5A5] bg-[#FEE2E2] px-3 py-2 text-xs text-[#991B1B]">
+            <p>{attachError}</p>
+            {needBucket && (
+              <button
+                type="button"
+                onClick={handleCopySql}
+                className="mt-1.5 inline-flex items-center gap-1 rounded border border-[#991B1B] bg-white px-2 py-1 font-semibold hover:bg-[#FEE2E2]"
+              >
+                <Copy className="h-3 w-3" />
+                <span>{sqlCopied ? "SQL tersalin" : "Salin SQL penyiapan bucket"}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-end gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPT_ATTR}
+            onChange={handleFilesChosen}
+            className="hidden"
+            aria-label="Pilih file lampiran"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current && fileInputRef.current.click()}
+            disabled={attachBusy}
+            title="Lampirkan contoh produk atau dokumen"
+            aria-label="Lampirkan file"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-[#CFCBC2] bg-white px-3 text-[#5E5A53] transition-colors hover:border-[#1E6B52] hover:text-[#1E6B52] disabled:opacity-50"
+          >
+            <Paperclip className="h-4 w-4" />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            value={draftText}
+            onChange={(e) => {
+              onChangeDraft(e.target.value);
+              updateMentionState(e.target.value, e.target.selectionStart);
+            }}
+            onKeyDown={(e) => {
+              if (filteredMentions.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % filteredMentions.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  applyMention(filteredMentions[mentionIndex].handle);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMentionQuery(null);
+                  return;
+                }
+              }
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+            rows={2}
+            aria-label="Tulis pesan dengan mention"
+            placeholder={
+              isGeneral
+                ? "Ketik @RnD, @Manager, @Eksekusi, @QA, atau @semua lalu tulis pesan... (Ctrl+Enter kirim)"
+                : `Ketik @Manager atau peran tujuan di #${projectObj.id}... (default: @Manager)`
+            }
+            className="max-h-40 min-h-11 flex-1 resize-y rounded-lg border border-[#CFCBC2] bg-white px-3 py-2 text-sm text-[#1A1917]"
+          />
+          <button
+            type="button"
+            disabled={sending}
+            onClick={handleSend}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-[#1E6B52] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#16533F] disabled:opacity-50"
+          >
+            <Send className="h-4 w-4" />
+            <span>Kirim</span>
+          </button>
+        </div>
+
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-[#5E5A53]" role="status">
+            {sendFeedback}
+          </p>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#7A756C]">
+            <input
+              type="checkbox"
+              checked={showStatusLogs}
+              onChange={(e) => setShowStatusLogs(e.target.checked)}
+              className="accent-[#1E6B52]"
+            />
+            <span>Tampilkan log [STATUS] dan reaksi di sini</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}

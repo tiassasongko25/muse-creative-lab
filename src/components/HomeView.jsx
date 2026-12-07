@@ -1,0 +1,471 @@
+import { useState } from "react";
+import {
+  Bell,
+  BellOff,
+  Volume2,
+  VolumeX,
+  RefreshCw,
+  MessageSquare,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Shuffle,
+  Film,
+  FileCheck2,
+  Layers,
+} from "lucide-react";
+import {
+  APP_NAME,
+  OWNER_DISPLAY_NAME,
+  AGENTS,
+  UI_PREFS_KEY,
+  formatTimeWIB,
+  formatDateTimeWIB,
+  extractAgentTelemetry,
+  isUgcDraftMessage,
+} from "../lib/bridge";
+import { ROLE_AVATARS, HOME_MUSE_POOL } from "../lib/avatars";
+import ProjectTimelineChart from "./ProjectTimelineChart";
+
+function loadUiPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || "{}");
+    return {
+      agentsOpen: raw.agentsOpen !== false,
+      projectsOpen: raw.projectsOpen !== false,
+    };
+  } catch {
+    return { agentsOpen: true, projectsOpen: true };
+  }
+}
+
+export default function HomeView({
+  messages,
+  projects,
+  alerts,
+  loading,
+  error,
+  homeMuseIndex,
+  onCycleHomeMuse,
+  pushEnabled,
+  onTogglePush,
+  soundEnabled,
+  onToggleSound,
+  onRefresh,
+  onOpenProject,
+  onMessageAgent,
+  onOpenNewProject,
+}) {
+  const [prefs, setPrefs] = useState(loadUiPrefs);
+
+  function toggleSection(key) {
+    setPrefs((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
+
+  const heroMuse = HOME_MUSE_POOL[homeMuseIndex % HOME_MUSE_POOL.length] || HOME_MUSE_POOL[0];
+  const approvedProjectsCount = projects.filter((p) => p.isDone).length;
+  const ugcDraftCount = messages.filter(isUgcDraftMessage).length;
+
+  return (
+    <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8">
+      <div className="w-full max-w-[1640px] mx-auto">
+        {/* Creative Studio Header Banner with Random Muse Mascot */}
+        <section
+          aria-label="Ruang Utama Muse Creative Lab"
+          className="mb-6 flex flex-col justify-between gap-5 rounded-2xl border border-[#E4E1DA] bg-white p-5 lg:flex-row lg:items-center lg:p-6"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+            <div className="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-2xl border border-[#E4E1DA] bg-[#F7F6F2] p-1.5">
+              <img
+                src={heroMuse.src}
+                alt="Karakter Muse Studio"
+                width={88}
+                height={88}
+                fetchPriority="high"
+                className="muse-float-gentle h-20 w-20 object-contain"
+              />
+              <button
+                type="button"
+                onClick={onCycleHomeMuse}
+                title="Ganti ekspresi Muse"
+                aria-label="Ganti ekspresi karakter Muse"
+                className="absolute -bottom-1.5 -right-1.5 rounded-full border border-[#CFCBC2] bg-white p-1.5 text-[#5E5A53] shadow-xs hover:border-[#1E6B52] hover:text-[#1E6B52]"
+              >
+                <Shuffle className="h-3 w-3" />
+              </button>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded bg-[#EDF5F1] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[#1E6B52]">
+                  Agentic UGC Studio
+                </span>
+                <span className="text-xs text-[#7A756C]">• {heroMuse.mood}</span>
+              </div>
+
+              <h2 className="mt-1 text-xl font-extrabold tracking-tight text-[#1A1917] sm:text-2xl">
+                Selamat datang di {APP_NAME}, {OWNER_DISPLAY_NAME}
+              </h2>
+              <p className="mt-1 max-w-2xl text-sm text-[#5E5A53]">
+                Ruang kolaborasi 4 agen kreatif untuk meriset hook, menulis naskah video UGC afiliasi, dan mengaudit kepatuhan klaim dari satu meja produksi.
+              </p>
+
+              {/* Real Studio Counters */}
+              <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-medium text-[#5E5A53]">
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F6F2] px-2.5 py-1">
+                  <Layers className="h-3.5 w-3.5 text-[#1E6B52]" />
+                  <span>{projects.length} Project UGC</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F6F2] px-2.5 py-1">
+                  <Film className="h-3.5 w-3.5 text-[#1E6B52]" />
+                  <span>{ugcDraftCount} Draf Naskah</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F6F2] px-2.5 py-1">
+                  <FileCheck2 className="h-3.5 w-3.5 text-[#1E6B52]" />
+                  <span>{approvedProjectsCount} Lolos Audit QA</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+            <button
+              type="button"
+              onClick={onOpenNewProject}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#1E6B52] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#16533F]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Racik Brief UGC Baru</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleSound}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-3 py-2 text-xs font-medium text-[#1A1917] hover:border-[#CFCBC2]"
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 text-[#1E6B52]" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 text-[#7A756C]" />
+              )}
+              <span>Suara: {soundEnabled ? "Aktif" : "Bisu"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePush}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-3 py-2 text-xs font-medium text-[#1A1917] hover:border-[#CFCBC2]"
+            >
+              {pushEnabled ? (
+                <Bell className="h-3.5 w-3.5 text-[#1E6B52]" />
+              ) : (
+                <BellOff className="h-3.5 w-3.5 text-[#7A756C]" />
+              )}
+              <span>Push: {pushEnabled ? "Aktif" : "Nonaktif"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Muat ulang data studio"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#CFCBC2] bg-white px-3 py-2 text-xs font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
+        </section>
+
+        {error && (
+          <div
+            role="alert"
+            className="mb-5 rounded-lg border border-[#FCA5A5] bg-[#FEE2E2] px-4 py-3 text-xs font-medium text-[#991B1B]"
+          >
+            Gagal memuat data dari Supabase ({error}). Periksa koneksi internet atau policy RLS tabel messages.
+          </div>
+        )}
+
+        {/* SECTION 1 (TOP, COLLAPSIBLE): PROFIL AGEN MUSE */}
+        <section aria-labelledby="sec-agents" className="mb-7">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => toggleSection("agentsOpen")}
+              aria-expanded={prefs.agentsOpen}
+              className="inline-flex items-center gap-2 rounded-md py-1 text-left text-base font-bold text-[#1A1917] hover:text-[#1E6B52]"
+            >
+              {prefs.agentsOpen ? (
+                <ChevronDown className="h-4 w-4 text-[#5E5A53]" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-[#5E5A53]" />
+              )}
+              <span id="sec-agents">Kru Kreatif Agen Muse (4 Peran)</span>
+            </button>
+            <span className="text-xs text-[#7A756C]">
+              {prefs.agentsOpen ? "Klik judul untuk melipat" : "Dilipat • Klik judul untuk membuka"}
+            </span>
+          </div>
+
+          {prefs.agentsOpen && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-4">
+              {AGENTS.map((ag) => {
+                const agMsgs = messages.filter((m) => m.sender === ag.name);
+                const lastMsg = agMsgs.length ? agMsgs[agMsgs.length - 1] : null;
+                const hasAlert = alerts.some((a) => a.agent === ag.name);
+                const tel = extractAgentTelemetry(messages, ag.name);
+                const avatarSrc = ROLE_AVATARS[ag.name];
+
+                const usedPct = tel.usedPct !== null ? tel.usedPct : 0;
+                const leftPct = tel.leftPct !== null ? tel.leftPct : null;
+                // Token bar: assume 31B free grant baseline if numericB <= 31, else 100%
+                const tokenFillPct =
+                  tel.tokenNumericB !== null
+                    ? Math.max(4, Math.min(100, Math.round((tel.tokenNumericB / 31) * 100)))
+                    : 0;
+
+                return (
+                  <article
+                    key={ag.name}
+                    className="flex flex-col justify-between rounded-2xl border border-[#E4E1DA] bg-white p-5 transition-colors hover:border-[#CFCBC2]"
+                  >
+                    <div>
+                      <div className="flex items-start gap-4">
+                        <div className="h-18 w-18 shrink-0 overflow-hidden rounded-2xl border border-[#E4E1DA] bg-[#F7F6F2]">
+                          <img
+                            src={avatarSrc}
+                            alt={`Avatar agen ${ag.name}`}
+                            width={72}
+                            height={72}
+                            className="h-full w-full object-cover"
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="text-[17px] font-bold text-[#1A1917]">{ag.name}</h4>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                hasAlert
+                                  ? "bg-[#FEF3C7] text-[#78350F]"
+                                  : lastMsg
+                                    ? "bg-[#EDF5F1] text-[#1E6B52]"
+                                    : "bg-[#F1EFE9] text-[#5E5A53]"
+                              }`}
+                            >
+                              {hasAlert ? "Perlu Cek" : lastMsg ? "Siaga" : "Belum Aktif"}
+                            </span>
+                          </div>
+
+                          <p className="text-xs font-semibold text-[#1E6B52]">{ag.division}</p>
+                          <span className="mt-1 inline-block rounded bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-medium text-[#5E5A53]">
+                            Fokus: {ag.specialty}
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="mt-3.5 text-sm leading-relaxed text-[#33312D]">{ag.desc}</p>
+
+                      {/* Animated Limit & Billion Token Progress Bars */}
+                      <div className="mt-4 space-y-3 rounded-xl border border-[#E4E1DA] bg-[#F7F6F2] p-3.5">
+                        {/* Weekly Limit Progress Bar */}
+                        <div>
+                          <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-[#1A1917]">Limit Mingguan</span>
+                            {tel.usedPct !== null ? (
+                              <span className="font-mono text-[11px] font-semibold text-[#1A1917]">
+                                {usedPct}% terpakai • Sisa {leftPct}%
+                              </span>
+                            ) : (
+                              <span className="font-mono text-[11px] text-[#7A756C]">
+                                Belum dilaporkan (-)
+                              </span>
+                            )}
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                            <div
+                              style={{ width: `${tel.usedPct !== null ? Math.max(usedPct, 2) : 0}%` }}
+                              className={`bar-animate-in h-full rounded-full transition-all duration-700 ease-out ${
+                                usedPct >= 80
+                                  ? "bg-[#D97706]"
+                                  : "bg-[#1E6B52]"
+                              }`}
+                            />
+                          </div>
+                          {tel.resetNote && (
+                            <p className="mt-1 font-mono text-[10px] text-[#7A756C]">
+                              Jadwal reset: {tel.resetNote}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Billion Token Balance Bar */}
+                        <div className="border-t border-[#E4E1DA] pt-2.5">
+                          <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-[#1A1917]">Cadangan Token</span>
+                            <span className="font-mono text-[11px] font-semibold text-[#1E6B52]">
+                              {tel.tokenLeftLabel !== "-"
+                                ? `Tersisa ${tel.tokenLeftLabel}`
+                                : "-"}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                            <div
+                              style={{ width: `${tokenFillPct}%` }}
+                              className="bar-animate-in h-full rounded-full bg-[#2B7A5E] transition-all duration-700 ease-out"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Installed Skills */}
+                      <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-[#5E5A53]">Skill:</span>
+                        {tel.skills.length > 0 ? (
+                          tel.skills.map((sk) => (
+                            <span
+                              key={sk}
+                              className="rounded-md border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1A1917]"
+                            >
+                              {sk}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="font-mono text-xs text-[#7A756C]">-</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E1DA] pt-3">
+                      <span className="font-mono text-[11px] text-[#7A756C]">
+                        {lastMsg
+                          ? `Aktif: ${formatDateTimeWIB(lastMsg.created_at)} (${tel.messageCount} pesan)`
+                          : "Aktif: data belum ada"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onMessageAgent(ag.name)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E6B52] hover:underline"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>Mention @{ag.name}</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* SECTION 2 (BELOW, COLLAPSIBLE): PROGRES PROJECT UGC */}
+        <section aria-labelledby="sec-projects">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => toggleSection("projectsOpen")}
+              aria-expanded={prefs.projectsOpen}
+              className="inline-flex items-center gap-2 rounded-md py-1 text-left text-base font-bold text-[#1A1917] hover:text-[#1E6B52]"
+            >
+              {prefs.projectsOpen ? (
+                <ChevronDown className="h-4 w-4 text-[#5E5A53]" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-[#5E5A53]" />
+              )}
+              <span id="sec-projects">Meja Produksi &amp; Progres Project ({projects.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenNewProject}
+              className="text-xs font-semibold text-[#1E6B52] hover:underline"
+            >
+              + Brief Project Baru
+            </button>
+          </div>
+
+          {prefs.projectsOpen && (
+            <>
+              {loading && messages.length === 0 ? (
+                <div className="rounded-xl border border-[#E4E1DA] bg-white p-8 text-center text-sm text-[#5E5A53]">
+                  Memuat daftar project dari Supabase...
+                </div>
+              ) : projects.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#CFCBC2] bg-white p-8 text-center">
+                  <p className="text-sm font-medium text-[#1A1917]">
+                    Belum ada project produksi UGC aktif.
+                  </p>
+                  <p className="mt-1 text-xs text-[#5E5A53]">
+                    Klik tombol Racik Brief UGC Baru untuk memulai riset produk bersama tim Muse.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+                  {projects.map((p) => {
+                    const hasAlert = alerts.some((a) => a.projectId === p.id);
+                    return (
+                      <article
+                        key={p.id}
+                        className="flex flex-col justify-between rounded-2xl border border-[#E4E1DA] bg-white p-5 transition-colors hover:border-[#CFCBC2]"
+                      >
+                        <div>
+                          <div className="mb-2.5 flex items-center justify-between gap-2">
+                            <span className="rounded-md bg-[#F1EFE9] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#1A1917]">
+                              #{p.id}
+                            </span>
+                            {p.isDone ? (
+                              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                                Lolos Audit QA
+                              </span>
+                            ) : hasAlert ? (
+                              <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#78350F]">
+                                Perlu Cek
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-[#F1EFE9] px-2.5 py-0.5 text-[11px] font-semibold text-[#5E5A53]">
+                                Sedang Diproduksi
+                              </span>
+                            )}
+                          </div>
+
+                          <h4 className="mb-3.5 line-clamp-2 text-[15px] font-semibold text-[#1A1917]">
+                            {p.titleSnippet || `Project ${p.id}`}
+                          </h4>
+
+                          {/* Step Completion Line Curve Chart */}
+                          <ProjectTimelineChart
+                            stepTimings={p.stepTimings}
+                            totalDurationLabel={p.totalDurationLabel}
+                            isDone={p.isDone}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 border-t border-[#E4E1DA] pt-3 text-xs text-[#5E5A53]">
+                          <span className="font-mono text-[11px]">
+                            {p.lastMessage
+                              ? `${p.chatMessages.length} pesan • Update ${formatTimeWIB(p.lastMessage.created_at)}`
+                              : "Belum ada aktivitas"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onOpenProject(p.id)}
+                            className="font-semibold text-[#1E6B52] hover:underline"
+                          >
+                            Buka Ruang Produksi
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,657 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Menu, RefreshCw, AlertTriangle, X } from "lucide-react";
+import {
+  supabase,
+  APP_NAME,
+  OWNER_DISPLAY_NAME,
+  TOKEN_KEY,
+  DISMISSED_KEY,
+  PUSH_ENABLED_KEY,
+  SOUND_ENABLED_KEY,
+  LAST_SEEN_KEY,
+  formatTimeWIB,
+  isStatusMessage,
+  isReactionMessage,
+  cleanBody,
+  computeProjects,
+  computeAlerts,
+  fetchMessages,
+  postBridgeMessage,
+} from "./lib/bridge";
+import { pickNextHomeMuse } from "./lib/avatars";
+import { unlockAudioOnce, playChatSound, playAlertSound } from "./lib/sound";
+import Sidebar from "./components/Sidebar";
+import HomeView from "./components/HomeView";
+import ChatView from "./components/ChatView";
+import MonitorView from "./components/MonitorView";
+import StudioMonitor from "./components/StudioMonitor";
+import { SessionModal, NewProjectModal } from "./components/Modals";
+
+const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
+
+function loadJsonSet(key) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function loadJsonObj(key) {
+  try {
+    const obj = JSON.parse(localStorage.getItem(key) || "{}");
+    return obj && typeof obj === "object" ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+export default function App() {
+  const [messages, setMessages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [connected, setConnected] = useState(false);
+  const [realtimeLive, setRealtimeLive] = useState(false);
+  const [lastUpdatedText, setLastUpdatedText] = useState("");
+
+  const [activeView, setActiveView] = useState("home");
+  const [activeProjectId, setActiveProjectId] = useState(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"
+  );
+  const [homeMuseIndex, setHomeMuseIndex] = useState(() => pickNextHomeMuse(-1));
+
+  const [hasToken, setHasToken] = useState(() => Boolean(sessionStorage.getItem(TOKEN_KEY)));
+  const [sessionModalOpen, setSessionModalOpen] = useState(false);
+  const [newProjModalOpen, setNewProjModalOpen] = useState(false);
+
+  const [drafts, setDrafts] = useState({});
+  const [dismissedAlerts, setDismissedAlerts] = useState(() => loadJsonSet(DISMISSED_KEY));
+  const [lastSeenByProj, setLastSeenByProj] = useState(() => loadJsonObj(LAST_SEEN_KEY));
+  const [pushEnabled, setPushEnabled] = useState(
+    () => localStorage.getItem(PUSH_ENABLED_KEY) === "1"
+  );
+  const [soundEnabled, setSoundEnabled] = useState(
+    () => localStorage.getItem(SOUND_ENABLED_KEY) !== "0"
+  );
+  const [toasts, setToasts] = useState([]);
+  const [pendingProposal, setPendingProposal] = useState(null);
+
+  const notifiedKeysRef = useRef(new Set());
+  const initialLoadDoneRef = useRef(false);
+  const maxSeenMsgIdRef = useRef(0);
+  const soundEnabledRef = useRef(soundEnabled);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  // Unlock Web Audio on first user interaction
+  useEffect(() => {
+    const handler = () => unlockAudioOnce();
+    window.addEventListener("pointerdown", handler, { once: true });
+    window.addEventListener("keydown", handler, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", handler);
+      window.removeEventListener("keydown", handler);
+    };
+  }, []);
+
+  const projects = useMemo(() => computeProjects(messages), [messages]);
+  const alerts = useMemo(
+    () => computeAlerts(messages, projects, dismissedAlerts),
+    [messages, projects, dismissedAlerts]
+  );
+
+  const monitorCount = useMemo(() => {
+    const statusOnly = messages.filter(isStatusMessage).length;
+    return statusOnly || messages.length;
+  }, [messages]);
+
+  const unreadMap = useMemo(() => {
+    const map = {};
+    projects.forEach((p) => {
+      const seenId = lastSeenByProj[p.id] || 0;
+      if (seenId === 0) {
+        map[p.id] = 0;
+      } else {
+        map[p.id] = p.chatMessages.filter((m) => m.id > seenId).length;
+      }
+    });
+    return map;
+  }, [projects, lastSeenByProj]);
+
+  // Detect brand-new incoming messages and play chat chime
+  const applyIncomingMessages = useCallback((nextList) => {
+    if (nextList.length > 0) {
+      const newestId = nextList[nextList.length - 1].id;
+      if (!initialLoadDoneRef.current) {
+        maxSeenMsgIdRef.current = newestId;
+        initialLoadDoneRef.current = true;
+      } else if (newestId > maxSeenMsgIdRef.current) {
+        const newlyAdded = nextList.filter((m) => m.id > maxSeenMsgIdRef.current);
+        maxSeenMsgIdRef.current = newestId;
+        // Play chime when a new message from an agent arrives (ignore quiet METRICS background updates)
+        const hasAgentChat = newlyAdded.some(
+          (m) =>
+            m.sender !== "Owner" &&
+            !isReactionMessage(m) &&
+            !/^(METRICS|METRIKS)$/i.test(m.task_id || "")
+        );
+        if (hasAgentChat && soundEnabledRef.current) {
+          playChatSound();
+        }
+      }
+    } else {
+      initialLoadDoneRef.current = true;
+    }
+    setMessages(nextList);
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const data = await fetchMessages(250);
+      applyIncomingMessages(data);
+      setConnected(true);
+      setError("");
+      setLastUpdatedText(formatTimeWIB(new Date().toISOString()));
+    } catch (err) {
+      setConnected(false);
+      setError(err.message || "Gagal memuat");
+      setLastUpdatedText("Gagal memuat");
+    } finally {
+      setLoading(false);
+    }
+  }, [applyIncomingMessages]);
+
+  useEffect(() => {
+    loadAll();
+    const timer = setInterval(loadAll, 10000);
+
+    const channel = supabase
+      .channel("mcl-messages-live")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        (payload) => {
+          const incoming = payload.new;
+          if (!incoming || !incoming.id) return;
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev;
+            const merged = [...prev, incoming];
+            if (incoming.id > maxSeenMsgIdRef.current) {
+              maxSeenMsgIdRef.current = incoming.id;
+              if (
+                incoming.sender !== "Owner" &&
+                !isReactionMessage(incoming) &&
+                !/^(METRICS|METRIKS)$/i.test(incoming.task_id || "") &&
+                soundEnabledRef.current
+              ) {
+                playChatSound();
+              }
+            }
+            return merged;
+          });
+          setConnected(true);
+          setLastUpdatedText(formatTimeWIB(new Date().toISOString()));
+        }
+      )
+      .subscribe((status) => {
+        setRealtimeLive(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      clearInterval(timer);
+      supabase.removeChannel(channel);
+    };
+  }, [loadAll]);
+
+  // Mark active project as seen when viewing
+  useEffect(() => {
+    if (activeView !== "project" || !activeProjectId) return;
+    const p = projects.find((item) => item.id === activeProjectId);
+    if (!p || !p.lastMessage) return;
+    const maxId = p.lastMessage.id;
+    setLastSeenByProj((prev) => {
+      if ((prev[activeProjectId] || 0) >= maxId) return prev;
+      const next = { ...prev, [activeProjectId]: maxId };
+      localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, [activeView, activeProjectId, projects]);
+
+  useEffect(() => {
+    if (projects.length === 0) return;
+    setLastSeenByProj((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      projects.forEach((p) => {
+        if (!next[p.id] && p.lastMessage) {
+          next[p.id] = p.lastMessage.id;
+          changed = true;
+        }
+      });
+      if (changed) localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(next));
+      return changed ? next : prev;
+    });
+  }, [projects]);
+
+  // Trigger Push Notifications, Sound, & In-App Toasts for new alerts
+  useEffect(() => {
+    let playedAlertThisBatch = false;
+    alerts.forEach((al) => {
+      if (notifiedKeysRef.current.has(al.key)) return;
+      notifiedKeysRef.current.add(al.key);
+
+      setToasts((prev) => [...prev, al]);
+
+      if (!playedAlertThisBatch && initialLoadDoneRef.current && soundEnabledRef.current) {
+        playAlertSound();
+        playedAlertThisBatch = true;
+      }
+
+      if (pushEnabled && "Notification" in window && Notification.permission === "granted") {
+        try {
+          const n = new Notification(`${APP_NAME}: ${al.title}`, {
+            body: al.desc,
+            tag: al.key,
+          });
+          n.onclick = () => {
+            window.focus();
+            if (al.projectId) {
+              setActiveView("project");
+              setActiveProjectId(al.projectId);
+            } else {
+              setActiveView("approvals");
+            }
+            n.close();
+          };
+        } catch {
+          // Ignore browser restrictions
+        }
+      }
+    });
+  }, [alerts, pushEnabled]);
+
+  const handleTogglePush = async () => {
+    if (!("Notification" in window)) {
+      alert("Browser ini belum mendukung Notifikasi Push desktop. Banner peringatan di aplikasi tetap aktif.");
+      return;
+    }
+    if (pushEnabled) {
+      setPushEnabled(false);
+      localStorage.setItem(PUSH_ENABLED_KEY, "0");
+      return;
+    }
+    if (Notification.permission === "granted") {
+      setPushEnabled(true);
+      localStorage.setItem(PUSH_ENABLED_KEY, "1");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === "granted") {
+      setPushEnabled(true);
+      localStorage.setItem(PUSH_ENABLED_KEY, "1");
+      new Notification(APP_NAME, {
+        body: "Notifikasi Push aktif. Kamu akan diberi tahu jika ada Approval atau agen tertahan.",
+      });
+    }
+  };
+
+  const handleToggleSound = () => {
+    unlockAudioOnce();
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem(SOUND_ENABLED_KEY, next ? "1" : "0");
+      if (next) playChatSound();
+      return next;
+    });
+  };
+
+  const handleToggleSidebarCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      return next;
+    });
+  };
+
+  // Every time user switches back to "home" from another view, rotate the random Home Muse avatar!
+  const handleSwitchView = (view) => {
+    if (view === "home" && activeView !== "home") {
+      setHomeMuseIndex((prev) => pickNextHomeMuse(prev));
+    }
+    setActiveView(view);
+    if (view !== "project") setActiveProjectId(null);
+    setMobileMenuOpen(false);
+  };
+
+  const handleOpenProject = (pid) => {
+    setActiveView("project");
+    setActiveProjectId(pid);
+    setMobileMenuOpen(false);
+  };
+
+  const handleMessageAgent = (agentName) => {
+    setDrafts((prev) => {
+      const existing = prev.general || "";
+      const stripped = existing.replace(/^@(semua|manager|rnd|eksekusi|qa)\b\s*/i, "");
+      return {
+        ...prev,
+        general: `@${agentName} ${stripped}`,
+      };
+    });
+    handleSwitchView("general");
+  };
+
+  const handleDismissAlert = (key) => {
+    setDismissedAlerts((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify(Array.from(next)));
+      return next;
+    });
+    setToasts((prev) => prev.filter((t) => t.key !== key));
+  };
+
+  const handleSendBridge = async (recipient, body, taskId) => {
+    const res = await postBridgeMessage(recipient, body, taskId);
+    if (res.needToken) {
+      setSessionModalOpen(true);
+      return res;
+    }
+    if (res.ok) {
+      await loadAll();
+    }
+    return res;
+  };
+
+  const handleCreateProject = async (tid, recipient, formattedBody) => {
+    const res = await handleSendBridge(recipient, formattedBody, tid);
+    if (res.ok) {
+      if (pendingProposal) {
+        await postBridgeMessage(
+          pendingProposal.sender,
+          `[KEPUTUSAN: USUL-TASK] [RE: #${pendingProposal.id}] LANJUT JADI TASK ${tid}. Brief sudah dikirim ke ${recipient}.`,
+          null
+        );
+        setPendingProposal(null);
+      }
+      handleOpenProject(tid);
+    }
+    return res;
+  };
+
+  const closeNewProject = () => {
+    setNewProjModalOpen(false);
+    setPendingProposal(null);
+  };
+
+  // Emoji reaction. Clicking your own active emoji again removes it ("-").
+  const handleReact = async (m, emoji, mine) => {
+    const value = mine ? "-" : emoji;
+    const res = await handleSendBridge(m.sender, `[REACT: #${m.id}] ${value}`, m.task_id || null);
+    return res;
+  };
+
+  // Approval buttons: Setuju / Tidak Setuju / Perlu Penyesuaian (+ notes)
+  const handleDecideApproval = async (m, choice, note) => {
+    const tid = (m.task_id || "").trim();
+    const body = `[KEPUTUSAN: ${tid || "APPROVAL"}] [RE: #${m.id}] ${choice}.${note ? ` Catatan: ${note}` : ""}`;
+    return handleSendBridge(m.sender, body, tid || null);
+  };
+
+  // Agent suggests turning a chat into a task. Owner decides.
+  const handleProposalDecision = async (m, action) => {
+    if (action === "lanjut") {
+      setPendingProposal(m);
+      setNewProjModalOpen(true);
+      return { ok: true };
+    }
+    return handleSendBridge(
+      m.sender,
+      `[KEPUTUSAN: USUL-TASK] [RE: #${m.id}] TIDAK DIJADIKAN TASK. Jawab langsung pertanyaan saya sebelumnya sebagai obrolan santai saja ke Owner, tanpa membuat task_id dan tanpa meneruskan ke agen lain.`,
+      null
+    );
+  };
+
+  const currentProjectObj = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) || null,
+    [projects, activeProjectId]
+  );
+
+  const viewKey = activeView === "project" ? `project:${activeProjectId}` : "general";
+  const currentDraftText = typeof drafts[viewKey] === "string" ? drafts[viewKey] : "";
+
+  const mobileTitle =
+    activeView === "project" && activeProjectId
+      ? `#${activeProjectId}`
+      : activeView === "general"
+        ? "#general"
+        : activeView === "monitor"
+          ? "Monitor Progres"
+          : activeView === "approvals"
+            ? "Perlu Approval"
+            : activeView === "studio"
+              ? "Studio Monitor"
+              : APP_NAME;
+
+  const suggestedProjectId = `UGC-${String(projects.length + 1).padStart(3, "0")}`;
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-[#F7F6F2] text-[#1A1917] lg:flex-row">
+      {/* Mobile Header */}
+      <header className="flex shrink-0 items-center justify-between border-b border-[#E4E1DA] bg-white px-4 py-2.5 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          aria-label="Buka menu navigasi"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-[#E4E1DA] px-3 text-xs font-semibold"
+        >
+          <Menu className="h-4 w-4" />
+          <span>Menu</span>
+        </button>
+        <strong className="truncate px-2 text-sm font-extrabold">{mobileTitle}</strong>
+        <button
+          type="button"
+          onClick={loadAll}
+          aria-label="Muat ulang"
+          className="inline-flex min-h-10 items-center rounded-md border border-[#E4E1DA] px-2.5 text-xs font-medium"
+        >
+          <RefreshCw className="h-4 w-4" />
+        </button>
+      </header>
+
+      <Sidebar
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebarCollapse}
+        connected={connected}
+        realtimeLive={realtimeLive}
+        lastUpdatedText={lastUpdatedText}
+        activeView={activeView}
+        activeProjectId={activeProjectId}
+        onSwitchView={handleSwitchView}
+        onOpenProject={handleOpenProject}
+        projects={projects}
+        alerts={alerts}
+        monitorCount={monitorCount}
+        unreadMap={unreadMap}
+        hasToken={hasToken}
+        onOpenSession={() => setSessionModalOpen(true)}
+        onOpenNewProject={() => setNewProjModalOpen(true)}
+      />
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Global Alert Banner */}
+        {alerts.length > 0 && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#D97706] bg-[#FEF3C7] px-4 py-2.5 text-[#78350F] sm:px-6"
+          >
+            <div className="flex items-center gap-2 text-xs font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#B45309]" />
+              <span>
+                <strong>
+                  {alerts.length} Perlu Perhatian {OWNER_DISPLAY_NAME}:
+                </strong>{" "}
+                {alerts[0].title}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (alerts[0].projectId) handleOpenProject(alerts[0].projectId);
+                else handleSwitchView("approvals");
+              }}
+              className="min-h-8 rounded-md bg-[#1A1917] px-3 py-1 text-xs font-semibold text-white hover:bg-[#33312D]"
+            >
+              {alerts[0].projectId ? `Buka #${alerts[0].projectId}` : "Buka Approval"}
+            </button>
+          </div>
+        )}
+
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {activeView === "home" && (
+            <HomeView
+              messages={messages}
+              projects={projects}
+              alerts={alerts}
+              loading={loading}
+              error={error}
+              homeMuseIndex={homeMuseIndex}
+              onCycleHomeMuse={() => setHomeMuseIndex((prev) => pickNextHomeMuse(prev))}
+              pushEnabled={pushEnabled}
+              onTogglePush={handleTogglePush}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
+              onRefresh={loadAll}
+              onOpenProject={handleOpenProject}
+              onMessageAgent={handleMessageAgent}
+              onOpenNewProject={() => setNewProjModalOpen(true)}
+            />
+          )}
+
+          {activeView === "general" && (
+            <ChatView
+              isGeneral={true}
+              projectObj={null}
+              allMessages={messages}
+              loading={loading}
+              draftText={currentDraftText}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
+              onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
+              onSendMessage={handleSendBridge}
+              onRefresh={loadAll}
+              onOpenNewProject={() => setNewProjModalOpen(true)}
+              onReact={handleReact}
+              onDecideApproval={handleDecideApproval}
+              onProposalDecision={handleProposalDecision}
+            />
+          )}
+
+          {activeView === "project" && currentProjectObj && (
+            <ChatView
+              isGeneral={false}
+              projectObj={currentProjectObj}
+              allMessages={messages}
+              loading={loading}
+              draftText={currentDraftText}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
+              onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
+              onSendMessage={handleSendBridge}
+              onRefresh={loadAll}
+              onOpenNewProject={() => setNewProjModalOpen(true)}
+              onReact={handleReact}
+              onDecideApproval={handleDecideApproval}
+              onProposalDecision={handleProposalDecision}
+            />
+          )}
+
+          {(activeView === "monitor" || activeView === "approvals") && (
+            <MonitorView
+              onlyApprovals={activeView === "approvals"}
+              messages={messages}
+              projects={projects}
+              alerts={alerts}
+              pushEnabled={pushEnabled}
+              onTogglePush={handleTogglePush}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
+              onOpenProject={handleOpenProject}
+              onDismissAlert={handleDismissAlert}
+            />
+          )}
+          {activeView === "studio" && <StudioMonitor />}
+        </main>
+      </div>
+
+      {/* In-App Floating Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2.5"
+        >
+          {toasts.slice(-3).map((t) => (
+            <div
+              key={t.key}
+              className="rounded-lg border border-[#D97706] bg-white p-3.5 shadow-lg"
+            >
+              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-[#78350F]">
+                <span>PERLU TINDAKAN {OWNER_DISPLAY_NAME.toUpperCase()}</span>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((item) => item.key !== t.key))}
+                  aria-label="Tutup notifikasi"
+                  className="rounded p-0.5 text-[#5E5A53] hover:bg-[#F1EFE9]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="text-sm font-bold text-[#1A1917]">{t.title}</p>
+              <p className="mt-0.5 text-xs text-[#5E5A53]">{t.desc}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (t.projectId) handleOpenProject(t.projectId);
+                  else handleSwitchView("approvals");
+                  setToasts((prev) => prev.filter((item) => item.key !== t.key));
+                }}
+                className="mt-2.5 min-h-8 rounded-md bg-[#1A1917] px-3 py-1 text-xs font-semibold text-white hover:bg-[#33312D]"
+              >
+                {t.projectId ? `Buka #${t.projectId}` : "Lihat Detail"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <SessionModal
+        open={sessionModalOpen}
+        hasToken={hasToken}
+        onClose={() => setSessionModalOpen(false)}
+        onSaveToken={(val) => {
+          sessionStorage.setItem(TOKEN_KEY, val);
+          setHasToken(true);
+        }}
+        onClearToken={() => {
+          sessionStorage.removeItem(TOKEN_KEY);
+          setHasToken(false);
+        }}
+      />
+
+      <NewProjectModal
+        open={newProjModalOpen}
+        suggestedId={suggestedProjectId}
+        initialBody={pendingProposal ? cleanBody(pendingProposal.body).replace(/^\[USUL-TASK\]\s*/i, "") : ""}
+        onClose={closeNewProject}
+        onCreateProject={handleCreateProject}
+      />
+    </div>
+  );
+}
