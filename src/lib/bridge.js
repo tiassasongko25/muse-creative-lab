@@ -302,8 +302,10 @@ export function isApprovalMessage(m) {
 
 export function isUgcDraftMessage(m) {
   if (m.sender !== "Eksekusi") return false;
-  const b = m.body || "";
-  return b.length > 220 || /scene\s*1|storyboard|naskah|hook/i.test(b);
+  if (!isProjectTaskId(m.task_id)) return false;
+  const b = (m.body || "").trim();
+  if (/^\[(USUL-TASK|STATUS|REACT|APPROVAL)\b/i.test(b)) return false;
+  return b.length > 260 && /scene\s*1|storyboard|naskah|hook|vo:/i.test(b);
 }
 
 // Strict whitelist + system blacklist so CLI flags like "--task-id" never spawn fake projects
