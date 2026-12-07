@@ -12,7 +12,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clapperboard,
-  LayoutGrid,
 } from "lucide-react";
 import { APP_NAME, APP_TAGLINE, OWNER_DISPLAY_NAME } from "../lib/bridge";
 
@@ -158,15 +157,6 @@ export default function Sidebar({
             label="Perlu Approval"
             badge={alerts.length}
             badgeTone={alerts.length > 0 ? "amber" : "neutral"}
-          />
-
-          <NavButton
-            collapsed={collapsed}
-            active={activeView === "studio"}
-            onClick={() => onSwitchView("studio")}
-            icon={<LayoutGrid className="h-4 w-4 shrink-0" />}
-            label="Studio Monitor"
-            subtitle="Grid 2x2 Muse"
           />
 
           {/* Collapsible Project Section */}

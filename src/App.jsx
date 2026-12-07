@@ -24,7 +24,6 @@ import Sidebar from "./components/Sidebar";
 import HomeView from "./components/HomeView";
 import ChatView from "./components/ChatView";
 import MonitorView from "./components/MonitorView";
-import StudioMonitor from "./components/StudioMonitor";
 import { SessionModal, NewProjectModal } from "./components/Modals";
 
 const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
@@ -434,9 +433,7 @@ export default function App() {
           ? "Monitor Progres"
           : activeView === "approvals"
             ? "Perlu Approval"
-            : activeView === "studio"
-              ? "Studio Monitor"
-              : APP_NAME;
+            : APP_NAME;
 
   const suggestedProjectId = `UGC-${String(projects.length + 1).padStart(3, "0")}`;
 
@@ -587,7 +584,6 @@ export default function App() {
               onDismissAlert={handleDismissAlert}
             />
           )}
-          {activeView === "studio" && <StudioMonitor />}
         </main>
       </div>
 
