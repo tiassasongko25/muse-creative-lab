@@ -1,10 +1,30 @@
 import { useEffect, useState } from "react";
 import { FileText } from "lucide-react";
-import { OWNER_DISPLAY_NAME, isProjectTaskId } from "../lib/bridge";
+import {
+  OWNER_DISPLAY_NAME,
+  CONTENT_TRACKS,
+  TARGET_COUNTRIES,
+  isProjectTaskId,
+} from "../lib/bridge";
 
-const UGC_STARTER_TEMPLATE = `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk produk: [ISI NAMA PRODUK].
-Target audiens: [ISI TARGET AUDIENS].
-Format output: Draf naskah UGC vertikal 15-30 detik + storyboard per adegan + log prompt visual (teks langsung di bridge, dilarang upload link file, dilarang mengarang klaim/harga yang belum ada, dan dilarang publish).`;
+function buildTrackTemplate(trackId, countryLabel) {
+  if (trackId === "MONETIZE_MOTION") {
+    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten monetisasi video animasi / motion graphics (Facebook Pro & YouTube Shorts).
+Topik / Niche: [ISI TOPIK ATAU TREN].
+Target Negara & Selera Netizen: ${countryLabel}.
+Format output: Riset tren viral + skrip cerita pendek 15-30 detik + storyboard & prompt animasi/motion klip 5-8 detik (teks langsung di bridge, dilarang upload link file, dilarang publish).`;
+  }
+  if (trackId === "SOCIAL_COPY") {
+    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten copywriting sosial media (Threads, Instagram, TikTok).
+Topik / Produk: [ISI TOPIK ATAU PRODUK].
+Target Negara & Selera Netizen: ${countryLabel}.
+Format output: 3 variasi hook pembuka + utas/caption natural siap posting + CTA halus (teks langsung di bridge, dilarang mengarang klaim, dilarang publish).`;
+  }
+  return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten Affiliate UGC (Shopee / Tokopedia / TikTok Shop).
+Produk: [ISI NAMA PRODUK].
+Target Negara & Selera Netizen: ${countryLabel}.
+Format output: Riset pasar + draf naskah UGC vertikal 15-30 detik + 2 caption + disclosure #affiliate + storyboard & prompt visual klip 5-8 detik (teks langsung di bridge, dilarang upload link file, dilarang mengarang klaim/harga, dilarang publish).`;
+}
 
 export function SessionModal({ open, hasToken, onClose, onSaveToken, onClearToken }) {
   const [tokenInput, setTokenInput] = useState("");
@@ -110,9 +130,19 @@ export function SessionModal({ open, hasToken, onClose, onSaveToken, onClearToke
   );
 }
 
-export function NewProjectModal({ open, suggestedId, initialBody, onClose, onCreateProject }) {
+export function NewProjectModal({
+  open,
+  suggestedId,
+  initialBody,
+  defaultTrack = "UGC_AFFILIATE",
+  defaultCountry = "ID",
+  onClose,
+  onCreateProject,
+}) {
   const [projId, setProjId] = useState("");
   const [recipient, setRecipient] = useState("Manager");
+  const [trackId, setTrackId] = useState(defaultTrack);
+  const [countryId, setCountryId] = useState(defaultCountry);
   const [body, setBody] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -121,6 +151,8 @@ export function NewProjectModal({ open, suggestedId, initialBody, onClose, onCre
     if (!open) return;
     setProjId(suggestedId);
     setRecipient("Manager");
+    setTrackId(defaultTrack);
+    setCountryId(defaultCountry);
     setBody(initialBody || "");
     setStatusMsg("");
     const onKey = (e) => {
@@ -128,7 +160,7 @@ export function NewProjectModal({ open, suggestedId, initialBody, onClose, onCre
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, suggestedId, initialBody, onClose]);
+  }, [open, suggestedId, initialBody, defaultTrack, defaultCountry, onClose]);
 
   if (!open) return null;
 
@@ -150,7 +182,9 @@ export function NewProjectModal({ open, suggestedId, initialBody, onClose, onCre
     }
     setSubmitting(true);
     setStatusMsg("Mengirim brief ke ruang produksi...");
-    const formatted = `[TUGAS: ${tid}] [DARI: Owner] [UNTUK: ${recipient}] ${txt}`;
+    const trackLabel = CONTENT_TRACKS.find((t) => t.id === trackId)?.label || "Affiliate UGC";
+    const countryLabel = TARGET_COUNTRIES.find((c) => c.id === countryId)?.label || "Indonesia";
+    const formatted = `[TUGAS: ${tid}] [DARI: Owner] [UNTUK: ${recipient}] [TRACK: ${trackLabel}] [NEGARA: ${countryLabel}] ${txt}`;
     const res = await onCreateProject(tid, recipient, formatted);
     setSubmitting(false);
     if (res.ok) {
@@ -185,15 +219,56 @@ export function NewProjectModal({ open, suggestedId, initialBody, onClose, onCre
           </div>
           <button
             type="button"
-            onClick={() => setBody(UGC_STARTER_TEMPLATE)}
+            onClick={() => {
+              const cLabel = TARGET_COUNTRIES.find((c) => c.id === countryId)?.label || "Indonesia";
+              setBody(buildTrackTemplate(trackId, cLabel));
+            }}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2.5 py-1 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
           >
             <FileText className="h-3 w-3" />
-            <span>Isi Template UGC</span>
+            <span>Isi Template</span>
           </button>
         </div>
 
         <div className="mt-4 space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="new-proj-track" className="mb-1 block text-xs font-semibold text-[#5E5A53]">
+                Jalur Konten
+              </label>
+              <select
+                id="new-proj-track"
+                value={trackId}
+                onChange={(e) => setTrackId(e.target.value)}
+                className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 text-sm"
+              >
+                {CONTENT_TRACKS.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="new-proj-country" className="mb-1 block text-xs font-semibold text-[#5E5A53]">
+                Negara / Selera Netizen
+              </label>
+              <select
+                id="new-proj-country"
+                value={countryId}
+                onChange={(e) => setCountryId(e.target.value)}
+                className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 text-sm"
+              >
+                {TARGET_COUNTRIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="new-proj-id" className="mb-1 block text-xs font-semibold text-[#5E5A53]">

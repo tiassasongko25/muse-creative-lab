@@ -26,6 +26,7 @@ import {
 } from "../lib/bridge";
 import { ROLE_AVATARS, HOME_MUSE_POOL } from "../lib/avatars";
 import ProjectTimelineChart from "./ProjectTimelineChart";
+import { exportProjectMarkdown } from "./AutopilotView";
 
 function loadUiPrefs() {
   try {
@@ -412,10 +413,18 @@ export default function HomeView({
                         className="flex flex-col justify-between rounded-2xl border border-[#E4E1DA] bg-white p-5 transition-colors hover:border-[#CFCBC2]"
                       >
                         <div>
-                          <div className="mb-2.5 flex items-center justify-between gap-2">
-                            <span className="rounded-md bg-[#F1EFE9] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#1A1917]">
-                              #{p.id}
-                            </span>
+                          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-md bg-[#F1EFE9] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#1A1917]">
+                                #{p.id}
+                              </span>
+                              <span className="rounded bg-[#EDF5F1] px-2 py-0.5 text-[10px] font-semibold text-[#1E6B52]">
+                                {p.trackLabel}
+                              </span>
+                              <span className="rounded bg-[#F7F6F2] px-2 py-0.5 text-[10px] font-medium text-[#5E5A53]">
+                                {p.countryLabel}
+                              </span>
+                            </div>
                             {p.isDone ? (
                               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                                 Lolos Audit QA
@@ -449,13 +458,22 @@ export default function HomeView({
                               ? `${p.chatMessages.length} pesan • Update ${formatTimeWIB(p.lastMessage.created_at)}`
                               : "Belum ada aktivitas"}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => onOpenProject(p.id)}
-                            className="font-semibold text-[#1E6B52] hover:underline"
-                          >
-                            Buka Ruang Produksi
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => exportProjectMarkdown(p)}
+                              className="text-xs font-medium text-[#5E5A53] hover:text-[#1A1917] hover:underline"
+                            >
+                              Unduh .md
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenProject(p.id)}
+                              className="font-semibold text-[#1E6B52] hover:underline"
+                            >
+                              Buka Ruang Produksi
+                            </button>
+                          </div>
                         </div>
                       </article>
                     );

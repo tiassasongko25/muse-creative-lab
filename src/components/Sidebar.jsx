@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clapperboard,
+  SlidersHorizontal,
 } from "lucide-react";
 import { APP_NAME, APP_TAGLINE, OWNER_DISPLAY_NAME } from "../lib/bridge";
 
@@ -157,6 +158,15 @@ export default function Sidebar({
             label="Perlu Approval"
             badge={alerts.length}
             badgeTone={alerts.length > 0 ? "amber" : "neutral"}
+          />
+
+          <NavButton
+            collapsed={collapsed}
+            active={activeView === "autopilot"}
+            onClick={() => onSwitchView("autopilot")}
+            icon={<SlidersHorizontal className="h-4 w-4 shrink-0" />}
+            label="Autopilot & Drive"
+            subtitle="Auto-Task & Review"
           />
 
           {/* Collapsible Project Section */}

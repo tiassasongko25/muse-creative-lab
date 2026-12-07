@@ -17,6 +17,8 @@ import {
   computeAlerts,
   fetchMessages,
   postBridgeMessage,
+  loadStudioConfig,
+  saveStudioConfig,
 } from "./lib/bridge";
 import { pickNextHomeMuse } from "./lib/avatars";
 import { unlockAudioOnce, playChatSound, playAlertSound } from "./lib/sound";
@@ -24,6 +26,7 @@ import Sidebar from "./components/Sidebar";
 import HomeView from "./components/HomeView";
 import ChatView from "./components/ChatView";
 import MonitorView from "./components/MonitorView";
+import AutopilotView from "./components/AutopilotView";
 import { SessionModal, NewProjectModal } from "./components/Modals";
 
 const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
@@ -77,6 +80,7 @@ export default function App() {
   );
   const [toasts, setToasts] = useState([]);
   const [pendingProposal, setPendingProposal] = useState(null);
+  const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
 
   const notifiedKeysRef = useRef(new Set());
   const initialLoadDoneRef = useRef(false);
@@ -433,7 +437,9 @@ export default function App() {
           ? "Monitor Progres"
           : activeView === "approvals"
             ? "Perlu Approval"
-            : APP_NAME;
+            : activeView === "autopilot"
+              ? "Autopilot & Drive"
+              : APP_NAME;
 
   const suggestedProjectId = `UGC-${String(projects.length + 1).padStart(3, "0")}`;
 
@@ -584,6 +590,18 @@ export default function App() {
               onDismissAlert={handleDismissAlert}
             />
           )}
+          {activeView === "autopilot" && (
+            <AutopilotView
+              config={studioConfig}
+              onSaveConfig={(next) => {
+                setStudioConfig(next);
+                saveStudioConfig(next);
+              }}
+              projects={projects}
+              onSendMessage={handleSendBridge}
+              onOpenProject={handleOpenProject}
+            />
+          )}
         </main>
       </div>
 
@@ -645,6 +663,8 @@ export default function App() {
         open={newProjModalOpen}
         suggestedId={suggestedProjectId}
         initialBody={pendingProposal ? cleanBody(pendingProposal.body).replace(/^\[USUL-TASK\]\s*/i, "") : ""}
+        defaultTrack={studioConfig.defaultTrack}
+        defaultCountry={studioConfig.defaultCountry}
         onClose={closeNewProject}
         onCreateProject={handleCreateProject}
       />

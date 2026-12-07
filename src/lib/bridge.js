@@ -14,6 +14,42 @@ export const PUSH_ENABLED_KEY = "bridge_push_enabled_v3";
 export const SOUND_ENABLED_KEY = "bridge_sound_enabled_v3";
 export const LAST_SEEN_KEY = "bridge_last_seen_v3";
 export const UI_PREFS_KEY = "bridge_ui_prefs_v3";
+export const STUDIO_CONFIG_KEY = "mcl_studio_config_v4";
+
+export const CONTENT_TRACKS = [
+  { id: "UGC_AFFILIATE", label: "Affiliate UGC", hint: "Produk laris Shopee, Tokopedia, TikTok Shop" },
+  { id: "MONETIZE_MOTION", label: "Animasi & Motion", hint: "Konten viral Facebook Pro & YouTube Shorts" },
+  { id: "SOCIAL_COPY", label: "Copywriting Sosmed", hint: "Postingan Threads, Instagram, & TikTok" },
+];
+
+export const TARGET_COUNTRIES = [
+  { id: "ID", label: "Indonesia", tone: "Bahasa Indonesia santai, relatable, budaya netizen lokal" },
+  { id: "US", label: "US / Global (EN)", tone: "Fast-paced English, punchy hook, global Shorts/Reels taste" },
+  { id: "MY", label: "Malaysia", tone: "Bahasa Melayu santai, gaya penceritaan harian" },
+  { id: "GLOBAL", label: "Lintas Negara (Visual)", tone: "Visual storytelling kuat dengan teks minimal" },
+];
+
+export const DEFAULT_STUDIO_CONFIG = {
+  frequency: "1x_daily",
+  scheduleTime: "09:00",
+  defaultTrack: "UGC_AFFILIATE",
+  defaultCountry: "ID",
+  driveFolderUrl: "",
+  autoPublish: false,
+};
+
+export function loadStudioConfig() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STUDIO_CONFIG_KEY) || "{}");
+    return { ...DEFAULT_STUDIO_CONFIG, ...raw, autoPublish: false };
+  } catch {
+    return { ...DEFAULT_STUDIO_CONFIG };
+  }
+}
+
+export function saveStudioConfig(cfg) {
+  localStorage.setItem(STUDIO_CONFIG_KEY, JSON.stringify({ ...cfg, autoPublish: false }));
+}
 
 export const STALL_MINUTES = 5;
 export const STALL_WINDOW_MINUTES = 90;
@@ -37,27 +73,27 @@ export const MENTION_OPTIONS = [
 export const AGENTS = [
   {
     name: "Manager",
-    division: "Creative Producer & Koordinator",
-    specialty: "Alur & Keputusan Ringan",
-    desc: "Mengatur estafet kerja antar agen, menyetujui brief riset, dan mengirim ringkasan akhir UGC ke Pak Bos Tias.",
+    division: "Autopilot Producer & Koordinator",
+    specialty: "Auto-Task Harian & Estafet",
+    desc: "Pengganti Pak Bos Tias untuk memicu project harian terjadwal sesuai frekuensi, menjaga estafet 4 peran, dan mengirim laporan siap review.",
   },
   {
     name: "RnD",
-    division: "Riset Produk & Strategi Hook",
-    specialty: "Angle, Hook & Batas Klaim",
-    desc: "Menggali pain point audiens, merancang 3 variasi hook pembuka, serta memetakan klaim terlarang dan data produk yang belum ada.",
+    division: "Deep Market & Trend Scanner",
+    specialty: "Marketplace & Viral Sosmed",
+    desc: "Memindai produk terlaris Shopee/Tokopedia/TikTok Shop serta tren viral FB Pro & YouTube Shorts lengkap dengan angle, 3 hook, dan batas klaim.",
   },
   {
     name: "Eksekusi",
-    division: "Penulis Naskah & Prompt Visual",
-    specialty: "Storyboard & Shotlist UGC",
-    desc: "Menerjemahkan brief menjadi draf naskah voice-over, adegan per detik, caption afiliasi, dan log prompt visual tanpa publish.",
+    division: "Copywriter & Video/Motion Creator",
+    specialty: "Threads/IG/TikTok & Animasi",
+    desc: "Menulis copywriting sosmed dan menyusun storyboard serta prompt video/animasi (klip 5-8 detik) siap produksi tanpa auto-publish.",
   },
   {
     name: "QA",
-    division: "Kurator Kualitas & Kepatuhan",
-    specialty: "Audit Klaim & Disclosure",
-    desc: "Menguji kelayakan naskah UGC dengan checklist ketat, memastikan disclosure #affiliate jelas, dan memutuskan lolos atau revisi.",
+    division: "Kurator Selera Netizen & QC",
+    specialty: "Budaya Negara Target & Klaim",
+    desc: "Mengaudit daya tarik konten sesuai selera netizen negara target, retensi 3 detik pertama, disclosure #affiliate, dan akurasi klaim.",
   },
 ];
 
@@ -350,6 +386,8 @@ export function computeProjects(messages) {
         isDone: false,
         lastMessage: null,
         titleSnippet: "",
+        trackLabel: "Affiliate UGC",
+        countryLabel: "Indonesia",
       });
     }
     const p = map.get(tid);
@@ -358,6 +396,11 @@ export function computeProjects(messages) {
       p.statusMessages.push(m);
     } else {
       p.chatMessages.push(m);
+      const bodyStr = m.body || "";
+      const trMatch = bodyStr.match(/\[TRACK:\s*([^\]]+)\]/i);
+      if (trMatch) p.trackLabel = trMatch[1].trim();
+      const ctMatch = bodyStr.match(/\[NEGARA:\s*([^\]]+)\]/i);
+      if (ctMatch) p.countryLabel = ctMatch[1].trim();
     }
     if (!p.titleSnippet && !isStatusMessage(m)) {
       const cleaned = (m.body || "").replace(/^(\[[^\]]+\]\s*)+/, "").trim();
