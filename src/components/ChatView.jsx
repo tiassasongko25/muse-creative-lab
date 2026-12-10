@@ -12,6 +12,8 @@ import {
   FileText,
   Image as ImageIcon,
   Copy,
+  ShoppingBag,
+  Globe,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -63,6 +65,9 @@ export default function ChatView({
   const [attachError, setAttachError] = useState("");
   const [needBucket, setNeedBucket] = useState(false);
   const [sqlCopied, setSqlCopied] = useState(false);
+  const [scoutMode, setScoutMode] = useState(null); // null | "shopee" | "url"
+  const [scoutInput, setScoutInput] = useState("");
+  const [scoutBusy, setScoutBusy] = useState(false);
   const feedRef = useRef(null);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -127,6 +132,8 @@ export default function ChatView({
     setPending([]);
     setAttachError("");
     setNeedBucket(false);
+    setScoutMode(null);
+    setScoutInput("");
   }, [isGeneral, projectObj?.id]);
 
   useEffect(() => {
@@ -212,6 +219,36 @@ export default function ChatView({
       setTimeout(() => setSqlCopied(false), 2000);
     } catch {
       // Ignore clipboard permission errors
+    }
+  }
+
+  async function handleSendScout(e) {
+    e.preventDefault();
+    const val = scoutInput.trim();
+    if (!val) {
+      setSendFeedback(
+        scoutMode === "shopee"
+          ? "Isi kata kunci produk Shopee dulu."
+          : "Tempel URL publik (https://...) dulu."
+      );
+      return;
+    }
+    if (scoutMode === "url" && !/^https?:\/\//i.test(val)) {
+      setSendFeedback("URL harus diawali https:// atau http://");
+      return;
+    }
+    const tid = isGeneral ? null : projectObj.id;
+    const tag = scoutMode === "shopee" ? `[CEK-SHOPEE: ${val}]` : `[CEK-URL: ${val}]`;
+    setScoutBusy(true);
+    setSendFeedback(`Mengirim pemicu ${tag} ke Scout lokal...`);
+    const res = await onSendMessage("RnD", tag, tid);
+    setScoutBusy(false);
+    if (res.ok) {
+      setScoutInput("");
+      setScoutMode(null);
+      setSendFeedback(`Terkirim (#${res.id}). Pastikan mulai-rnd-scout.bat aktif di PC kamu.`);
+    } else {
+      setSendFeedback(res.error);
     }
   }
 
@@ -495,8 +532,85 @@ export default function ChatView({
                 {opt.handle}
               </button>
             ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setScoutMode((m) => (m === "shopee" ? null : "shopee"));
+                setScoutInput("");
+              }}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                scoutMode === "shopee"
+                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+              }`}
+            >
+              <ShoppingBag className="h-3 w-3" />
+              <span>Cek Shopee</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setScoutMode((m) => (m === "url" ? null : "url"));
+                setScoutInput("");
+              }}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                scoutMode === "url"
+                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+              }`}
+            >
+              <Globe className="h-3 w-3" />
+              <span>Cek URL</span>
+            </button>
           </div>
         </div>
+
+        {scoutMode && (
+          <form
+            onSubmit={handleSendScout}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setScoutMode(null);
+            }}
+            className="mb-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-[#C3DFD2] bg-[#F4F9F6] px-3 py-2"
+          >
+            <label
+              htmlFor="scout-quick-input"
+              className="text-xs font-semibold text-[#16533F]"
+            >
+              {scoutMode === "shopee" ? "Kata Kunci Shopee:" : "URL Artikel Publik:"}
+            </label>
+            <input
+              id="scout-quick-input"
+              type={scoutMode === "url" ? "url" : "text"}
+              autoFocus
+              value={scoutInput}
+              onChange={(e) => setScoutInput(e.target.value)}
+              placeholder={
+                scoutMode === "shopee"
+                  ? "Contoh: pashmina ceruty babydoll"
+                  : "https://contoh-artikel-tren.com/..."
+              }
+              className="min-h-8 flex-1 rounded-md border border-[#CFCBC2] bg-white px-2.5 py-1 text-xs text-[#1A1917]"
+            />
+            <button
+              type="submit"
+              disabled={scoutBusy}
+              className="min-h-8 rounded-md bg-[#1E6B52] px-3 py-1 text-xs font-semibold text-white hover:bg-[#16533F] disabled:opacity-50"
+            >
+              {scoutBusy ? "Mengirim..." : "Jalankan Scout"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScoutMode(null)}
+              aria-label="Tutup form scout"
+              className="rounded p-1 text-[#5E5A53] hover:bg-[#E4E1DA]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        )}
 
         {(pending.length > 0 || attachBusy) && (
           <div className="mb-2 flex flex-wrap items-center gap-2">

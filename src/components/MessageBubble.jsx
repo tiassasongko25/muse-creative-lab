@@ -316,6 +316,7 @@ export default function MessageBubble({
   const isAlert = isApprovalMessage(m);
   const isDone = isDoneMessage(m);
   const isUgc = isUgcDraftMessage(m);
+  const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test((m.body || "").trim());
   const parsed = parseAttachments(cleanBody(m.body));
   const isLong = parsed.text.length > LONG_MSG_LIMIT;
   const shownText = isLong && !expanded ? `${parsed.text.slice(0, LONG_MSG_LIMIT)}...` : parsed.text;
@@ -375,6 +376,11 @@ export default function MessageBubble({
             <span className="font-mono text-[11px] text-[#5E5A53]">
               {"\u2022"} #{m.id} {"\u2022"} {formatDateTimeWIB(m.created_at)}
             </span>
+            {isScoutResult && (
+              <span className="rounded-full bg-[#1E6B52] px-2 py-0.5 text-[10px] font-semibold text-white">
+                Hasil RnD Scout
+              </span>
+            )}
           </div>
           {body}
         </article>
