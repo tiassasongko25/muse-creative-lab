@@ -316,7 +316,11 @@ export default function MessageBubble({
   const isAlert = isApprovalMessage(m);
   const isDone = isDoneMessage(m);
   const isUgc = isUgcDraftMessage(m);
-  const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test((m.body || "").trim());
+  const rawTrimmed = (m.body || "").trim();
+  const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test(rawTrimmed);
+  const isCandidatesReady = /SHOPEE_CANDIDATES_READY/i.test(rawTrimmed);
+  const isEnrichedReady = /SHOPEE_ENRICHED_FOR_EKSEKUSI/i.test(rawTrimmed);
+  const isScoutTrigger = /^\[(RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i.test(rawTrimmed);
   const parsed = parseAttachments(cleanBody(m.body));
   const isLong = parsed.text.length > LONG_MSG_LIMIT;
   const shownText = isLong && !expanded ? `${parsed.text.slice(0, LONG_MSG_LIMIT)}...` : parsed.text;
@@ -376,9 +380,9 @@ export default function MessageBubble({
             <span className="font-mono text-[11px] text-[#5E5A53]">
               {"\u2022"} #{m.id} {"\u2022"} {formatDateTimeWIB(m.created_at)}
             </span>
-            {isScoutResult && (
+            {(isScoutResult || isScoutTrigger) && (
               <span className="rounded-full bg-[#1E6B52] px-2 py-0.5 text-[10px] font-semibold text-white">
-                Hasil RnD Scout
+                {isScoutTrigger ? "Trigger Scout" : "Hasil RnD Scout"}
               </span>
             )}
           </div>
@@ -425,6 +429,16 @@ export default function MessageBubble({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
+            {isCandidatesReady && (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Kandidat Shopee Siap
+              </span>
+            )}
+            {isEnrichedReady && (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Detail Siap Eksekusi
+              </span>
+            )}
             {isDone && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 QA Lolos

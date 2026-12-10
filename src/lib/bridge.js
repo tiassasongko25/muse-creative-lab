@@ -7,6 +7,7 @@ export const OWNER_DISPLAY_NAME = "Pak Bos Tias";
 export const SUPABASE_URL = "https://ixirwysinvevhhrgcida.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_bQNqWf7LxrgDCiv4yAnnYw_dMSTDPJ_";
 export const BRIDGE_URL = `${SUPABASE_URL}/functions/v1/bridge`;
+export const LOCAL_SCOUT_URL = "http://127.0.0.1:8765";
 
 export const TOKEN_KEY = "bridge_owner_token";
 export const DISMISSED_KEY = "bridge_dismissed_alerts_v3";
@@ -611,4 +612,85 @@ export async function postBridgeMessage(recipient, body, taskId) {
   } catch {
     return { ok: false, error: "Gagal terkirim: tidak bisa menghubungi Edge Function bridge." };
   }
+}
+
+export async function triggerScoutDiscover({ keyword, limit = 20, taskId = null, postMessage }) {
+  const cleanKw = (keyword || "").trim();
+  const maxProducts = Math.max(1, Math.min(50, Number(limit) || 20));
+  const cleanTid = isProjectTaskId(taskId) ? taskId.trim() : null;
+
+  // Try direct local HTTP bridge (:8765/discover) first
+  try {
+    const res = await fetch(`${LOCAL_SCOUT_URL}/discover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyword: cleanKw, max_products: maxProducts, task_id: cleanTid }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        via: "local",
+        message: `Scout Terlaris jalan langsung lewat bridge lokal (:8765) untuk "${cleanKw}".`,
+        data,
+      };
+    }
+  } catch {
+    // Fall back to Supabase Bridge event [RUN_SHOPEE_SCOUT]
+  }
+
+  const payload = { keyword: cleanKw, limit: maxProducts };
+  if (cleanTid) payload.task_id = cleanTid;
+  const body = `[RUN_SHOPEE_SCOUT] ${JSON.stringify(payload)}`;
+  const res = await postMessage("RnD", body, cleanTid);
+  if (res.ok) {
+    return {
+      ok: true,
+      via: "supabase",
+      id: res.id,
+      message: `Perintah [RUN_SHOPEE_SCOUT] terkirim ke bridge (#${res.id}). Worker lokal akan memprosesnya.`,
+    };
+  }
+  return res;
+}
+
+export async function triggerQaApproveEnrich({ taskId = null, approvedProducts = [], postMessage }) {
+  const cleanTid = isProjectTaskId(taskId) ? taskId.trim() : null;
+  const items = approvedProducts.filter((p) => p && p.product_url);
+
+  // Try direct local HTTP bridge (:8765/qa-approved) first
+  try {
+    const res = await fetch(`${LOCAL_SCOUT_URL}/qa-approved`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: cleanTid, approved_products: items }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        via: "local",
+        message: `Approve QA & Tarik Detail jalan langsung lewat bridge lokal (:8765) untuk ${items.length} produk.`,
+        data,
+      };
+    }
+  } catch {
+    // Fall back to Supabase Bridge event [QA_APPROVED_PRODUCTS]
+  }
+
+  const payload = { approved_products: items };
+  if (cleanTid) payload.task_id = cleanTid;
+  const body = `[QA_APPROVED_PRODUCTS] ${JSON.stringify(payload)}`;
+  const res = await postMessage("Eksekusi", body, cleanTid);
+  if (res.ok) {
+    return {
+      ok: true,
+      via: "supabase",
+      id: res.id,
+      message: `Perintah [QA_APPROVED_PRODUCTS] terkirim ke bridge (#${res.id}) untuk ${items.length} produk.`,
+    };
+  }
+  return res;
 }
