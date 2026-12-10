@@ -8,6 +8,7 @@ import {
   FileText,
   Paperclip,
   Lightbulb,
+  Clapperboard,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -22,6 +23,7 @@ import {
   cleanBody,
   findDecision,
   decisionLabel,
+  triggerFlowStudioPipeline,
 } from "../lib/bridge";
 import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
@@ -312,6 +314,7 @@ export default function MessageBubble({
   onDecideApproval,
   onProposalDecision,
 }) {
+  const [flowState, setFlowState] = useState({ busy: false, note: "", err: "" });
   const isOwner = m.sender === "Owner";
   const isAlert = isApprovalMessage(m);
   const isDone = isDoneMessage(m);
@@ -320,7 +323,19 @@ export default function MessageBubble({
   const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test(rawTrimmed);
   const isCandidatesReady = /SHOPEE_CANDIDATES_READY/i.test(rawTrimmed);
   const isEnrichedReady = /SHOPEE_ENRICHED_FOR_EKSEKUSI/i.test(rawTrimmed);
+  const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
+  const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:/i.test(rawTrimmed);
   const isScoutTrigger = /^\[(RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i.test(rawTrimmed);
+
+  async function handleSendToFlow() {
+    setFlowState({ busy: true, note: "", err: "" });
+    const res = await triggerFlowStudioPipeline({ taskId: m.task_id, rawDraft: m.body });
+    if (res.ok) {
+      setFlowState({ busy: false, note: res.message, err: "" });
+    } else {
+      setFlowState({ busy: false, note: "", err: res.error || "Gagal memicu Flow Studio." });
+    }
+  }
   const parsed = parseAttachments(cleanBody(m.body));
   const isLong = parsed.text.length > LONG_MSG_LIMIT;
   const shownText = isLong && !expanded ? `${parsed.text.slice(0, LONG_MSG_LIMIT)}...` : parsed.text;
@@ -400,19 +415,40 @@ export default function MessageBubble({
         }`}
       >
         {isUgc && (
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-3 py-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E6B52]">
-              <Film className="h-3.5 w-3.5" />
-              <span>Draf Naskah &amp; Storyboard UGC</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => onCopy(m.id, m.body)}
-              className="inline-flex items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
-            >
-              <Copy className="h-3 w-3" />
-              <span>{copied ? "Tersalin!" : "Salin Naskah"}</span>
-            </button>
+          <div className="mb-2.5 space-y-1.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E6B52]">
+                <Film className="h-3.5 w-3.5" />
+                <span>Draf Naskah &amp; Storyboard UGC</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hasFlowPrompts && (
+                  <button
+                    type="button"
+                    disabled={flowState.busy}
+                    onClick={handleSendToFlow}
+                    className="inline-flex items-center gap-1 rounded bg-[#1E6B52] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
+                  >
+                    <Clapperboard className="h-3 w-3" />
+                    <span>{flowState.busy ? "Mengirim..." : "Kirim ke Flow Studio"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onCopy(m.id, m.body)}
+                  className="inline-flex items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{copied ? "Tersalin!" : "Salin Naskah"}</span>
+                </button>
+              </div>
+            </div>
+            {flowState.note && (
+              <p className="text-[11px] font-medium text-[#16533F]">{flowState.note}</p>
+            )}
+            {flowState.err && (
+              <p className="text-[11px] font-medium text-[#991B1B]">{flowState.err}</p>
+            )}
           </div>
         )}
 
@@ -437,6 +473,11 @@ export default function MessageBubble({
             {isEnrichedReady && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 Detail Siap Eksekusi
+              </span>
+            )}
+            {isFlowRenderReady && (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Render Flow Selesai
               </span>
             )}
             {isDone && (

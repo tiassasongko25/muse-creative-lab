@@ -1,0 +1,987 @@
+import argparse
+import asyncio
+import json
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import quote_plus
+from urllib.request import Request, urlopen
+
+from scrapling.fetchers import AsyncRemoteSession
+
+
+# ==============================================================================
+# KONFIGURASI MUSE CREATIVE LAB & SUPABASE
+# ==============================================================================
+CONFIG = {
+    "supabase_url": os.getenv("SUPABASE_URL", "https://ixirwysinvevhhrgcida.supabase.co").rstrip("/"),
+    "supabase_key": os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY", ""),
+    "bridge_function": os.getenv("SUPABASE_BRIDGE_PATH", "/functions/v1/bridge"),
+    # Konfigurasi Chrome CDP khusus profil ShopeeScout (Windows)
+    "chrome_exe": os.getenv("CHROME_EXE_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    "chrome_profile_dir": os.getenv("SHOPEE_PROFILE_DIR", r"C:\ShopeeScout"),
+    "cdp_port": int(os.getenv("SHOPEE_CDP_PORT", "9222")),
+    # Local HTTP Bridge untuk dipanggil langsung dari Web App Muse Creative Lab
+    "local_host": "127.0.0.1",
+    "local_port": 8765,
+    "poll_interval_sec": 6,
+}
+
+SELECTORS = {
+    "login_form": 'input[name="loginKey"], form input[type="password"], [class*="login"]',
+    "captcha_wall": '[id*="captcha"], [class*="captcha"], [class*="verify"], iframe[src*="captcha"]',
+    "sort_terlaris": (
+        '//div[contains(@class, "shopee-sort-by-options")]//div[contains(text(), "Terlaris")]'
+        ' | //button[contains(text(), "Terlaris")]'
+    ),
+    "product_cards": '[data-sqe="item"], .shopee-search-item-result__item',
+}
+
+DETECTED_MESSAGE_SCHEMA: dict[str, str] = {
+    "id_col": "id",
+    "content_col": "content",
+    "sender_col": "sender",
+    "has_role": "false",
+    "has_task_id": "true",
+}
+
+
+# ==============================================================================
+# MANAJEMEN CHROME CDP (AUTO-HEAL PROFIL SHOPEESCOUT)
+# ==============================================================================
+def is_port_open(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1.0)
+        return sock.connect_ex((host, port)) == 0
+
+
+def ensure_chrome_cdp_running() -> str:
+    """
+    Memastikan Chrome dengan profil C:\\ShopeeScout berjalan di port 9222.
+    Membersihkan lockfile sisa crash sebelum meluncurkan ulang Chrome.
+    """
+    port = CONFIG["cdp_port"]
+    cdp_url = f"http://127.0.0.1:{port}"
+
+    if is_port_open("127.0.0.1", port):
+        print(f"[*] Port {port} sudah aktif (terhubung ke Chrome yang sudah terbuka).")
+        return cdp_url
+
+    chrome_exe = CONFIG["chrome_exe"]
+    if not Path(chrome_exe).exists():
+        alt_exe = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+        if Path(alt_exe).exists():
+            chrome_exe = alt_exe
+
+    profile_dir = Path(CONFIG["chrome_profile_dir"])
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    for lock_name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        lock_file = profile_dir / lock_name
+        if lock_file.exists():
+            try:
+                lock_file.unlink()
+            except OSError:
+                pass
+
+    print(f"[*] Membuka Chrome profil '{profile_dir}' pada CDP port {port}...")
+    subprocess.Popen(
+        [
+            chrome_exe,
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "https://shopee.co.id",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    for _ in range(20):
+        if is_port_open("127.0.0.1", port):
+            time.sleep(1.5)
+            return cdp_url
+        time.sleep(0.5)
+
+    raise RuntimeError(f"Gagal membuka Chrome CDP di port {port}. Pastikan tidak ada proses Chrome terkunci.")
+
+
+# ==============================================================================
+# KONEKTOR SUPABASE (EDGE FUNCTION BRIDGE & AUTO-SCHEMA MESSAGES)
+# ==============================================================================
+def supabase_request(
+    path: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
+    if not CONFIG["supabase_key"]:
+        print("[!] SUPABASE_SERVICE_ROLE_KEY / SUPABASE_ANON_KEY belum di-set. Melewati sync Supabase.")
+        return None
+
+    url = f"{CONFIG['supabase_url']}{path}"
+    key = CONFIG["supabase_key"]
+    headers = {
+        "Content-Type": "application/json",
+        "apikey": key,
+    }
+    if not (path.startswith("/rest/v1/") and key.startswith("sb_secret_")):
+        headers["Authorization"] = f"Bearer {key}"
+    if extra_headers:
+        headers.update(extra_headers)
+
+    data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = Request(url, data=data_bytes, headers=headers, method=method)
+
+    try:
+        with urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {"status": resp.status}
+    except HTTPError as http_err:
+        err_body = http_err.read().decode("utf-8", errors="replace")
+        print(f"[!] Supabase HTTP {http_err.code} ({method} {path}): {err_body}")
+        return None
+    except Exception as exc:
+        print(f"[!] Supabase request error ({method} {path}): {exc}")
+        return None
+
+
+def detect_message_columns(sample_row: dict[str, Any]) -> None:
+    """Menyesuaikan nama kolom secara otomatis berdasarkan baris aktual dari tabel messages."""
+    keys = set(sample_row.keys())
+    for candidate in ("id", "message_id", "uuid"):
+        if candidate in keys:
+            DETECTED_MESSAGE_SCHEMA["id_col"] = candidate
+            break
+    for candidate in ("content", "message", "text", "body"):
+        if candidate in keys:
+            DETECTED_MESSAGE_SCHEMA["content_col"] = candidate
+            break
+    for candidate in ("sender", "agent", "agent_name", "from_agent", "role"):
+        if candidate in keys:
+            DETECTED_MESSAGE_SCHEMA["sender_col"] = candidate
+            break
+    DETECTED_MESSAGE_SCHEMA["has_role"] = "true" if "role" in keys else "false"
+    DETECTED_MESSAGE_SCHEMA["has_task_id"] = "true" if "task_id" in keys else "false"
+
+
+def dispatch_to_muse_bridge(
+    sender_agent: str,
+    target_agent: str,
+    task_id: str | None,
+    event_type: str,
+    summary_text: str,
+    structured_data: dict[str, Any],
+) -> None:
+    """
+    Mengirim hasil scraping ke Edge Function 'bridge' Muse Creative Lab,
+    dengan fallback otomatis ke tabel REST 'messages' sesuai kolom yang terdeteksi.
+    """
+    bridge_payload = {
+        "action": "agent_message",
+        "event_type": event_type,
+        "task_id": task_id,
+        "sender": sender_agent,
+        "recipient": target_agent,
+        "content": summary_text,
+        "metadata": structured_data,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    res = supabase_request(CONFIG["bridge_function"], method="POST", payload=bridge_payload)
+    if res is not None:
+        print(f"[+] Terkirim ke Muse Bridge ({sender_agent} -> {target_agent} | {event_type})")
+        return
+
+    content_col = DETECTED_MESSAGE_SCHEMA["content_col"]
+    sender_col = DETECTED_MESSAGE_SCHEMA["sender_col"]
+    message_row: dict[str, Any] = {
+        sender_col: sender_agent,
+        content_col: f"@{target_agent} {summary_text}\n\n```json\n{json.dumps(structured_data, ensure_ascii=False)}\n```",
+    }
+    if DETECTED_MESSAGE_SCHEMA["has_role"] == "true" and sender_col != "role":
+        message_row["role"] = sender_agent
+    if DETECTED_MESSAGE_SCHEMA["has_task_id"] == "true" and task_id:
+        message_row["task_id"] = task_id
+
+    supabase_request(
+        "/rest/v1/messages",
+        method="POST",
+        payload=message_row,
+        extra_headers={"Prefer": "return=representation"},
+    )
+
+
+# ==============================================================================
+# INSPEKSI DOM & BACKGROUND API CAPTURE (SCRAPLING)
+# ==============================================================================
+async def inspect_and_wait_human_check(page, timeout_sec: int = 120) -> None:
+    """Mendeteksi form login atau CAPTCHA Shopee dan menunggu penyelesaian manual di Chrome."""
+    await page.wait_for_timeout(1800)
+    current_url = page.url.lower()
+
+    has_login = "/buyer/login" in current_url or await page.locator(SELECTORS["login_form"]).count() > 0
+    has_captcha = "/verify/" in current_url or await page.locator(SELECTORS["captcha_wall"]).count() > 0
+
+    if has_login or has_captcha:
+        status = "Form Login" if has_login else "Verifikasi / CAPTCHA"
+        print(f"\n[!] Terdeteksi {status} pada: {page.url}")
+        print("[!] Selesaikan secara manual di jendela Chrome profil ShopeeScout...")
+
+        elapsed = 0
+        while elapsed < timeout_sec:
+            await page.wait_for_timeout(2000)
+            elapsed += 2
+            url_now = page.url.lower()
+            still_login = "/buyer/login" in url_now or await page.locator(SELECTORS["login_form"]).count() > 0
+            still_captcha = "/verify/" in url_now or await page.locator(SELECTORS["captcha_wall"]).count() > 0
+
+            if not still_login and not still_captcha:
+                print("[+] Login/verifikasi selesai! Melanjutkan pipeline...\n")
+                await page.wait_for_timeout(1500)
+                return
+
+        raise TimeoutError("Batas waktu tunggu login/verifikasi Shopee terlampaui.")
+
+
+async def auto_scroll(page, steps: int = 5, delay_ms: int = 850) -> None:
+    for _ in range(steps):
+        await page.evaluate("window.scrollBy(0, window.innerHeight * 0.85)")
+        await page.wait_for_timeout(delay_ms)
+
+
+def extract_ids_from_url(product_url: str) -> tuple[int | None, int | None]:
+    match = re.search(r"-i\.(\d+)\.(\d+)", product_url)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    return None, None
+
+
+RECENT_DISCOVER_JOBS: dict[str, float] = {}
+
+
+def parse_sold_text(text: str) -> int:
+    if not text:
+        return 0
+    s = text.lower().replace(",", ".").strip()
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(rb|k|jt|m)?", s)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2) or ""
+    if unit in ("rb", "k"):
+        val *= 1000
+    elif unit in ("jt", "m"):
+        val *= 1000000
+    return int(val)
+
+
+def parse_price_text(text: str) -> int:
+    if not text:
+        return 0
+    digits = re.sub(r"[^\d]", "", text)
+    return int(digits) if digits else 0
+
+
+def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) -> list[dict[str, Any]]:
+    products: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    for url, body in captured_responses:
+        if "api/v4/search/search_items" not in url or not body:
+            continue
+
+        try:
+            payload = json.loads(body) if isinstance(body, str) else body
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+        for entry in payload.get("items") or []:
+            item = entry.get("item_basic") or entry.get("item_card_full") or entry
+            item_id = item.get("itemid") or entry.get("itemid")
+            shop_id = item.get("shopid") or entry.get("shopid")
+            if not item_id or item_id in seen_ids:
+                continue
+
+            seen_ids.add(item_id)
+            raw_price = (
+                item.get("price")
+                or (item.get("item_card_display_price") or {}).get("price")
+                or 0
+            )
+            price_idr = int(raw_price / 100000) if raw_price and raw_price > 100000 else int(raw_price or 0)
+            name = (item.get("name") or item.get("display_name") or "").strip()
+            slug = re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-")
+            image_hash = item.get("image") or ""
+            sold_obj = item.get("item_card_display_sold_count") or {}
+            hist_sold = item.get("historical_sold") or sold_obj.get("historical_sold_count") or 0
+            month_sold = item.get("sold") or sold_obj.get("monthly_sold_count") or 0
+            rating_val = (item.get("item_rating") or {}).get("rating_star") or 0
+
+            products.append({
+                "item_id": item_id,
+                "shop_id": shop_id,
+                "name": name,
+                "price_idr": price_idr,
+                "historical_sold": int(hist_sold or 0),
+                "monthly_sold": int(month_sold or 0),
+                "rating": round(float(rating_val or 0), 2),
+                "shop_location": item.get("shop_location") or "",
+                "is_official_shop": bool(item.get("is_official_shop", False)),
+                "product_url": f"https://shopee.co.id/{slug}-i.{shop_id}.{item_id}",
+                "thumbnail_url": f"https://down-id.img.susercontent.com/file/{image_hash}" if image_hash else "",
+            })
+
+            if len(products) >= limit:
+                return products
+
+    return products
+
+
+async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
+    """Fallback & pelengkap dari DOM kartu produk Shopee jika API mengembalikan field kosong."""
+    raw_cards = await page.evaluate(
+        """(maxCount) => {
+            const links = Array.from(document.querySelectorAll('a[href*="-i."]'));
+            const out = [];
+            const seen = new Set();
+            for (const a of links) {
+                const href = a.getAttribute('href') || '';
+                const m = href.match(/-i\\.(\\d+)\\.(\\d+)/);
+                if (!m) continue;
+                const shopId = Number(m[1]);
+                const itemId = Number(m[2]);
+                if (seen.has(itemId)) continue;
+                seen.add(itemId);
+
+                const card = a.closest('li, [data-sqe="item"], .shopee-search-item-result__item') || a;
+                const textLines = (card.innerText || '')
+                    .split('\\n')
+                    .map(s => s.trim())
+                    .filter(Boolean);
+
+                const img = card.querySelector('img[src*="susercontent"], img[src*="shopee"], img');
+                const imgAlt = img ? (img.getAttribute('alt') || '').trim() : '';
+                const imgSrc = img ? (img.getAttribute('src') || '') : '';
+
+                let priceText = '';
+                let soldText = '';
+                let ratingText = '';
+                let locationText = '';
+                let nameText = imgAlt;
+
+                for (const line of textLines) {
+                    if (!priceText && /^rp\\s*[\\d.,]+/i.test(line)) {
+                        priceText = line;
+                    } else if (!soldText && /terjual/i.test(line)) {
+                        soldText = line;
+                    } else if (!ratingText && /^[1-5][.,]\\d$/.test(line)) {
+                        ratingText = line;
+                    } else if (
+                        !locationText &&
+                        /(kota|kab\\.|jakarta|bandung|surabaya|tangerang|bekasi|semarang|medan|depok|bogor|yogyakarta|solo|malang|batam|makassar|palembang|denpasar|cirebon|sidoarjo)/i.test(line)
+                    ) {
+                        locationText = line;
+                    }
+                }
+
+                if (!nameText || nameText.length < 6) {
+                    const candidateNames = textLines.filter(l =>
+                        l.length >= 10 &&
+                        !/^rp/i.test(l) &&
+                        !/terjual/i.test(l) &&
+                        !/^\\d+%$/.test(l) &&
+                        !/^(mall|star|star\\+|cod|gratis ongkir|iklan|ad|voucher)/i.test(l)
+                    );
+                    nameText = candidateNames[0] || textLines[0] || '';
+                }
+
+                const cleanHref = href.startsWith('http') ? href.split('?')[0] : ('https://shopee.co.id' + href.split('?')[0]);
+                out.push({
+                    item_id: itemId,
+                    shop_id: shopId,
+                    name: nameText,
+                    price_text: priceText,
+                    sold_text: soldText,
+                    rating_text: ratingText,
+                    shop_location: locationText,
+                    product_url: cleanHref,
+                    thumbnail_url: imgSrc,
+                });
+                if (out.length >= maxCount) break;
+            }
+            return out;
+        }""",
+        limit * 2,
+    )
+    parsed: list[dict[str, Any]] = []
+    for c in raw_cards or []:
+        rating_str = str(c.get("rating_text") or "").replace(",", ".")
+        try:
+            rating_num = round(float(rating_str), 2) if rating_str else 0.0
+        except ValueError:
+            rating_num = 0.0
+        parsed.append({
+            "item_id": c["item_id"],
+            "shop_id": c["shop_id"],
+            "name": (c.get("name") or "").strip(),
+            "price_idr": parse_price_text(c.get("price_text") or ""),
+            "historical_sold": parse_sold_text(c.get("sold_text") or ""),
+            "monthly_sold": 0,
+            "rating": rating_num,
+            "shop_location": (c.get("shop_location") or "").strip(),
+            "is_official_shop": False,
+            "product_url": c.get("product_url") or f"https://shopee.co.id/product-i.{c['shop_id']}.{c['item_id']}",
+            "thumbnail_url": c.get("thumbnail_url") or "",
+        })
+    return parsed[:limit]
+
+
+def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id: int | None) -> dict[str, Any] | None:
+    for url, body in reversed(captured_responses):
+        if ("api/v4/pdp/get_pc" not in url and "api/v4/item/get" not in url) or not body:
+            continue
+
+        try:
+            payload = json.loads(body) if isinstance(body, str) else body
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+        data = payload.get("data") or payload
+        item = data.get("item") or data
+        if not isinstance(item, dict) or not item.get("itemid"):
+            continue
+
+        if target_item_id and int(item.get("itemid")) != int(target_item_id):
+            continue
+
+        tier_variations = []
+        for tier in item.get("tier_variations") or []:
+            tier_images = tier.get("images") or []
+            options = tier.get("options") or []
+            opt_list = []
+            for idx, opt_name in enumerate(options):
+                img_hash = tier_images[idx] if idx < len(tier_images) and tier_images[idx] else ""
+                opt_list.append({
+                    "label": opt_name,
+                    "image_url": f"https://down-id.img.susercontent.com/file/{img_hash}" if img_hash else "",
+                })
+            tier_variations.append({
+                "group_name": tier.get("name", ""),
+                "options": opt_list,
+            })
+
+        sku_models = []
+        for model in item.get("models") or []:
+            raw_p = model.get("price", 0)
+            p_idr = int(raw_p / 100000) if raw_p and raw_p > 100000 else raw_p
+            sku_models.append({
+                "model_id": model.get("modelid"),
+                "variant_name": model.get("name", ""),
+                "price_idr": p_idr,
+                "stock": model.get("stock", 0),
+            })
+
+        specs = {}
+        for attr in data.get("product_specifications") or item.get("attributes") or []:
+            if attr.get("name") and attr.get("value"):
+                specs[attr["name"]] = attr["value"]
+
+        gallery_urls = [
+            f"https://down-id.img.susercontent.com/file/{img_h}"
+            for img_h in (item.get("images") or [])
+            if img_h
+        ]
+
+        raw_price = item.get("price", 0)
+        price_idr = int(raw_price / 100000) if raw_price and raw_price > 100000 else raw_price
+
+        return {
+            "item_id": item.get("itemid"),
+            "shop_id": item.get("shopid"),
+            "title": (item.get("title") or item.get("name") or "").strip(),
+            "brand": item.get("brand") or specs.get("Merek", ""),
+            "price_idr": price_idr,
+            "historical_sold": item.get("historical_sold", 0),
+            "stock_total": item.get("stock", 0),
+            "variations": tier_variations,
+            "sku_models": sku_models,
+            "specifications": specs,
+            "description": (item.get("description") or "").strip(),
+            "gallery_images": gallery_urls,
+        }
+
+    return None
+
+
+# ==============================================================================
+# TAHAP 1: DISCOVER TERLARIS -> KIRIM KE AGEN QA DI MUSE CREATIVE LAB
+# ==============================================================================
+async def run_stage1_discover(
+    keyword: str,
+    max_products: int = 20,
+    task_id: str | None = None,
+    output_file: str = "shopee_candidates.json",
+) -> dict[str, Any]:
+    cdp_url = ensure_chrome_cdp_running()
+    target_url = f"https://shopee.co.id/search?keyword={quote_plus(keyword)}&sortBy=sales"
+
+    job_key = f"{keyword.strip().lower()}::{task_id or ''}"
+    now_ts = time.time()
+    if job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60:
+        print(f"[*] Lewati duplikat discover '{keyword}' (baru saja diproses <60 detik lalu).")
+        return {"skipped": True, "reason": "duplicate_within_60s", "keyword": keyword, "task_id": task_id}
+    RECENT_DISCOVER_JOBS[job_key] = now_ts
+
+    dom_products: list[dict[str, Any]] = []
+
+    async def search_action(page):
+        nonlocal dom_products
+        print(f"[RnD Scout] Mencari produk terlaris: '{keyword}'")
+        await inspect_and_wait_human_check(page)
+
+        terlaris_btn = page.locator(f"xpath={SELECTORS['sort_terlaris']}").first
+        if await terlaris_btn.count() > 0:
+            await terlaris_btn.click()
+            await page.wait_for_timeout(1800)
+            await inspect_and_wait_human_check(page)
+
+        await page.wait_for_selector('a[href*="-i."]', timeout=20000)
+        await auto_scroll(page, steps=5, delay_ms=850)
+        dom_products = await extract_search_dom(page, limit=max_products)
+
+    captured_responses: list[tuple[str, str]] = []
+
+    async def on_response(resp):
+        try:
+            u = resp.url or ""
+            if "api/v4/search/search_items" in u:
+                txt = await resp.text()
+                if txt:
+                    captured_responses.append((u, txt))
+        except Exception:
+            pass
+
+    async def setup_capture(page):
+        page.on("response", lambda r: asyncio.create_task(on_response(r)))
+
+    async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+        await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
+        api_products = parse_search_network(captured_responses, limit=max_products)
+
+    dom_by_id = {p["item_id"]: p for p in dom_products}
+    products: list[dict[str, Any]] = []
+    if api_products:
+        for p in api_products:
+            d = dom_by_id.get(p["item_id"])
+            if d:
+                if not p["name"]:
+                    p["name"] = d["name"]
+                if not p["price_idr"]:
+                    p["price_idr"] = d["price_idr"]
+                if not p["historical_sold"]:
+                    p["historical_sold"] = d["historical_sold"]
+                if not p["rating"]:
+                    p["rating"] = d["rating"]
+                if not p["shop_location"]:
+                    p["shop_location"] = d["shop_location"]
+                if not p["thumbnail_url"]:
+                    p["thumbnail_url"] = d["thumbnail_url"]
+                if p["product_url"].endswith(f"/-i.{p['shop_id']}.{p['item_id']}") and d["product_url"]:
+                    p["product_url"] = d["product_url"]
+            if p["name"] or p["price_idr"]:
+                products.append(p)
+    if not products and dom_products:
+        products = dom_products
+    products = products[:max_products]
+
+    products.sort(key=lambda x: x.get("historical_sold", 0), reverse=True)
+
+    result_payload = {
+        "stage": "QA_CANDIDATE_REVIEW",
+        "task_id": task_id,
+        "keyword": keyword,
+        "scraped_at": datetime.now().isoformat(),
+        "total_candidates": len(products),
+        "candidates": products,
+    }
+
+    Path(output_file).write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[RnD Scout] {len(products)} kandidat tersimpan ke '{output_file}'")
+
+    summary = (
+        f"[SHOPEE_SCOUT_CANDIDATES] Ditemukan {len(products)} produk terlaris untuk keyword '{keyword}'. "
+        f"Silakan Agen QA pilih produk yang layak affiliate (kembalikan list product_url + qa_notes)."
+    )
+    dispatch_to_muse_bridge(
+        sender_agent="RnD",
+        target_agent="QA",
+        task_id=task_id,
+        event_type="SHOPEE_CANDIDATES_READY",
+        summary_text=summary,
+        structured_data=result_payload,
+    )
+
+    return result_payload
+
+
+async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dict[str, Any] | None:
+    """Fallback ekstraktor detail produk langsung dari DOM halaman PDP Shopee."""
+    raw = await page.evaluate(
+        """() => {
+            const bodyText = (document.body.innerText || '').trim();
+            if (!bodyText || bodyText.length < 100) return null;
+
+            const h1 = document.querySelector('h1');
+            const title = (h1 ? h1.innerText : (document.title || '')).replace(/\\s*\\|\\s*Shopee Indonesia.*$/i, '').trim();
+
+            const priceMatch = bodyText.match(/Rp\\s*[\\d.,]+(?:\\s*-\\s*Rp\\s*[\\d.,]+)?/i);
+            const priceText = priceMatch ? priceMatch[0] : '';
+
+            const soldMatch = bodyText.match(/([\\d.,]+\\s*(?:rb|k|jt)?\\+?)\\s*terjual/i);
+            const soldText = soldMatch ? soldMatch[1] : '';
+
+            const varGroups = [];
+            const sections = Array.from(document.querySelectorAll('section, div')).filter(el => {
+                const btns = el.querySelectorAll(':scope > div > button, :scope > button');
+                return btns.length >= 2 && btns.length <= 30 && (el.innerText || '').length < 800;
+            });
+            const seenVarOpts = new Set();
+            for (const sec of sections) {
+                const labelEl = sec.querySelector('h3, label, span');
+                const label = labelEl ? (labelEl.innerText || '').trim() : '';
+                if (!label || label.length > 35 || /pengiriman|kuantitas|jumlah|bagikan|favorit|beli|keranjang/i.test(label)) continue;
+                const opts = Array.from(sec.querySelectorAll('button'))
+                    .map(b => (b.innerText || '').trim())
+                    .filter(t => t && t.length <= 45 && !/^(beli|masukkan|chat|laporkan|kunjungi)$/i.test(t));
+                const uniq = [...new Set(opts)].filter(o => !seenVarOpts.has(label + ':' + o));
+                if (uniq.length >= 2) {
+                    uniq.forEach(o => seenVarOpts.add(label + ':' + o));
+                    varGroups.push({ name: label, options: uniq });
+                }
+            }
+
+            const specs = {};
+            const specMatch = bodyText.match(/Spesifikasi Produk([\\s\\S]*?)(?:Deskripsi Produk|Penilaian Produk|$)/i);
+            if (specMatch) {
+                const lines = specMatch[1].split('\\n').map(s => s.trim()).filter(Boolean);
+                for (let i = 0; i < lines.length - 1; i += 2) {
+                    const k = lines[i];
+                    const v = lines[i + 1];
+                    if (k && v && k.length < 40 && v.length < 180) {
+                        specs[k] = v;
+                    }
+                }
+            }
+
+            let description = '';
+            const descMatch = bodyText.match(/Deskripsi Produk([\\s\\S]*?)(?:Penilaian Produk|Produk Lain dari Toko|Kamu Mungkin Juga Suka|$)/i);
+            if (descMatch) {
+                description = descMatch[1].trim().slice(0, 2000);
+            }
+
+            const imgs = Array.from(document.querySelectorAll('img[src*="susercontent"], picture img'))
+                .map(img => img.getAttribute('src') || '')
+                .filter(src => src.startsWith('http') && !/avatar|icon|badge|flag/i.test(src));
+            const gallery = [...new Set(imgs)].slice(0, 8);
+
+            return {
+                title,
+                price_text: priceText,
+                sold_text: soldText,
+                variations: varGroups,
+                specifications: specs,
+                description,
+                gallery_images: gallery,
+            };
+        }"""
+    )
+    if not raw or not raw.get("title"):
+        return None
+    first_price = (raw.get("price_text") or "").split("-")[0]
+    return {
+        "item_id": item_id,
+        "shop_id": shop_id,
+        "title": raw.get("title", ""),
+        "brand": (raw.get("specifications") or {}).get("Merek", ""),
+        "price_idr": parse_price_text(first_price),
+        "historical_sold": parse_sold_text(raw.get("sold_text") or ""),
+        "stock_total": 0,
+        "variations": raw.get("variations") or [],
+        "sku_models": [],
+        "specifications": raw.get("specifications") or {},
+        "description": raw.get("description") or "",
+        "gallery_images": raw.get("gallery_images") or [],
+    }
+
+
+# ==============================================================================
+# TAHAP 2: ENRICH DETAIL VARIASI & DESKRIPSI -> KIRIM KE AGEN EKSEKUSI
+# ==============================================================================
+async def run_stage2_enrich_for_eksekusi(
+    approved_items: list[dict[str, Any]],
+    task_id: str | None = None,
+    output_file: str = "shopee_enriched_eksekusi.json",
+) -> dict[str, Any]:
+    cdp_url = ensure_chrome_cdp_running()
+    enriched_products: list[dict[str, Any]] = []
+
+    async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+        for idx, entry in enumerate(approved_items, start=1):
+            product_url = entry.get("product_url", "").strip()
+            if not product_url:
+                continue
+
+            shop_id, item_id = extract_ids_from_url(product_url)
+            item_id = entry.get("item_id") or item_id
+            qa_notes = entry.get("qa_notes", "")
+
+            captured_pdp: list[tuple[str, str]] = []
+            dom_detail: dict[str, Any] | None = None
+
+            async def on_pdp_response(resp):
+                try:
+                    u = resp.url or ""
+                    if "api/v4/pdp/" in u or "api/v4/item/get" in u:
+                        txt = await resp.text()
+                        if txt:
+                            captured_pdp.append((u, txt))
+                except Exception:
+                    pass
+
+            async def setup_pdp_capture(page):
+                page.on("response", lambda r: asyncio.create_task(on_pdp_response(r)))
+
+            async def pdp_action(page):
+                nonlocal dom_detail
+                await inspect_and_wait_human_check(page)
+                await auto_scroll(page, steps=4, delay_ms=800)
+                dom_detail = await extract_pdp_dom(page, shop_id=shop_id, item_id=item_id)
+
+            print(f"[QA -> Eksekusi] ({idx}/{len(approved_items)}) Menarik variasi & deskripsi: {product_url}")
+            await session.fetch(product_url, page_setup=setup_pdp_capture, page_action=pdp_action, network_idle=True)
+
+            detail = parse_pdp_network(captured_pdp, target_item_id=item_id) or dom_detail
+            if detail:
+                detail["product_url"] = product_url
+                detail["qa_notes"] = qa_notes
+                enriched_products.append(detail)
+            else:
+                print(f"[!] Gagal membaca detail PDP (API & DOM) untuk {product_url}")
+
+            await asyncio.sleep(2.5)
+
+    final_payload = {
+        "stage": "READY_FOR_EKSEKUSI_STORYBOARD",
+        "task_id": task_id,
+        "enriched_at": datetime.now().isoformat(),
+        "total_products": len(enriched_products),
+        "products": enriched_products,
+    }
+
+    Path(output_file).write_text(json.dumps(final_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[QA -> Eksekusi] {len(enriched_products)} detail produk lengkap tersimpan ke '{output_file}'")
+
+    summary = (
+        f"[SHOPEE_PRODUCT_ENRICHED] Detail lengkap (variasi, warna, SKU, foto, deskripsi) untuk "
+        f"{len(enriched_products)} produk lolos QA siap disusun menjadi Storyboard 9:16 & Prompt Google Flow."
+    )
+    dispatch_to_muse_bridge(
+        sender_agent="QA",
+        target_agent="Eksekusi",
+        task_id=task_id,
+        event_type="SHOPEE_ENRICHED_FOR_EKSEKUSI",
+        summary_text=summary,
+        structured_data=final_payload,
+    )
+
+    return final_payload
+
+
+# ==============================================================================
+# DAEMON MODE: LOCAL WEBHOOK SERVER + SUPABASE POLLING WORKER
+# ==============================================================================
+async def supabase_queue_poller() -> None:
+    """
+    Memantau pesan baru di Supabase tabel 'messages' menggunakan select=*
+    dan mendeteksi nama kolom otomatis agar tidak gagal akibat perbedaan skema.
+    """
+    seen_message_ids: set[Any] = set()
+    schema_logged = False
+    print("[*] Memantau antrean perintah dari Supabase tabel 'messages' (select=*)...")
+
+    while True:
+        rows = supabase_request("/rest/v1/messages?select=*&order=id.desc&limit=25")
+        if isinstance(rows, list):
+            if rows and not schema_logged:
+                detect_message_columns(rows[0])
+                print(f"[+] Terhubung ke tabel 'messages'. Kolom terdeteksi: {list(rows[0].keys())}")
+                id_col_init = DETECTED_MESSAGE_SCHEMA["id_col"]
+                for r in rows:
+                    seen_message_ids.add(r.get(id_col_init) or json.dumps(r, sort_keys=True))
+                schema_logged = True
+                await asyncio.sleep(CONFIG["poll_interval_sec"])
+                continue
+
+            rows_sorted = sorted(
+                rows,
+                key=lambda r: str(r.get("created_at") or r.get("timestamp") or r.get("id") or ""),
+            )
+
+            id_col = DETECTED_MESSAGE_SCHEMA["id_col"]
+            content_col = DETECTED_MESSAGE_SCHEMA["content_col"]
+
+            for row in rows_sorted:
+                msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
+                if msg_id in seen_message_ids:
+                    continue
+                seen_message_ids.add(msg_id)
+
+                content = str(row.get(content_col) or "")
+                task_id = row.get("task_id")
+
+                if "[RUN_SHOPEE_SCOUT]" in content:
+                    json_match = re.search(r"\{.*\}", content, re.DOTALL)
+                    if json_match:
+                        try:
+                            cmd = json.loads(json_match.group(0))
+                            await run_stage1_discover(
+                                keyword=cmd.get("keyword", ""),
+                                max_products=int(cmd.get("limit", 20)),
+                                task_id=cmd.get("task_id") or task_id,
+                            )
+                        except Exception as exc:
+                            print(f"[!] Error eksekusi RUN_SHOPEE_SCOUT: {exc}")
+
+                elif "[QA_APPROVED_PRODUCTS]" in content:
+                    json_match = re.search(r"\{.*\}", content, re.DOTALL)
+                    if json_match:
+                        try:
+                            cmd = json.loads(json_match.group(0))
+                            approved = cmd.get("approved_products") or []
+                            if approved:
+                                await run_stage2_enrich_for_eksekusi(
+                                    approved_items=approved,
+                                    task_id=cmd.get("task_id") or task_id,
+                                )
+                        except Exception as exc:
+                            print(f"[!] Error eksekusi QA_APPROVED_PRODUCTS: {exc}")
+
+        await asyncio.sleep(CONFIG["poll_interval_sec"])
+
+
+async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
+    """Menjalankan HTTP Bridge lokal (:8765) untuk Web App + opsional Supabase Poller."""
+    main_loop = asyncio.get_running_loop()
+
+    class MuseLocalHandler(BaseHTTPRequestHandler):
+        def _send_json(self, code: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except (ConnectionAbortedError, BrokenPipeError):
+                pass
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.end_headers()
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok", "cdp_port": CONFIG["cdp_port"]})
+            else:
+                self._send_json(404, {"error": "Not found"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(length).decode("utf-8") if length else "{}"
+            try:
+                body = json.loads(raw_body)
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "Invalid JSON"})
+                return
+
+            try:
+                if self.path == "/discover":
+                    asyncio.run_coroutine_threadsafe(
+                        run_stage1_discover(
+                            keyword=body["keyword"],
+                            max_products=int(body.get("max_products", 20)),
+                            task_id=body.get("task_id"),
+                        ),
+                        main_loop,
+                    )
+                    self._send_json(202, {"ok": True, "queued": True, "keyword": body["keyword"], "task_id": body.get("task_id")})
+
+                elif self.path == "/qa-approved":
+                    approved = body if isinstance(body, list) else body.get("approved_products", [])
+                    asyncio.run_coroutine_threadsafe(
+                        run_stage2_enrich_for_eksekusi(
+                            approved_items=approved,
+                            task_id=body.get("task_id") if isinstance(body, dict) else None,
+                        ),
+                        main_loop,
+                    )
+                    self._send_json(202, {"ok": True, "queued": True, "count": len(approved)})
+                else:
+                    self._send_json(404, {"error": f"Unknown route: {self.path}"})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+    server = HTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseLocalHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"[*] Muse Creative Lab Local Scout Bridge aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']}")
+
+    try:
+        ensure_chrome_cdp_running()
+        print(f"[+] Chrome profil ShopeeScout siap di port {CONFIG['cdp_port']}.")
+    except Exception as exc:
+        print(f"[!] Gagal membuka Chrome otomatis saat startup: {exc}")
+
+    if enable_supabase_poll and CONFIG["supabase_key"]:
+        await supabase_queue_poller()
+    else:
+        await asyncio.Event().wait()
+
+
+# ==============================================================================
+# CLI ENTRYPOINT
+# ==============================================================================
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Muse Creative Lab - Shopee Scout (Scrapling)")
+    parser.add_argument("--mode", choices=["daemon", "discover", "detail"], default="daemon")
+    parser.add_argument("--keyword", type=str, default="charger hp fast charging")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--task-id", type=str, default=None)
+    parser.add_argument("--input", type=str, default="qa_approved.json")
+    args = parser.parse_args()
+
+    if args.mode == "daemon":
+        asyncio.run(run_daemon_bridge(enable_supabase_poll=True))
+    elif args.mode == "discover":
+        asyncio.run(run_stage1_discover(keyword=args.keyword, max_products=args.limit, task_id=args.task_id))
+    elif args.mode == "detail":
+        raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        approved_list = raw if isinstance(raw, list) else raw.get("approved_products", [])
+        asyncio.run(run_stage2_enrich_for_eksekusi(approved_items=approved_list, task_id=args.task_id))
+
+
+if __name__ == "__main__":
+    main()

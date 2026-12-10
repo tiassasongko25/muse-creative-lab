@@ -12,3 +12,7 @@ HANDOVER-*.md
 .shopee-scout-last-id
 .rnd-scout-last-id
 debug-shopee.png
+start-scout.ps1
+start-flow-studio.ps1
+shopee_candidates.json
+shopee_enriched_eksekusi.json

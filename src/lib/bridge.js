@@ -694,3 +694,31 @@ export async function triggerQaApproveEnrich({ taskId = null, approvedProducts =
   }
   return res;
 }
+
+export const LOCAL_FLOW_URL = "http://127.0.0.1:8766";
+
+export async function triggerFlowStudioPipeline({ taskId = null, rawDraft = "" }) {
+  const cleanTid = isProjectTaskId(taskId) ? taskId.trim() : "UGC-RENDER";
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/render-pipeline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: cleanTid, raw_draft: rawDraft }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return {
+        ok: true,
+        message: `Pipeline Opsi A jalan di Flow Studio (:8766). Cek jendela Chrome FlowStudio & folder Downloads\\Muse Creative Lab\\${cleanTid}.`,
+        data,
+      };
+    }
+    return { ok: false, error: `Worker Flow Studio merespons HTTP ${res.status}` };
+  } catch {
+    return {
+      ok: false,
+      error: "Worker Flow Studio (:8766) belum aktif. Jalankan start-flow-studio.ps1 dulu di Windows PowerShell.",
+    };
+  }
+}
