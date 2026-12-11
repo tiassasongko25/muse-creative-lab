@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   Globe,
   CheckCircle2,
+  Sparkles,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -27,6 +28,7 @@ import {
   computeReactions,
   triggerScoutDiscover,
   triggerQaApproveEnrich,
+  triggerGenerateAsset,
 } from "../lib/bridge";
 import {
   ACCEPT_ATTR,
@@ -68,10 +70,12 @@ export default function ChatView({
   const [attachError, setAttachError] = useState("");
   const [needBucket, setNeedBucket] = useState(false);
   const [sqlCopied, setSqlCopied] = useState(false);
-  const [scoutMode, setScoutMode] = useState(null); // null | "discover" | "qa-approve" | "url"
+  const [scoutMode, setScoutMode] = useState(null); // null | "discover" | "qa-approve" | "url" | "asset"
   const [scoutInput, setScoutInput] = useState("");
   const [scoutLimit, setScoutLimit] = useState("20");
   const [qaNotes, setQaNotes] = useState("");
+  const [assetType, setAssetType] = useState("character");
+  const [assetFilename, setAssetFilename] = useState("");
   const [scoutBusy, setScoutBusy] = useState(false);
   const feedRef = useRef(null);
   const textareaRef = useRef(null);
@@ -282,6 +286,30 @@ export default function ChatView({
       if (res.ok) {
         setScoutInput("");
         setQaNotes("");
+        setScoutMode(null);
+        setSendFeedback(res.message);
+      } else {
+        setSendFeedback(res.error);
+      }
+      return;
+    }
+
+    if (scoutMode === "asset") {
+      if (!val) {
+        setSendFeedback("Isi deskripsi karakter atau lokasi dulu.");
+        return;
+      }
+      setScoutBusy(true);
+      setSendFeedback(`Memicu Generator 11-panel ${assetType} di Gemini Web...`);
+      const res = await triggerGenerateAsset({
+        type: assetType,
+        description: val,
+        filename: assetFilename.trim(),
+      });
+      setScoutBusy(false);
+      if (res.ok) {
+        setScoutInput("");
+        setAssetFilename("");
         setScoutMode(null);
         setSendFeedback(res.message);
       } else {
@@ -638,6 +666,23 @@ export default function ChatView({
               <Globe className="h-3 w-3" />
               <span>Cek URL</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setScoutMode((m) => (m === "asset" ? null : "asset"));
+                setScoutInput("");
+                setAssetFilename("");
+              }}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                scoutMode === "asset"
+                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>Generator Stok Aset</span>
+            </button>
           </div>
         </div>
 
@@ -649,6 +694,28 @@ export default function ChatView({
             }}
             className="mb-2.5 space-y-2 rounded-lg border border-[#C3DFD2] bg-[#F4F9F6] px-3 py-2.5"
           >
+            {scoutMode === "asset" && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-[#16533F]">Jenis Aset 11-Panel:</span>
+                <select
+                  value={assetType}
+                  onChange={(e) => setAssetType(e.target.value)}
+                  aria-label="Jenis aset"
+                  className="min-h-8 rounded-md border border-[#CFCBC2] bg-white px-2 py-1 text-xs font-medium text-[#1A1917]"
+                >
+                  <option value="character">Character-Set (Talent)</option>
+                  <option value="environment">Environment-Set (Lokasi)</option>
+                </select>
+                <input
+                  type="text"
+                  value={assetFilename}
+                  onChange={(e) => setAssetFilename(e.target.value)}
+                  placeholder="Nama file opsional (misal: talent-hijab-casual)"
+                  className="min-h-8 min-w-[200px] flex-1 rounded-md border border-[#CFCBC2] bg-white px-2.5 py-1 text-xs text-[#1A1917]"
+                />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               <label
                 htmlFor="scout-quick-input"
@@ -658,17 +725,25 @@ export default function ChatView({
                   ? "Keyword Terlaris:"
                   : scoutMode === "qa-approve"
                     ? "URL Produk Lolos QA (1-3 URL, pisah koma/baris):"
-                    : "URL Artikel Publik:"}
+                    : scoutMode === "asset"
+                      ? `Deskripsi ${assetType === "character" ? "Karakter" : "Lokasi"}:`
+                      : "URL Artikel Publik:"}
               </label>
 
-              {scoutMode === "qa-approve" ? (
+              {scoutMode === "qa-approve" || scoutMode === "asset" ? (
                 <textarea
                   id="scout-quick-input"
                   rows={2}
                   autoFocus
                   value={scoutInput}
                   onChange={(e) => setScoutInput(e.target.value)}
-                  placeholder="https://shopee.co.id/nama-produk-i.123.456"
+                  placeholder={
+                    scoutMode === "qa-approve"
+                      ? "https://shopee.co.id/nama-produk-i.123.456"
+                      : assetType === "character"
+                        ? "Contoh: Wanita Indonesia 24 tahun, hijab pashmina beige, kaus katun sage, makeup natural"
+                        : "Contoh: Meja kerja kayu minimalis dekat jendela cahaya pagi, rak buku rapi, tanaman kecil"
+                  }
                   className="min-w-[220px] flex-1 rounded-md border border-[#CFCBC2] bg-white px-2.5 py-1.5 text-xs text-[#1A1917]"
                 />
               ) : (
@@ -711,7 +786,9 @@ export default function ChatView({
                     ? "Scout Terlaris"
                     : scoutMode === "qa-approve"
                       ? "Approve QA & Tarik Detail"
-                      : "Jalankan Scout"}
+                      : scoutMode === "asset"
+                        ? "Generate 11-Panel"
+                        : "Jalankan Scout"}
               </button>
               <button
                 type="button"

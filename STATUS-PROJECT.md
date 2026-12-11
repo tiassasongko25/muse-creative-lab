@@ -1,0 +1,104 @@
+# STATUS-PROJECT — Muse Creative Lab
+
+- **Terakhir diperbarui:** 2026-12-11 14:29 WIB
+- **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
+- **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
+- **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
+- **Repositori GitHub:** `https://github.com/tiassasongko25/muse-creative-lab` (auto-deploy Netlify dari branch `main`)
+- **Catatan keamanan:** File ini sengaja tidak memuat token, API key, atau kunci rahasia apa pun.
+
+---
+
+## 1. Kondisi Aplikasi Web (`Muse Creative Lab`)
+
+Dibangun dengan **React + Vite + Tailwind CSS**, terhubung ke **Supabase** (Realtime + polling cadangan 10 detik) dan worker lokal via HTTP.
+
+### Fitur & Komponen Utama (`src/`)
+- `src/App.jsx`: Routing utama (`Home`, `#general`, ruang `#<TASK_ID>`, `Monitor Progres`, `Autopilot`), notifikasi push & suara, penghitung belum dibaca, handler reaksi/approval/usulan task.
+- `src/lib/bridge.js`:
+  - Identitas aplikasi `Muse Creative Lab`, nama tampilan Owner: **Pak Bos Tias**.
+  - Validasi `isProjectTaskId` (mengabaikan `METRICS`, `GENERAL`, `ATURAN-*`, dan format tidak valid seperti `--task-id`).
+  - Ekstraksi telemetri agen (`%` weekly limit, sisa token dalam satuan `B`, daftar `[SKILLS: ...]`) dan durasi progres per tahap.
+  - Konektor lokal:
+    - **Shopee Scout** (`http://127.0.0.1:8765/discover` & `/qa-approved`, fallback ke pesan `[RUN_SHOPEE_SCOUT]` / `[QA_APPROVED_PRODUCTS]` via Supabase).
+    - **Flow Studio** (`http://127.0.0.1:8766/render-pipeline` & `/generate-asset`).
+- `src/components/ChatView.jsx`: Mode `@mention`, tombol aksi cepat **Scout Terlaris**, **Approve QA & Tarik Detail**, **Cek URL**, **Generator Stok Aset** (Character-Set / Environment-Set 11-panel), lampiran teks inline & file gambar/PDF ke bucket Storage `lampiran`, penanda `[OBROLAN]` di `#general`.
+- `src/components/MessageBubble.jsx`: Bubble kiri (Pak Bos Tias) & kanan (agen + avatar `.webp`), reaksi emoji (`[REACT: #id]`), tombol keputusan approval (`Setuju / Tidak Setuju / Perlu Penyesuaian` + catatan), tombol usulan task (`Lanjut Jadikan Task / Cukup Obrolan`), badge event (`Kandidat Shopee Siap`, `Detail Siap Eksekusi`, `Render Flow Selesai`), serta tombol **`Kirim ke Flow Studio`** pada kartu draf `Eksekusi`.
+- `src/components/HomeView.jsx`, `Sidebar.jsx`, `ProjectTimelineChart.jsx`, `MonitorView.jsx`, `AutopilotView.jsx`, `Modals.jsx`: Dashboard profil agen, grafik progres project, monitor log `[STATUS: ...]`, dan menu autopilot.
+
+---
+
+## 2. Backend Supabase (`supabase/`)
+
+- **Tabel aktif:** `public.members`, `public.messages` (kolom `metadata jsonb` sudah aktif), serta tabel opsional `public.tasks` (RLS aktif, `anon` hanya `SELECT`).
+- **Edge Function `bridge`:** `supabase/functions/bridge/index.ts`
+  - Mendukung route `/members`, `/check`, `/post`, dan root `/bridge`.
+  - Mendukung autentikasi token member (SHA-256) maupun kunci server untuk worker Python lokal (`anon` key tetap ditolak untuk POST).
+  - Menangani event `SHOPEE_CANDIDATES_READY`, `SHOPEE_ENRICHED_FOR_EKSEKUSI`, dan `FLOW_RENDER_READY` beserta `metadata` JSON, membersihkan `task_id` salah format, dan meng-upsert status tabel `tasks`.
+- **Migrasi opsional:** `supabase/migrations/20261210_bridge_scout_metadata_tasks.sql`.
+
+---
+
+## 3. Skrip Lokal & Worker
+
+### Worker Utama (Aktif — Scrapling `AsyncRemoteSession`)
+- `shopee_scout_scrapling.py`:
+  - Local HTTP Bridge `:8765` (`/health`, `/discover`, `/qa-approved`) + Supabase poller (`[RUN_SHOPEE_SCOUT]`, `[QA_APPROVED_PRODUCTS]`).
+  - Terhubung ke profil Chrome `C:\ShopeeScout` (CDP port `9222`, `new_context=False`).
+  - Tahap 1: Cari produk terlaris Shopee (API + fallback DOM `extract_search_dom`), simpan ke `shopee_candidates.json`, kirim `SHOPEE_CANDIDATES_READY` ke `QA`.
+  - Tahap 2: Tarik detail variasi/SKU/spesifikasi/deskripsi/galeri (API + fallback DOM `extract_pdp_dom`), simpan foto utama produk ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\00_product_raw.jpg`, baca daftar stok aset dari `G:\My Drive\Muse-Creative-Lab\Assets\Character-Set\` & `Environment-Set\`, lalu kirim `SHOPEE_ENRICHED_FOR_EKSEKUSI` ke `Eksekusi`.
+  - Anti-duplikat 60 detik, respons `202 Accepted` non-blocking, dan pause otomatis untuk penyelesaian login/CAPTCHA manual di Chrome.
+- `flow_studio_scrapling.py`:
+  - Local HTTP Bridge `:8766` (`/health`, `/assets`, `/generate-asset`, `/render-pipeline`).
+  - Terhubung ke profil Chrome `C:\FlowStudio` (CDP port `9223`, `new_context=False`).
+  - **`POST /generate-asset`:** Generate stok 11-panel Character-Set atau Environment-Set di Gemini Web dan simpan langsung ke `G:\My Drive\Muse-Creative-Lab\Assets\Character-Set\` atau `Environment-Set\`.
+  - **`POST /render-pipeline` (Opsi A — Hemat Flow Credits):** (a) generate `01_product_set.png` (11-panel) dari `00_product_raw.jpg`; (b) pilih stok Character/Environment atau generate baru bila diawali `NEW:`; (c) lampirkan ketiga sheet 11-panel ke Gemini Web untuk `02_storyboard.png` (split-layout 9:16 75% raw iPhone 18 Pro / 25% teks narasi Indonesia) & `03_first_frame.png`; (d) unggah `03_first_frame.png` + prompt video ke Google Flow untuk render `04_video.mp4` di `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\`, lalu kirim `FLOW_RENDER_READY` ke `Manager`.
+
+### Launcher & Utilitas Windows
+- `mulai-semua-worker.bat` + `scripts/mulai-semua-worker-grid.ps1`: Sekali klik membuka 2 Chrome (`ShopeeScout` kiri atas, `FlowStudio` kanan atas) + 2 terminal worker (`:8765` kiri bawah, `:8766` kanan bawah) dalam grid kiri-kanan.
+- `start-scout.ps1` & `start-flow-studio.ps1`: Launcher PowerShell masing-masing worker (diabaikan oleh `.gitignore`).
+- `scripts/buka-4-muse-grid.bat` + `scripts/buka-4-muse-grid.ps1`: Membuka 4 profil Chrome terpisah untuk akun Muse dalam grid 2x2.
+- `scripts/sync-ke-drive.bat` + `scripts/sync-ke-drive.ps1`: Utilitas sinkronisasi hasil konten ke folder Google Drive lokal (saat Drive for Desktop sudah disiapkan).
+
+### Skrip Lama / Cadangan
+- `shopee-scout.mjs` (Node.js + `playwright-core`) dan `rnd-scout.py` + `scripts/mulai-rnd-scout.bat`: Versi scout awal sebelum pipeline penuh `shopee_scout_scrapling.py`.
+
+---
+
+## 4. Aturan 4 Agen Muse (`RULES.md`) Saat Ini
+
+Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.sh check` tiap 1 menit dan mematuhi:
+- **ATURAN-001 & ATURAN-003:** Sapaan sesama Muse sekali (`greeted.txt`), obrolan Owner dicatat per nomor (`owner_replied.txt`), status live `[STATUS: <ID>]` khusus ke `Owner`, eskalasi `[APPROVAL: <ID>]` untuk keputusan berat (publish/belanja/hapus data/ubah jadwal tetap wajib konfirmasi di chat utama).
+- **ATURAN-004:** Laporan `[STATUS: METRICS]` (weekly limit %, sisa token, daftar skill custom) saat selesai tugas atau saat diminta `"cek limit"`/`"cek skill"`.
+- **ATURAN-005 (Revisi 005B + Kalibrasi `#general`):**
+  - Default diam di `#general` bila topik bukan jobdesc sendiri (hanya agen relevan yang menjawab).
+  - Pesan `[OBROLAN]` wajib dijawab santai tanpa otomatis membuat task; usulan project memakai `[USUL-TASK]` dan menunggu keputusan Owner.
+  - Mendukung `[KEPUTUSAN: ...]`, reaksi `[REACT: #id]`, dan lampiran `[LAMPIRAN-TEKS]` / `[LAMPIRAN]`.
+- **Alur Estafet Pipeline Shopee & Flow:**
+  - **RnD** (`SKILL-UGC-MARKET-RESEARCH.md`): Menerima keyword riset, mengirim `[RUN_SHOPEE_SCOUT]` untuk menarik daftar terlaris Shopee, menyusun brief riset & 3 pilihan hook.
+  - **QA** (`SKILL-UGC-COMPLIANCE-AUDIT.md`): Menerima `SHOPEE_CANDIDATES_READY`, mengkurasi 1–3 produk nyata (menolak data kosong tanpa mengarang), mengirim `[QA_APPROVED_PRODUCTS]`; juga mengaudit draf `Eksekusi` (5 poin checklist, maks 2 revisi).
+  - **Eksekusi** (`SKILL-UGC-COPYWRITING.md`, `SKILL-UGC-VISUAL-PROMPTING.md`): Menerima `SHOPEE_ENRICHED_FOR_EKSEKUSI`, menyusun naskah VO + caption + Storyboard 9:16 + prompt Google Flow (teks langsung di bridge, tanpa upload public link), kirim ke `Manager`/`QA`.
+  - **Manager** (`SKILL-CREATIVE-HANDOFF-OPS.md`): Mengoordinasikan estafet tanpa konteks hilang dan mengirim ringkasan akhir 3 baris + `[APPROVAL: <ID>]` ke Owner setelah QA lolos.
+
+---
+
+## 5. Catatan Perubahan Terbaru & Kendala Terakhir
+
+### Perubahan Terbaru (2026-12-11)
+- **Diubah/Dibuat:**
+  - `supabase/functions/bridge/index.ts` & `supabase/migrations/20261210_bridge_scout_metadata_tasks.sql` (dukungan route `/bridge`, auth server, `metadata` JSON, dan tabel `tasks`).
+  - `shopee_scout_scrapling.py` (pindah ke `AsyncRemoteSession`, ekstraktor DOM search & PDP, respons `202` anti-duplikat).
+  - `flow_studio_scrapling.py` & `start-flow-studio.ps1` (worker Opsi A: Gemini Web untuk gambar + Google Flow untuk video).
+  - `src/lib/bridge.js` & `src/components/MessageBubble.jsx` (tombol `Kirim ke Flow Studio` + badge `Render Flow Selesai`, sudah build & push ke `main` commit `ad54171`).
+  - `mulai-semua-worker.bat` & `scripts/mulai-semua-worker-grid.ps1` (launcher 1-klik grid kiri-kanan).
+  - `.gitignore` (mengecualikan `start-scout.ps1`, `start-flow-studio.ps1`, dan file JSON hasil scrape lokal).
+  - `shopee_scout_scrapling.py` (unduh `00_product_raw.jpg` ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\` + kirim daftar stok Character-Set & Environment-Set pada event `SHOPEE_ENRICHED_FOR_EKSEKUSI`).
+  - `flow_studio_scrapling.py` (default folder proyek ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\`, endpoint `POST /generate-asset`, pipeline 11-panel Product/Character/Environment + `NEW:` auto-gen + storyboard split 75/25 + First Frame + Google Flow).
+  - `src/lib/bridge.js` & `src/components/ChatView.jsx` (tombol/panel cepat **Generator Stok Aset** memanggil `:8766/generate-asset`).
+  - `STATUS-PROJECT.md` & `STATUS-PROJECT.pdf` (disinkronkan otomatis ke `G:\My Drive\Muse-Creative-Lab\`).
+
+### Kendala / Catatan Operasional Terakhir
+- **Terminal Antigravity vs Windows PowerShell:** Worker yang membuka jendela Chrome (`start-scout.ps1`, `start-flow-studio.ps1`, `mulai-semua-worker.bat`) harus dijalankan dari **Windows PowerShell bawaan / File Explorer**, bukan terminal terisolasi Antigravity, agar jendela Chrome tampil di layar utama.
+- **Belum diuji penuh di lapangan:** `flow_studio_scrapling.py` (tombol `Kirim ke Flow Studio` ke Gemini Web & Google Flow) baru selesai dibangun dan belum melewati uji klik pertama; selector UI Gemini Web/Flow mungkin perlu penyesuaian kecil saat tes pertama.
+- **Google Drive Sync:** Folder `G:\My Drive\Muse-Creative-Lab\` aktif penuh untuk `STATUS-PROJECT.md`, `STATUS-PROJECT.pdf`, stok `Assets\Character-Set\`, `Assets\Environment-Set\`, dan output proyek `Projects\<TASK_ID>\`.
+- **Akun Muse tidak bisa generate video (batasan regional):** Video tetap di-render lewat Google Flow (akun Google AI Pro).

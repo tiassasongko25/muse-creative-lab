@@ -710,7 +710,7 @@ export async function triggerFlowStudioPipeline({ taskId = null, rawDraft = "" }
       const data = await res.json().catch(() => ({}));
       return {
         ok: true,
-        message: `Pipeline Opsi A jalan di Flow Studio (:8766). Cek jendela Chrome FlowStudio & folder Downloads\\Muse Creative Lab\\${cleanTid}.`,
+        message: `Pipeline Drive & Flow Studio jalan (:8766). Cek Chrome FlowStudio & folder G:\\My Drive\\Muse-Creative-Lab\\Projects\\${cleanTid}.`,
         data,
       };
     }
@@ -718,7 +718,40 @@ export async function triggerFlowStudioPipeline({ taskId = null, rawDraft = "" }
   } catch {
     return {
       ok: false,
-      error: "Worker Flow Studio (:8766) belum aktif. Jalankan start-flow-studio.ps1 dulu di Windows PowerShell.",
+      error: "Worker Flow Studio (:8766) belum aktif. Jalankan mulai-semua-worker.bat dulu.",
+    };
+  }
+}
+
+export async function triggerGenerateAsset({ type = "character", description = "", filename = "" }) {
+  const cleanType = type === "environment" ? "environment" : "character";
+  const cleanDesc = (description || "").trim();
+  const cleanName = (filename || "").trim();
+  if (!cleanDesc) {
+    return { ok: false, error: "Deskripsi karakter atau lokasi wajib diisi." };
+  }
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/generate-asset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: cleanType, description: cleanDesc, filename: cleanName }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const folderLabel = cleanType === "character" ? "Assets\\Character-Set" : "Assets\\Environment-Set";
+      return {
+        ok: true,
+        message: `Generator 11-panel ${cleanType} jalan di Gemini Web (:8766). Hasil akan tersimpan ke G:\\My Drive\\Muse-Creative-Lab\\${folderLabel}\\`,
+        data,
+      };
+    }
+    const errBody = await res.json().catch(() => ({}));
+    return { ok: false, error: errBody.error || `Worker Flow Studio merespons HTTP ${res.status}` };
+  } catch {
+    return {
+      ok: false,
+      error: "Worker Flow Studio (:8766) belum aktif. Jalankan mulai-semua-worker.bat dulu.",
     };
   }
 }

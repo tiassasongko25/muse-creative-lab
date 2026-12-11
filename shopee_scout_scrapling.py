@@ -33,7 +33,49 @@ CONFIG = {
     "local_host": "127.0.0.1",
     "local_port": 8765,
     "poll_interval_sec": 6,
+    # Google Drive lokal untuk aset & proyek Muse Creative Lab
+    "drive_root": Path(os.getenv("MUSE_DRIVE_ROOT", r"G:\My Drive\Muse-Creative-Lab")),
 }
+CONFIG["projects_root"] = CONFIG["drive_root"] / "Projects"
+CONFIG["char_assets_dir"] = CONFIG["drive_root"] / "Assets" / "Character-Set"
+CONFIG["env_assets_dir"] = CONFIG["drive_root"] / "Assets" / "Environment-Set"
+
+
+def sanitize_task_folder(task_id: str | None) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", (task_id or "").strip()).strip("-")
+    return cleaned or f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+
+
+def list_drive_asset_stocks() -> dict[str, list[str]]:
+    """Membaca daftar file stok Character-Set & Environment-Set dari Google Drive lokal."""
+    exts = {".png", ".jpg", ".jpeg", ".webp"}
+    result: dict[str, list[str]] = {"character_set": [], "environment_set": []}
+    for key, folder in (("character_set", CONFIG["char_assets_dir"]), ("environment_set", CONFIG["env_assets_dir"])):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            result[key] = sorted(
+                p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts
+            )
+        except Exception as exc:
+            print(f"[!] Gagal membaca stok aset {folder}: {exc}")
+    return result
+
+
+def download_product_raw_image(image_url: str, dest_path: Path) -> bool:
+    if not image_url or not image_url.startswith("http"):
+        return False
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        req = Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=25) as resp:
+            data = resp.read()
+        if data and len(data) > 2000:
+            dest_path.write_bytes(data)
+            print(f"[+] Foto utama produk disimpan ke: {dest_path}")
+            return True
+    except Exception as exc:
+        print(f"[!] Gagal unduh foto utama produk ({image_url}): {exc}")
+    return False
 
 SELECTORS = {
     "login_form": 'input[name="loginKey"], form input[type="password"], [class*="login"]',
@@ -780,20 +822,49 @@ async def run_stage2_enrich_for_eksekusi(
 
             await asyncio.sleep(2.5)
 
+    project_folder = CONFIG["projects_root"] / sanitize_task_folder(task_id)
+    raw_img_path = project_folder / "00_product_raw.jpg"
+    raw_img_saved = False
+    for prod in enriched_products:
+        imgs = prod.get("gallery_images") or []
+        if imgs and download_product_raw_image(imgs[0], raw_img_path):
+            raw_img_saved = True
+            break
+
+    available_assets = list_drive_asset_stocks()
+
     final_payload = {
         "stage": "READY_FOR_EKSEKUSI_STORYBOARD",
         "task_id": task_id,
         "enriched_at": datetime.now().isoformat(),
+        "project_dir": str(project_folder),
+        "raw_product_image": str(raw_img_path) if raw_img_saved else "",
+        "available_assets": available_assets,
         "total_products": len(enriched_products),
         "products": enriched_products,
     }
 
     Path(output_file).write_text(json.dumps(final_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        project_folder.mkdir(parents=True, exist_ok=True)
+        (project_folder / "shopee_enriched_eksekusi.json").write_text(
+            json.dumps(final_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception as exc:
+        print(f"[!] Gagal salin JSON enrichment ke Drive ({project_folder}): {exc}")
+
     print(f"[QA -> Eksekusi] {len(enriched_products)} detail produk lengkap tersimpan ke '{output_file}'")
 
+    char_list = ", ".join(available_assets["character_set"]) if available_assets["character_set"] else "(kosong - gunakan prefix NEW: deskripsi)"
+    env_list = ", ".join(available_assets["environment_set"]) if available_assets["environment_set"] else "(kosong - gunakan prefix NEW: deskripsi)"
     summary = (
         f"[SHOPEE_PRODUCT_ENRICHED] Detail lengkap (variasi, warna, SKU, foto, deskripsi) untuk "
-        f"{len(enriched_products)} produk lolos QA siap disusun menjadi Storyboard 9:16 & Prompt Google Flow."
+        f"{len(enriched_products)} produk lolos QA siap disusun menjadi Storyboard 9:16 & Prompt Google Flow.\n"
+        f"Folder Project: {project_folder}\n"
+        f"Foto Produk Mentah: {raw_img_path if raw_img_saved else 'belum tersimpan'}\n"
+        f"Stok Character-Set tersedia: {char_list}\n"
+        f"Stok Environment-Set tersedia: {env_list}\n"
+        f"(Pilih nama file stok di atas pada baris CHARACTER: / ENVIRONMENT:, atau awali dengan NEW: jika perlu buat aset 11-panel baru.)"
     )
     dispatch_to_muse_bridge(
         sender_agent="QA",
