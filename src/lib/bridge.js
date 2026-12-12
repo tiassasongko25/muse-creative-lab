@@ -755,3 +755,143 @@ export async function triggerGenerateAsset({ type = "character", description = "
     };
   }
 }
+
+async function probeWorkerHealth(name, url) {
+  try {
+    const res = await fetch(`${url}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) {
+      return { name, url, online: false, detail: `HTTP ${res.status}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return { name, url, online: true, detail: JSON.stringify(data) };
+  } catch (err) {
+    return { name, url, online: false, detail: err?.message || "Gagal terhubung / timeout" };
+  }
+}
+
+function summarizeMessageMetadata(m) {
+  let meta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+  if (!meta && typeof m.body === "string") {
+    const match = m.body.match(/```json\s*([\s\S]*?)```/i);
+    if (match) {
+      try {
+        meta = JSON.parse(match[1]);
+      } catch {
+        meta = null;
+      }
+    }
+  }
+  const evMatch = (m.body || "").match(
+    /\[(SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|FLOW_RENDER_READY|RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i
+  );
+  const parts = [];
+  if (evMatch) parts.push(`event_type=${evMatch[1].toUpperCase()}`);
+  if (meta) {
+    if (meta.event_type && !evMatch) parts.push(`event_type=${meta.event_type}`);
+    if (meta.stage) parts.push(`stage=${meta.stage}`);
+    if (meta.keyword) parts.push(`keyword="${meta.keyword}"`);
+    if (typeof meta.total_candidates === "number") parts.push(`total_candidates=${meta.total_candidates}`);
+    if (typeof meta.total_products === "number") parts.push(`total_products=${meta.total_products}`);
+    if (Array.isArray(meta.approved_products)) parts.push(`approved_products=${meta.approved_products.length}`);
+    if (Array.isArray(meta.files)) parts.push(`files=${meta.files.length}`);
+    if (meta.raw_product_image) parts.push(`raw_product_image=OK`);
+    if (meta.available_assets) {
+      const cLen = (meta.available_assets.character_set || []).length;
+      const eLen = (meta.available_assets.environment_set || []).length;
+      parts.push(`stok_char=${cLen}, stok_env=${eLen}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(" | ") : "-";
+}
+
+export async function buildSupervisorSnapshot({ messages = [], projects = [], taskIdFilter = "" }) {
+  const nowStr = formatDateTimeWIB(new Date().toISOString());
+  const scopeLabel = taskIdFilter ? `Task #${taskIdFilter}` : "Semua Aktivitas Terbaru";
+
+  const [scoutHealth, flowHealth, dbTasksRes] = await Promise.all([
+    probeWorkerHealth("Shopee Scout (:8765)", LOCAL_SCOUT_URL),
+    probeWorkerHealth("Flow Studio (:8766)", LOCAL_FLOW_URL),
+    supabase
+      .from("tasks")
+      .select("task_id, status, last_event, updated_at")
+      .order("updated_at", { ascending: false })
+      .limit(20)
+      .then((r) => r)
+      .catch((err) => ({ data: null, error: err })),
+  ]);
+
+  const dbTaskMap = new Map();
+  if (Array.isArray(dbTasksRes?.data)) {
+    for (const row of dbTasksRes.data) {
+      if (row.task_id) dbTaskMap.set(row.task_id, row);
+    }
+  }
+
+  const targetProjects = taskIdFilter
+    ? projects.filter((p) => p.id === taskIdFilter)
+    : projects.slice(0, 15);
+
+  const taskLines = [];
+  const listedIds = new Set();
+  for (const p of targetProjects) {
+    listedIds.add(p.id);
+    const dbRow = dbTaskMap.get(p.id);
+    const stepDurations = (p.stepDurations || [])
+      .map((s) => `${s.label}: ${s.durationLabel || "-"}`)
+      .join(", ");
+    const dbStatus = dbRow ? `${dbRow.status}${dbRow.last_event ? ` (${dbRow.last_event})` : ""}` : "-";
+    taskLines.push(
+      `- **#${p.id}** | Tahap UI: ${p.stageLabel || "-"} | Status DB tasks: ${dbStatus} | Total durasi: ${p.totalDurationLabel || "-"} | Rincian: ${stepDurations || "-"}`
+    );
+  }
+  for (const [tid, row] of dbTaskMap.entries()) {
+    if (listedIds.has(tid)) continue;
+    if (taskIdFilter && tid !== taskIdFilter) continue;
+    taskLines.push(
+      `- **#${tid}** | Status DB tasks: ${row.status}${row.last_event ? ` (${row.last_event})` : ""} | Diperbarui: ${formatDateTimeWIB(row.updated_at)}`
+    );
+  }
+
+  const filteredMessages = taskIdFilter
+    ? messages.filter((m) => (m.task_id || "").trim() === taskIdFilter)
+    : messages;
+  const last30 = filteredMessages.slice(-30);
+
+  const msgBlocks = last30.map((m) => {
+    const tid = m.task_id || "general";
+    const metaSummary = summarizeMessageMetadata(m);
+    const bodyClean = (m.body || "").trim();
+    return [
+      `### #${m.id} | ${formatDateTimeWIB(m.created_at)} | ${m.sender} -> ${m.recipient} | task_id: ${tid}`,
+      `- Metadata: ${metaSummary}`,
+      bodyClean,
+    ].join("\n");
+  });
+
+  const sections = [
+    `# Laporan Snapshot Supervisor - ${APP_NAME}`,
+    `- Waktu Snapshot: ${nowStr}`,
+    `- Cakupan Filter: ${scopeLabel}`,
+    "",
+    "## 1. Status Koneksi Worker Lokal",
+    `- ${scoutHealth.name}: **${scoutHealth.online ? "ONLINE" : "OFFLINE"}** (${scoutHealth.detail})`,
+    `- ${flowHealth.name}: **${flowHealth.online ? "ONLINE" : "OFFLINE"}** (${flowHealth.detail})`,
+    "",
+    "## 2. Status Tabel Tasks & Durasi Tahapan",
+    ...(taskLines.length > 0
+      ? taskLines
+      : [
+          dbTasksRes?.error
+            ? `- Belum ada data tasks (catatan query: ${dbTasksRes.error.message || "tabel tasks belum tersedia"}).`
+            : "- Belum ada task aktif pada filter ini.",
+        ]),
+    "",
+    `## 3. Kronologi ${last30.length} Pesan Terakhir`,
+    ...(msgBlocks.length > 0 ? msgBlocks : ["- Tidak ada pesan pada filter ini."]),
+  ];
+
+  return sections.join("\n");
+}

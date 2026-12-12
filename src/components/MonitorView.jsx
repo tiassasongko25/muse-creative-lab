@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bell, BellOff, Volume2, VolumeX, Search } from "lucide-react";
+import { Bell, BellOff, Volume2, VolumeX, Search, ClipboardCopy, Check } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
   formatDisplayName,
@@ -9,6 +9,7 @@ import {
   isApprovalMessage,
   isDoneMessage,
   STALL_MINUTES,
+  buildSupervisorSnapshot,
 } from "../lib/bridge";
 
 export default function MonitorView({
@@ -27,6 +28,29 @@ export default function MonitorView({
   const [projectFilter, setProjectFilter] = useState("");
   const [agentFilter, setAgentFilter] = useState("");
   const [searchText, setSearchText] = useState("");
+  const [snapshotTaskId, setSnapshotTaskId] = useState("");
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [snapshotToast, setSnapshotToast] = useState("");
+
+  async function handleCopySupervisorSnapshot() {
+    setSnapshotBusy(true);
+    setSnapshotToast("");
+    try {
+      const report = await buildSupervisorSnapshot({
+        messages,
+        projects,
+        taskIdFilter: snapshotTaskId,
+      });
+      await navigator.clipboard.writeText(report);
+      setSnapshotToast("Laporan Supervisor tersalin ke clipboard");
+      setTimeout(() => setSnapshotToast(""), 3500);
+    } catch (err) {
+      setSnapshotToast(`Gagal menyalin laporan: ${err?.message || "izin clipboard ditolak"}`);
+      setTimeout(() => setSnapshotToast(""), 4000);
+    } finally {
+      setSnapshotBusy(false);
+    }
+  }
 
   let rows = messages.slice().reverse();
   if (filterTab === "status") {
@@ -66,6 +90,34 @@ export default function MonitorView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={snapshotTaskId}
+              onChange={(e) => setSnapshotTaskId(e.target.value)}
+              aria-label="Cakupan Snapshot Supervisor"
+              className="min-h-9 rounded-md border border-[#C3DFD2] bg-white px-2.5 text-xs font-medium text-[#1A1917]"
+            >
+              <option value="">Snapshot: Semua Aktivitas Terbaru</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Snapshot: #{p.id}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={snapshotBusy}
+              onClick={handleCopySupervisorSnapshot}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#1E6B52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
+            >
+              {snapshotToast.startsWith("Laporan Supervisor") ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <ClipboardCopy className="h-3.5 w-3.5" />
+              )}
+              <span>{snapshotBusy ? "Menyiapkan..." : "Salin Snapshot Supervisor"}</span>
+            </button>
+
             <button
               type="button"
               onClick={onToggleSound}
@@ -93,6 +145,15 @@ export default function MonitorView({
             </button>
           </div>
         </div>
+
+        {snapshotToast && (
+          <div
+            role="status"
+            className="mb-4 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3.5 py-2 text-xs font-semibold text-[#16533F]"
+          >
+            {snapshotToast}
+          </div>
+        )}
 
         {/* Active Alerts */}
         {alerts.length > 0 ? (

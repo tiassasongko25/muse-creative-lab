@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-11 14:29 WIB
+- **Terakhir diperbarui:** 2026-12-12 22:07 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -24,7 +24,7 @@ Dibangun dengan **React + Vite + Tailwind CSS**, terhubung ke **Supabase** (Real
     - **Flow Studio** (`http://127.0.0.1:8766/render-pipeline` & `/generate-asset`).
 - `src/components/ChatView.jsx`: Mode `@mention`, tombol aksi cepat **Scout Terlaris**, **Approve QA & Tarik Detail**, **Cek URL**, **Generator Stok Aset** (Character-Set / Environment-Set 11-panel), lampiran teks inline & file gambar/PDF ke bucket Storage `lampiran`, penanda `[OBROLAN]` di `#general`.
 - `src/components/MessageBubble.jsx`: Bubble kiri (Pak Bos Tias) & kanan (agen + avatar `.webp`), reaksi emoji (`[REACT: #id]`), tombol keputusan approval (`Setuju / Tidak Setuju / Perlu Penyesuaian` + catatan), tombol usulan task (`Lanjut Jadikan Task / Cukup Obrolan`), badge event (`Kandidat Shopee Siap`, `Detail Siap Eksekusi`, `Render Flow Selesai`), serta tombol **`Kirim ke Flow Studio`** pada kartu draf `Eksekusi`.
-- `src/components/HomeView.jsx`, `Sidebar.jsx`, `ProjectTimelineChart.jsx`, `MonitorView.jsx`, `AutopilotView.jsx`, `Modals.jsx`: Dashboard profil agen, grafik progres project, monitor log `[STATUS: ...]`, dan menu autopilot.
+- `src/components/HomeView.jsx`, `Sidebar.jsx`, `ProjectTimelineChart.jsx`, `MonitorView.jsx`, `AutopilotView.jsx`, `Modals.jsx`: Dashboard profil agen, grafik progres project, monitor log `[STATUS: ...]` lengkap dengan tombol **Salin Snapshot Supervisor** (cek health `:8765` & `:8766`, status tabel `tasks` + durasi tahapan, dan 30 pesan terakhir beserta ringkasan metadata JSON), serta menu autopilot.
 
 ---
 
@@ -93,8 +93,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
   - `mulai-semua-worker.bat` & `scripts/mulai-semua-worker-grid.ps1` (launcher 1-klik grid kiri-kanan).
   - `.gitignore` (mengecualikan `start-scout.ps1`, `start-flow-studio.ps1`, dan file JSON hasil scrape lokal).
   - `shopee_scout_scrapling.py` (unduh `00_product_raw.jpg` ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\` + kirim daftar stok Character-Set & Environment-Set pada event `SHOPEE_ENRICHED_FOR_EKSEKUSI`).
-  - `flow_studio_scrapling.py` (default folder proyek ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\`, endpoint `POST /generate-asset`, pipeline 11-panel Product/Character/Environment + `NEW:` auto-gen + storyboard split 75/25 + First Frame + Google Flow).
+  - `flow_studio_scrapling.py` (generator aset Character/Environment diarahkan ke Gemini Notebook `https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93` dengan model `"Hydrogen"`, deteksi `<generated-image>` baru tiap 1 detik, ambil `<img src>` resolusi penuh `=s0` dan unduh langsung via `page.context.request.get` + fallback canvas/screenshot `<img>`, validasi ukuran `> 10 KB`).
   - `src/lib/bridge.js` & `src/components/ChatView.jsx` (tombol/panel cepat **Generator Stok Aset** memanggil `:8766/generate-asset`).
+  - `src/lib/bridge.js` & `src/components/MonitorView.jsx` (fitur **Salin Snapshot Supervisor**: filter per Task ID atau Semua Aktivitas Terbaru, cek live `/health` worker `:8765` & `:8766`, status tabel `tasks` + durasi tahapan, kronologi 30 pesan terakhir + ringkasan metadata JSON, salin ke clipboard + toast konfirmasi).
   - `STATUS-PROJECT.md` & `STATUS-PROJECT.pdf` (disinkronkan otomatis ke `G:\My Drive\Muse-Creative-Lab\`).
 
 ### Kendala / Catatan Operasional Terakhir

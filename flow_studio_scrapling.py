@@ -39,6 +39,7 @@ CONFIG = {
     "env_assets_dir": DRIVE_ROOT / "Assets" / "Environment-Set",
     "browser_downloads": Path.home() / "Downloads",
     "gemini_url": "https://gemini.google.com/app",
+    "asset_notebook_url": "https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93",
     "flow_url": "https://labs.google/fx/tools/flow",
 }
 
@@ -54,13 +55,11 @@ def build_11panel_character_prompt(description: str) -> str:
         "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
         "real human skin texture with subtle pores, natural hair strands, zero CGI/plastic look.\n"
         f"Character brief: {description.strip()}\n"
-        "Include exactly 11 clearly separated panels: "
-        "(1) Front full-body standing neutral pose, (2) Side profile full-body, (3) Back view full-body, "
-        "(4) Close-up neutral face portrait, (5) Warm friendly UGC smile close-up, (6) Natural talking/explaining expression, "
-        "(7) Surprised/curious hook expression, (8) Half-body holding an everyday object at chest height, "
-        "(9) Close-up of both hands in natural lighting, (10) Everyday outfit detail texture close-up, "
-        "(11) Color palette & lighting consistency swatch bar. "
-        "Maintain 100% identical face, hair, skin tone, and outfit across all 11 panels."
+        "Include exactly 11 clearly labeled sections: "
+        "(1) Hero Portrait, (2) Front Full-Body, (3) Left Side Full-Body, (4) Right Side Full-Body, (5) Back Full-Body, "
+        "(6) Facial Detail Sheet, (7) Hairstyle Reference, (8) Body Proportion Guide, (9) Natural Expression Sheet, "
+        "(10) Affiliate Marketing Poses & Gestures, (11) Model Identity Profile. "
+        "Maintain 100% identical face, hair, skin tone, proportions, and outfit across all 11 panels."
     )
 
 
@@ -70,12 +69,10 @@ def build_11panel_environment_prompt(description: str) -> str:
         "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
         "lived-in realistic interior/location, zero 3D CGI look.\n"
         f"Environment brief: {description.strip()}\n"
-        "Include exactly 11 clearly separated panels: "
-        "(1) Wide establishing shot of full room/location, (2) Reverse angle view, (3) Corner perspective left, "
-        "(4) Corner perspective right, (5) Main filming spot eye-level 9:16 framing, (6) Tabletop/surface close-up for product demo, "
-        "(7) Window/natural light direction & shadow behavior, (8) Background bokeh depth reference, "
-        "(9) Wall/floor material texture close-up, (10) Key props & decor detail, "
-        "(11) Ambient lighting & color temperature palette bar. "
+        "Include exactly 11 clearly labeled sections: "
+        "(1) Hero Wide Shot, (2) Content Creator Tripod POV, (3) Front Wall Elevation, (4) Left Wall Elevation, "
+        "(5) Right Wall Elevation, (6) Lighting Detail, (7) Material Texture, (8) Scale Guide, "
+        "(9) Prop & Decor Detail, (10) Doorway Context, (11) Environment Identity Profile. "
         "Maintain 100% identical architecture, furniture, lighting, and color tone across all 11 panels."
     )
 
@@ -334,8 +331,15 @@ async def upload_files_to_gemini(page, file_paths: list[Path]) -> int:
     return 0
 
 
-async def save_image_from_page(page, img_locator, out_path: Path) -> bool:
-    src = await img_locator.get_attribute("src")
+def upgrade_google_img_url(src: str) -> str:
+    if not src or ("googleusercontent.com" not in src and "ggpht.com" not in src):
+        return src
+    if re.search(r"=[a-zA-Z0-9_-]+$", src):
+        return re.sub(r"=[a-zA-Z0-9_-]+$", "=s0", src)
+    return src
+
+
+async def save_image_by_src(page, src: str, out_path: Path) -> bool:
     if not src:
         return False
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -343,26 +347,372 @@ async def save_image_from_page(page, img_locator, out_path: Path) -> bool:
         b64 = src.split(",", 1)[1]
         out_path.write_bytes(base64.b64decode(b64))
         return True
-    b64_data = await page.evaluate(
-        """async (url) => {
+
+    candidate_urls = []
+    full_url = upgrade_google_img_url(src)
+    if full_url != src:
+        candidate_urls.append(full_url)
+    candidate_urls.append(src)
+
+    for target_url in candidate_urls:
+        b64_data = await page.evaluate(
+            """async (url) => {
+                try {
+                    const res = await fetch(url, { credentials: 'include' });
+                    if (!res.ok) return null;
+                    const blob = await res.blob();
+                    return await new Promise((resolve) => {
+                        const reader = new FileReader();
+                        reader.onloadend = () => resolve(String(reader.result || ''));
+                        reader.readAsDataURL(blob);
+                    });
+                } catch {
+                    return null;
+                }
+            }""",
+            target_url,
+        )
+        if b64_data and "," in b64_data:
+            raw_bytes = base64.b64decode(b64_data.split(",", 1)[1])
+            if len(raw_bytes) > 8000:
+                out_path.write_bytes(raw_bytes)
+                return True
+
+    # Fallback terakhir: gambar elemen <img> via Shadow DOM ke offscreen canvas
+    canvas_b64 = await page.evaluate(
+        """(targetSrc) => {
+            function queryAllDeep(root, sel, out = []) {
+                if (!root) return out;
+                for (const el of root.querySelectorAll(sel)) out.push(el);
+                for (const el of root.querySelectorAll('*')) {
+                    if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                }
+                return out;
+            }
+            const imgs = queryAllDeep(document, 'img');
+            const match = imgs.reverse().find((img) => (img.currentSrc || img.getAttribute('src') || '') === targetSrc);
+            if (!match || !match.naturalWidth) return null;
             try {
-                const res = await fetch(url, { credentials: 'include' });
-                if (!res.ok) return null;
-                const blob = await res.blob();
-                return await new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onloadend = () => resolve(String(reader.result || ''));
-                    reader.readAsDataURL(blob);
-                });
+                const c = document.createElement('canvas');
+                c.width = match.naturalWidth;
+                c.height = match.naturalHeight;
+                const ctx = c.getContext('2d');
+                ctx.drawImage(match, 0, 0);
+                return c.toDataURL('image/png');
             } catch {
                 return null;
             }
         }""",
         src,
     )
-    if b64_data and "," in b64_data:
-        out_path.write_bytes(base64.b64decode(b64_data.split(",", 1)[1]))
+    if canvas_b64 and "," in canvas_b64:
+        raw_bytes = base64.b64decode(canvas_b64.split(",", 1)[1])
+        if len(raw_bytes) > 8000:
+            out_path.write_bytes(raw_bytes)
+            return True
+    return False
+
+
+async def get_large_images_deep(page) -> list[dict[str, Any]]:
+    """Cari <img> besar menembus seluruh shadowRoot (querySelectorAllDeep)."""
+    return await page.evaluate(
+        """() => {
+            function queryAllDeep(root, sel, out = []) {
+                if (!root) return out;
+                for (const el of root.querySelectorAll(sel)) out.push(el);
+                for (const el of root.querySelectorAll('*')) {
+                    if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                }
+                return out;
+            }
+            const imgs = queryAllDeep(document, 'img');
+            const found = [];
+            for (const img of imgs) {
+                const src = img.currentSrc || img.getAttribute('src') || '';
+                if (!src || /avatar|profile|favicon|logo/i.test(src)) continue;
+                const isGoogleImg = /googleusercontent\\.com|ggpht\\.com|^data:image\\//i.test(src);
+                const w = img.naturalWidth || 0;
+                const cw = img.clientWidth || 0;
+                if (!isGoogleImg || (w < 400 && cw < 300)) continue;
+                const rect = img.getBoundingClientRect();
+                found.push({
+                    src,
+                    width: w || cw,
+                    height: img.naturalHeight || img.clientHeight || 0,
+                    cx: Math.round(rect.left + rect.width / 2),
+                    cy: Math.round(rect.top + rect.height / 2),
+                });
+            }
+            return found;
+        }"""
+    )
+
+
+async def is_stop_active_deep(page) -> bool:
+    return bool(
+        await page.evaluate(
+            """() => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const sel = 'button[aria-label*="Stop"], button[aria-label*="Hentikan"], button[aria-label*="Berhenti"], [role="progressbar"], mat-progress-bar';
+                const nodes = queryAllDeep(document, sel);
+                return nodes.some((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+            }"""
+        )
+    )
+
+
+async def try_download_via_button_deep(page, img_info: dict[str, Any], out_path: Path) -> bool:
+    """Hover ke gambar lalu cari tombol Download menembus shadowRoot dan tangkap via expect_download()."""
+    try:
+        cx, cy = int(img_info.get("cx", 0)), int(img_info.get("cy", 0))
+        if cx > 0 and cy > 0:
+            await page.mouse.move(cx, cy)
+            await page.wait_for_timeout(700)
+
+        btn_pos = await page.evaluate(
+            """() => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const sel = 'button[aria-label*="Download"], button[aria-label*="Unduh"], button[data-test-id*="download"]';
+                const btns = queryAllDeep(document, sel).filter((b) => {
+                    const r = b.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+                if (!btns.length) return null;
+                const target = btns[btns.length - 1];
+                const r = target.getBoundingClientRect();
+                return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            }"""
+        )
+        if not btn_pos:
+            return False
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        async with page.expect_download(timeout=20000) as dl_info:
+            await page.mouse.click(btn_pos["x"], btn_pos["y"])
+        download = await dl_info.value
+        await download.save_as(str(out_path))
+        return out_path.exists() and out_path.stat().st_size > 8000
+    except Exception as exc:
+        print(f"[*] Tombol download tidak tertangkap ({exc}), beralih ke fallback URL =s0/canvas...")
+        return False
+
+
+async def select_gemini_model_hydrogen(page) -> bool:
+    """Memilih model 'Hydrogen' dari dropdown pemilih model di area input chat Gemini Web."""
+    try:
+        await page.wait_for_timeout(1500)
+        # Cek apakah model saat ini sudah Hydrogen
+        already = await page.evaluate(
+            """() => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const switcher = queryAllDeep(document, 'bard-mode-switcher, [data-test-id*="bard-mode"], button.input-area-switch');
+                return switcher.some((el) => /hydrogen/i.test((el.innerText || '').trim()));
+            }"""
+        )
+        if already:
+            print("[Gemini Web] Model aktif sudah 'Hydrogen'.")
+            return True
+
+        # Klik tombol dropdown pemilih model di area input chat
+        trigger_pos = await page.evaluate(
+            """() => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const selectors = [
+                    'bard-mode-switcher button',
+                    'button[data-test-id*="bard-mode"]',
+                    'button.input-area-switch',
+                    'button[aria-label*="mode" i]',
+                    'button[aria-label*="model" i]',
+                    'input-area-v2 button[aria-haspopup="menu"]',
+                ];
+                for (const sel of selectors) {
+                    const btns = queryAllDeep(document, sel).filter((b) => {
+                        const r = b.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    });
+                    if (btns.length) {
+                        const r = btns[btns.length - 1].getBoundingClientRect();
+                        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                    }
+                }
+                return null;
+            }"""
+        )
+        if not trigger_pos:
+            print("[*] Tombol dropdown model Gemini Web tidak ditemukan, lanjut dengan model aktif.")
+            return False
+
+        await page.mouse.click(trigger_pos["x"], trigger_pos["y"])
+
+        # Tunggu daftar menu muncul, cari .sublabel yang mengandung "Hydrogen" (case-insensitive)
+        for _ in range(10):
+            await page.wait_for_timeout(400)
+            clicked = await page.evaluate(
+                """() => {
+                    function queryAllDeep(root, sel, out = []) {
+                        if (!root) return out;
+                        for (const el of root.querySelectorAll(sel)) out.push(el);
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                        }
+                        return out;
+                    }
+                    const labels = queryAllDeep(document, '.sublabel');
+                    const target = labels.find((el) => /hydrogen/i.test((el.textContent || '').trim()));
+                    if (!target) return false;
+                    const clickable =
+                        target.closest('button, [role="menuitem"], [role="option"], mat-option, a, li') || target;
+                    clickable.click();
+                    return true;
+                }"""
+            )
+            if clicked:
+                await page.wait_for_timeout(600)
+                print("[+] [Gemini Web] Model 'Hydrogen' berhasil dipilih.")
+                return True
+
+        print("[*] Opsi .sublabel 'Hydrogen' tidak ditemukan di menu dropdown, menutup menu dan lanjut.")
+        await page.keyboard.press("Escape")
+    except Exception as exc:
+        print(f"[*] Gagal memilih model 'Hydrogen' ({exc}), lanjut dengan model aktif.")
+    return False
+
+
+async def count_generated_images_deep(page) -> int:
+    return int(
+        await page.evaluate(
+            """() => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                return queryAllDeep(document, 'generated-image').length;
+            }"""
+        )
+    )
+
+
+async def inspect_latest_generated_image_deep(page) -> dict[str, Any] | None:
+    """Ambil <img> yang sudah selesai dimuat (complete & naturalWidth >= 300) di dalam <generated-image> terbaru."""
+    return await page.evaluate(
+        """() => {
+            function queryAllDeep(root, sel, out = []) {
+                if (!root) return out;
+                for (const el of root.querySelectorAll(sel)) out.push(el);
+                for (const el of root.querySelectorAll('*')) {
+                    if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                }
+                return out;
+            }
+            const nodes = queryAllDeep(document, 'generated-image');
+            if (!nodes.length) return null;
+            const latest = nodes[nodes.length - 1];
+            latest.scrollIntoView({ behavior: 'instant', block: 'center' });
+
+            const imgs = queryAllDeep(latest, 'img');
+            let best = null;
+            for (const img of imgs) {
+                const s = img.currentSrc || img.getAttribute('src') || '';
+                if (!s || /avatar|profile|favicon|logo/i.test(s)) continue;
+                const isValidSrc = /googleusercontent\\.com|ggpht\\.com|^blob:|^data:image/i.test(s);
+                if (!isValidSrc) continue;
+                const ready = Boolean(img.complete) && (img.naturalWidth || 0) >= 300;
+                const r = img.getBoundingClientRect();
+                if (ready && (!best || (img.naturalWidth || 0) > best.width)) {
+                    best = {
+                        src: s,
+                        width: img.naturalWidth || 0,
+                        height: img.naturalHeight || 0,
+                        clip: r.width > 10 && r.height > 10
+                            ? { x: Math.max(0, r.left), y: Math.max(0, r.top), width: r.width, height: r.height }
+                            : null,
+                    };
+                }
+            }
+            return best;
+        }"""
+    )
+
+
+async def download_image_direct(page, img_info: dict[str, Any], out_path: Path) -> bool:
+    """Unduh gambar langsung dari src (=s0) via page.context.request.get, fallback canvas / screenshot <img>."""
+    src = str(img_info.get("src") or "")
+    if not src:
+        return False
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Direct download via page.context.request.get (membawa cookie sesi Chrome FlowStudio)
+    if src.startswith("http://") or src.startswith("https://"):
+        candidate_urls = []
+        full_url = upgrade_google_img_url(src)
+        if full_url != src:
+            candidate_urls.append(full_url)
+        candidate_urls.append(src)
+
+        for target_url in candidate_urls:
+            try:
+                resp = await page.context.request.get(target_url, timeout=45000)
+                if resp.ok:
+                    data = await resp.body()
+                    if data and len(data) > 10_240:
+                        out_path.write_bytes(data)
+                        print(f"[+] Unduh langsung berhasil ({len(data)} bytes): {out_path.name}")
+                        return True
+            except Exception as exc:
+                print(f"[*] page.context.request.get gagal ({exc}), lanjut fallback...")
+
+    # 2. Fallback untuk blob:/data:image atau jika request.get gagal -> fetch/canvas base64
+    ok_src = await save_image_by_src(page, src, out_path)
+    if ok_src and out_path.exists() and out_path.stat().st_size > 10_240:
+        print(f"[+] Unduh fallback canvas/fetch berhasil ({out_path.stat().st_size} bytes): {out_path.name}")
         return True
+
+    # 3. Fallback terakhir -> screenshot elemen <img> langsung berdasarkan bounding box
+    clip = img_info.get("clip")
+    if clip:
+        try:
+            await page.screenshot(path=str(out_path), clip=clip)
+            if out_path.exists() and out_path.stat().st_size > 10_240:
+                print(f"[+] Simpan fallback screenshot <img> berhasil ({out_path.stat().st_size} bytes): {out_path.name}")
+                return True
+        except Exception as exc:
+            print(f"[*] Fallback screenshot <img> gagal: {exc}")
+
     return False
 
 
@@ -376,6 +726,10 @@ async def generate_image_on_gemini(
     print(f"[Gemini Web] Menyiapkan prompt {label}...")
     if attach_files:
         await upload_files_to_gemini(page, attach_files)
+
+    final_prompt = prompt_text.strip()
+    if not final_prompt.lower().startswith("generate an image:"):
+        final_prompt = f"Generate an image: {final_prompt}"
 
     input_selectors = [
         'rich-textarea .ql-editor[contenteditable="true"]',
@@ -394,13 +748,14 @@ async def generate_image_on_gemini(
         print(f"[!] Kotak input Gemini tidak ditemukan untuk {label}.")
         return False
 
-    before_imgs = await page.locator('img[src*="googleusercontent"], img[src*="ggpht"], img[alt*="Generated"]').count()
+    # Catat jumlah <generated-image> sebelum prompt dikirim
+    before_gen_count = await count_generated_images_deep(page)
 
     await editor.click()
     await page.wait_for_timeout(300)
     await page.keyboard.press("Control+A")
     await page.keyboard.press("Backspace")
-    await editor.fill(prompt_text)
+    await editor.fill(final_prompt)
     await page.wait_for_timeout(400)
 
     send_btn = page.locator('button[aria-label*="Send"], button[aria-label*="Kirim"], button.send-button').first
@@ -409,20 +764,47 @@ async def generate_image_on_gemini(
     else:
         await page.keyboard.press("Enter")
 
-    print(f"[Gemini Web] Menunggu hasil gambar {label} (maks 120 detik)...")
-    for _ in range(60):
-        await page.wait_for_timeout(2000)
-        imgs = page.locator('img[src*="googleusercontent"], img[src*="ggpht"], img[alt*="Generated"]')
-        count = await imgs.count()
-        if count > before_imgs:
-            await page.wait_for_timeout(2500)
-            target_img = imgs.nth(count - 1)
-            ok = await save_image_from_page(page, target_img, out_path)
-            if ok and out_path.exists() and out_path.stat().st_size > 8000:
-                print(f"[+] {label} tersimpan ke: {out_path}")
-                return True
+    # Pantau tiap 1 detik sampai jumlah <generated-image> bertambah
+    print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
+    elapsed_gen = 0
+    while True:
+        await page.wait_for_timeout(1000)
+        elapsed_gen += 1
+        cur_count = await count_generated_images_deep(page)
+        if cur_count > before_gen_count:
+            print(f"[+] <generated-image> baru terdeteksi setelah {elapsed_gen} detik.")
+            break
+        if elapsed_gen % 15 == 0:
+            print(f"[*] Masih menunggu <generated-image> ({elapsed_gen} detik)...")
 
-    print(f"[!] Timeout menunggu gambar {label} di Gemini Web.")
+    # Tunggu <img> valid (complete === true & naturalWidth >= 300) di dalam <generated-image> terbaru
+    print(f"[Gemini Web] Menunggu <img src> resolusi penuh di dalam <generated-image> terbaru...")
+    img_info = None
+    elapsed_img = 0
+    while True:
+        img_info = await inspect_latest_generated_image_deep(page)
+        if img_info and img_info.get("src"):
+            print(
+                f"[+] <img> siap ({img_info.get('width')}x{img_info.get('height')}) setelah {elapsed_img} detik."
+            )
+            break
+        await page.wait_for_timeout(1000)
+        elapsed_img += 1
+        if elapsed_img % 15 == 0:
+            print(f"[*] Masih menunggu <img> termuat penuh ({elapsed_img} detik)...")
+
+    # Unduh langsung dari URL src (=s0) via session cookies / fallback canvas / screenshot <img>
+    ok = await download_image_direct(page, img_info, out_path)
+    if ok and out_path.exists() and out_path.stat().st_size > 10_240:
+        print(f"[+] {label} tersimpan ke: {out_path}")
+        return True
+
+    debug_shot = Path(__file__).resolve().parent / "debug_gemini_asset.png"
+    try:
+        await page.screenshot(path=str(debug_shot), full_page=False)
+        print(f"[!] Gagal menyimpan gambar {label}. Screenshot disimpan ke: {debug_shot}")
+    except Exception as exc:
+        print(f"[!] Gagal menyimpan gambar {label} (gagal simpan screenshot: {exc}).")
     return False
 
 
@@ -559,6 +941,7 @@ async def run_generate_asset(asset_type: str, description: str, filename: str = 
         async def asset_action(page):
             nonlocal saved
             await wait_if_google_login(page, "Gemini Web")
+            await select_gemini_model_hydrogen(page)
             saved = await generate_image_on_gemini(
                 page,
                 prompt_text=prompt,
@@ -566,7 +949,7 @@ async def run_generate_asset(asset_type: str, description: str, filename: str = 
                 label=f"11-Panel {kind.title()} ({out_path.name})",
             )
 
-        await session.fetch(CONFIG["gemini_url"], page_action=asset_action, network_idle=False, timeout=180000)
+        await session.fetch(CONFIG["asset_notebook_url"], page_action=asset_action, network_idle=False, timeout=900000)
 
     return {
         "ok": saved,
@@ -636,10 +1019,53 @@ async def run_render_pipeline(
     cdp_url = ensure_flow_chrome_running()
 
     async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-        # (a) & (b) & (c): GEMINI WEB (0 Flow Credits)
+        # (b-pre) Jika CHARACTER / ENVIRONMENT diawali NEW:, generate lewat URL Notebook khusus aset
+        need_new_char = char_spec.upper().startswith("NEW:")
+        need_new_env = env_spec.upper().startswith("NEW:")
+        if need_new_char or need_new_env:
+            async def notebook_asset_action(page):
+                nonlocal char_path, env_path
+                await wait_if_google_login(page, "Gemini Notebook")
+                await select_gemini_model_hydrogen(page)
+
+                if need_new_char:
+                    desc = char_spec.split(":", 1)[1].strip()
+                    new_char = CONFIG["char_assets_dir"] / f"{sanitize_name(clean_tid)}-character.png"
+                    ok_c = await generate_image_on_gemini(
+                        page,
+                        prompt_text=build_11panel_character_prompt(desc),
+                        out_path=new_char,
+                        label=f"NEW 11-Panel Character ({new_char.name})",
+                    )
+                    if ok_c:
+                        char_path = new_char
+
+                if need_new_env:
+                    desc = env_spec.split(":", 1)[1].strip()
+                    new_env = CONFIG["env_assets_dir"] / f"{sanitize_name(clean_tid)}-environment.png"
+                    ok_e = await generate_image_on_gemini(
+                        page,
+                        prompt_text=build_11panel_environment_prompt(desc),
+                        out_path=new_env,
+                        label=f"NEW 11-Panel Environment ({new_env.name})",
+                    )
+                    if ok_e:
+                        env_path = new_env
+
+            await session.fetch(CONFIG["asset_notebook_url"], page_action=notebook_asset_action, network_idle=False, timeout=1800000)
+
+        if not need_new_char:
+            char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
+        if not need_new_env:
+            env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
+
+        results["character_asset"] = str(char_path) if char_path else ""
+        results["environment_asset"] = str(env_path) if env_path else ""
+
+        # (a) & (c): GEMINI WEB (0 Flow Credits)
         async def gemini_pipeline_action(page):
-            nonlocal char_path, env_path
             await wait_if_google_login(page, "Gemini Web")
+            await select_gemini_model_hydrogen(page)
 
             # (a) Generate 11-panel Product Set dari 00_product_raw.jpg
             if raw_prod_path.exists():
@@ -652,39 +1078,6 @@ async def run_render_pipeline(
                 )
             else:
                 print(f"[*] {raw_prod_path} belum ada, melewati generasi 01_product_set.png.")
-
-            # (b) Cek CHARACTER: stok atau NEW:
-            if char_spec.upper().startswith("NEW:"):
-                desc = char_spec.split(":", 1)[1].strip()
-                new_char = CONFIG["char_assets_dir"] / f"{sanitize_name(clean_tid)}-character.png"
-                ok_c = await generate_image_on_gemini(
-                    page,
-                    prompt_text=build_11panel_character_prompt(desc),
-                    out_path=new_char,
-                    label=f"NEW 11-Panel Character ({new_char.name})",
-                )
-                if ok_c:
-                    char_path = new_char
-            else:
-                char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
-
-            # (b) Cek ENVIRONMENT: stok atau NEW:
-            if env_spec.upper().startswith("NEW:"):
-                desc = env_spec.split(":", 1)[1].strip()
-                new_env = CONFIG["env_assets_dir"] / f"{sanitize_name(clean_tid)}-environment.png"
-                ok_e = await generate_image_on_gemini(
-                    page,
-                    prompt_text=build_11panel_environment_prompt(desc),
-                    out_path=new_env,
-                    label=f"NEW 11-Panel Environment ({new_env.name})",
-                )
-                if ok_e:
-                    env_path = new_env
-            else:
-                env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
-
-            results["character_asset"] = str(char_path) if char_path else ""
-            results["environment_asset"] = str(env_path) if env_path else ""
 
             # (c) Lampirkan ketiga 11-panel ke Gemini Web -> 02_storyboard.png & 03_first_frame.png
             ref_sheets = [p for p in (char_path, env_path, prod_set_path if prod_set_path.exists() else raw_prod_path) if p and p.exists()]
@@ -705,7 +1098,7 @@ async def run_render_pipeline(
                     attach_files=ref_sheets,
                 )
 
-        await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=420000)
+        await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
 
         # (d) GOOGLE FLOW (Pakai Flow Credits khusus Video)
         if fl_prompt:
