@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-12 22:07 WIB
+- **Terakhir diperbarui:** 2026-12-12 22:24 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -92,7 +92,8 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
   - `src/lib/bridge.js` & `src/components/MessageBubble.jsx` (tombol `Kirim ke Flow Studio` + badge `Render Flow Selesai`, sudah build & push ke `main` commit `ad54171`).
   - `mulai-semua-worker.bat` & `scripts/mulai-semua-worker-grid.ps1` (launcher 1-klik grid kiri-kanan).
   - `.gitignore` (mengecualikan `start-scout.ps1`, `start-flow-studio.ps1`, dan file JSON hasil scrape lokal).
-  - `shopee_scout_scrapling.py` (unduh `00_product_raw.jpg` ke `G:\My Drive\Muse-Creative-Lab\Projects\<TASK_ID>\` + kirim daftar stok Character-Set & Environment-Set pada event `SHOPEE_ENRICHED_FOR_EKSEKUSI`).
+  - `shopee_scout_scrapling.py` (auto-generate `PROJECT-YYYYMMDD-HHMMSS` sejak tahap `/discover` bila `task_id` kosong, koreksi `stock_total` minimal `99` bila spesifikasi menyebut `"TERSEDIA"`, filter variasi dari teks tombol/rating UI Shopee, dan simpan foto per produk `00_product_1_raw.jpg`, `00_product_2_raw.jpg`, dst. + salin produk pertama ke `00_product_raw.jpg`).
+  - `src/lib/bridge.js` & `src/components/MessageBubble.jsx` (ekstraksi otomatis `PROJECT-...` dari `[TUGAS: PROJECT-...]` lewat `resolveTaskIdFromMessage()` bila `message.task_id` null, sehingga tombol **Kirim ke Flow Studio** selalu muncul pada draf `Eksekusi` dan mengirim `task_id` valid ke `:8766/render-pipeline`).
   - `flow_studio_scrapling.py` (generator aset Character/Environment diarahkan ke Gemini Notebook `https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93` dengan model `"Hydrogen"`, deteksi `<generated-image>` baru tiap 1 detik, ambil `<img src>` resolusi penuh `=s0` dan unduh langsung via `page.context.request.get` + fallback canvas/screenshot `<img>`, validasi ukuran `> 10 KB`).
   - `src/lib/bridge.js` & `src/components/ChatView.jsx` (tombol/panel cepat **Generator Stok Aset** memanggil `:8766/generate-asset`).
   - `src/lib/bridge.js` & `src/components/MonitorView.jsx` (fitur **Salin Snapshot Supervisor**: filter per Task ID atau Semua Aktivitas Terbaru, cek live `/health` worker `:8765` & `:8766`, status tabel `tasks` + durasi tahapan, kronologi 30 pesan terakhir + ringkasan metadata JSON, salin ke clipboard + toast konfirmasi).

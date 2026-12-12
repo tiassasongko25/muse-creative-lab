@@ -24,6 +24,7 @@ import {
   findDecision,
   decisionLabel,
   triggerFlowStudioPipeline,
+  resolveTaskIdFromMessage,
 } from "../lib/bridge";
 import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
@@ -324,12 +325,14 @@ export default function MessageBubble({
   const isCandidatesReady = /SHOPEE_CANDIDATES_READY/i.test(rawTrimmed);
   const isEnrichedReady = /SHOPEE_ENRICHED_FOR_EKSEKUSI/i.test(rawTrimmed);
   const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
-  const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:/i.test(rawTrimmed);
+  const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3/i.test(rawTrimmed);
+  const showUgcBar = isUgc || (m.sender === "Eksekusi" && hasFlowPrompts);
+  const resolvedTaskId = resolveTaskIdFromMessage(m.task_id, m.body);
   const isScoutTrigger = /^\[(RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i.test(rawTrimmed);
 
   async function handleSendToFlow() {
     setFlowState({ busy: true, note: "", err: "" });
-    const res = await triggerFlowStudioPipeline({ taskId: m.task_id, rawDraft: m.body });
+    const res = await triggerFlowStudioPipeline({ taskId: resolvedTaskId, rawDraft: m.body });
     if (res.ok) {
       setFlowState({ busy: false, note: res.message, err: "" });
     } else {
@@ -414,7 +417,7 @@ export default function MessageBubble({
           isAlert ? "border-[#D97706] bg-[#FFFDF7]" : "border-[#E4E1DA] bg-white"
         }`}
       >
-        {isUgc && (
+        {showUgcBar && (
           <div className="mb-2.5 space-y-1.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-3 py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E6B52]">

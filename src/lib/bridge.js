@@ -697,8 +697,18 @@ export async function triggerQaApproveEnrich({ taskId = null, approvedProducts =
 
 export const LOCAL_FLOW_URL = "http://127.0.0.1:8766";
 
+export function resolveTaskIdFromMessage(taskId, rawText = "") {
+  if (isProjectTaskId(taskId)) return taskId.trim();
+  const text = String(rawText || "");
+  const tagged = text.match(/\[TUGAS:\s*([A-Za-z0-9_-]{3,40})\]/i);
+  if (tagged && isProjectTaskId(tagged[1])) return tagged[1].trim();
+  const projMatch = text.match(/\b(PROJECT-\d{8}-\d{6})\b/i);
+  if (projMatch && isProjectTaskId(projMatch[1])) return projMatch[1].trim();
+  return null;
+}
+
 export async function triggerFlowStudioPipeline({ taskId = null, rawDraft = "" }) {
-  const cleanTid = isProjectTaskId(taskId) ? taskId.trim() : "UGC-RENDER";
+  const cleanTid = resolveTaskIdFromMessage(taskId, rawDraft) || "UGC-RENDER";
   try {
     const res = await fetch(`${LOCAL_FLOW_URL}/render-pipeline`, {
       method: "POST",

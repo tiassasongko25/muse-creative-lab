@@ -574,10 +574,15 @@ async def run_stage1_discover(
     task_id: str | None = None,
     output_file: str = "shopee_candidates.json",
 ) -> dict[str, Any]:
+    if not task_id or not str(task_id).strip() or str(task_id).strip().startswith("--"):
+        task_id = f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    else:
+        task_id = str(task_id).strip()
+
     cdp_url = ensure_chrome_cdp_running()
     target_url = f"https://shopee.co.id/search?keyword={quote_plus(keyword)}&sortBy=sales"
 
-    job_key = f"{keyword.strip().lower()}::{task_id or ''}"
+    job_key = f"{keyword.strip().lower()}::{task_id}"
     now_ts = time.time()
     if job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60:
         print(f"[*] Lewati duplikat discover '{keyword}' (baru saja diproses <60 detik lalu).")
@@ -766,6 +771,39 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
     }
 
 
+def clean_pdp_detail(detail: dict[str, Any]) -> dict[str, Any]:
+    """Bersihkan variasi dari teks tombol/rating UI Shopee dan perbaiki indikator stock_total."""
+    noise_pattern = re.compile(
+        r"(penilaian|terjual|masukkan\s*keranjang|beli\s*sekarang|beli\s*dengan\s*voucher|"
+        r"chat\s*sekarang|kunjungi\s*toko|favorit|bagikan|laporkan|gratis\s*ongkir|"
+        r"^\d+(?:[.,]\d+)?\s*(?:rb|k|jt)?\+?$|^[1-5][.,]\d$|^\d+\s*bintang$)",
+        re.IGNORECASE,
+    )
+    cleaned_vars: list[dict[str, Any]] = []
+    for grp in detail.get("variations") or []:
+        gname = str(grp.get("name") or "").strip()
+        if not gname or noise_pattern.search(gname):
+            continue
+        opts = []
+        for o in grp.get("options") or []:
+            txt = str(o or "").strip()
+            if not txt or len(txt) > 50 or noise_pattern.search(txt):
+                continue
+            if txt not in opts:
+                opts.append(txt)
+        if opts:
+            cleaned_vars.append({"name": gname, "options": opts})
+    detail["variations"] = cleaned_vars
+
+    stock_val = int(detail.get("stock_total") or 0)
+    if stock_val <= 0:
+        specs = detail.get("specifications") or {}
+        specs_blob = " ".join(f"{k} {v}" for k, v in specs.items())
+        if "tersedia" in specs_blob.lower():
+            detail["stock_total"] = 99
+    return detail
+
+
 # ==============================================================================
 # TAHAP 2: ENRICH DETAIL VARIASI & DESKRIPSI -> KIRIM KE AGEN EKSEKUSI
 # ==============================================================================
@@ -774,6 +812,11 @@ async def run_stage2_enrich_for_eksekusi(
     task_id: str | None = None,
     output_file: str = "shopee_enriched_eksekusi.json",
 ) -> dict[str, Any]:
+    if not task_id or not str(task_id).strip() or str(task_id).strip().startswith("--"):
+        task_id = f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    else:
+        task_id = str(task_id).strip()
+
     cdp_url = ensure_chrome_cdp_running()
     enriched_products: list[dict[str, Any]] = []
 
@@ -814,6 +857,7 @@ async def run_stage2_enrich_for_eksekusi(
 
             detail = parse_pdp_network(captured_pdp, target_item_id=item_id) or dom_detail
             if detail:
+                detail = clean_pdp_detail(detail)
                 detail["product_url"] = product_url
                 detail["qa_notes"] = qa_notes
                 enriched_products.append(detail)
@@ -825,11 +869,18 @@ async def run_stage2_enrich_for_eksekusi(
     project_folder = CONFIG["projects_root"] / sanitize_task_folder(task_id)
     raw_img_path = project_folder / "00_product_raw.jpg"
     raw_img_saved = False
-    for prod in enriched_products:
+    saved_product_images: list[str] = []
+    for idx, prod in enumerate(enriched_products, start=1):
         imgs = prod.get("gallery_images") or []
-        if imgs and download_product_raw_image(imgs[0], raw_img_path):
-            raw_img_saved = True
-            break
+        per_prod_path = project_folder / f"00_product_{idx}_raw.jpg"
+        if imgs and download_product_raw_image(imgs[0], per_prod_path):
+            saved_product_images.append(str(per_prod_path))
+            if not raw_img_saved:
+                try:
+                    raw_img_path.write_bytes(per_prod_path.read_bytes())
+                    raw_img_saved = True
+                except Exception as exc:
+                    print(f"[!] Gagal salin {per_prod_path.name} ke 00_product_raw.jpg: {exc}")
 
     available_assets = list_drive_asset_stocks()
 
@@ -839,6 +890,7 @@ async def run_stage2_enrich_for_eksekusi(
         "enriched_at": datetime.now().isoformat(),
         "project_dir": str(project_folder),
         "raw_product_image": str(raw_img_path) if raw_img_saved else "",
+        "raw_product_images": saved_product_images,
         "available_assets": available_assets,
         "total_products": len(enriched_products),
         "products": enriched_products,
