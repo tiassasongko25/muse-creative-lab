@@ -96,9 +96,60 @@ def trigger_emergency_stop(reason: str = "manual") -> None:
 
 
 # ==============================================================================
+# MULTI-PROJECT MODE HELPERS (AFFILIATE | SHORT | ANIMATION)
+# ==============================================================================
+ANIMATION_STYLE_PROMPT = (
+    "3D stylized CGI animation, Pixar/Illumination inspired 3D character render, "
+    "expressive animation, cinematic global illumination, 60fps"
+)
+
+
+def normalize_project_type(raw_type: str | None = "", text_hint: str = "") -> str:
+    val = (raw_type or "").strip().lower()
+    if val in ("affiliate", "short", "animation"):
+        return val
+    hint = (text_hint or "").lower()
+    if re.search(r"\[kategori:\s*animation\]", hint) or any(
+        k in hint for k in ("3d stylized", "pixar", "illumination", "video animation", "animasi 3d")
+    ):
+        return "animation"
+    if re.search(r"\[kategori:\s*short\]", hint) or any(
+        k in hint for k in ("video short", "drama komedi", "ayah, ibu", "fb pro")
+    ):
+        return "short"
+    return "affiliate"
+
+
+def adapt_prompt_for_project_type(prompt_text: str, project_type: str) -> str:
+    txt = (prompt_text or "").strip()
+    if not txt or project_type != "animation":
+        return txt
+    cleaned = re.sub(
+        r"(?i)\b(shot on raw iphone 18 pro|raw iphone 18 pro|raw smartphone vlog|smartphone vlog|zero cgi/plastic look|zero 3d cgi look|zero cgi|no cgi)\b",
+        "3D stylized CGI render",
+        txt,
+    )
+    if "pixar" not in cleaned.lower() and "3d stylized cgi" not in cleaned.lower():
+        cleaned = f"STYLE MODE: {ANIMATION_STYLE_PROMPT}.\n{cleaned}"
+    return cleaned
+
+
+# ==============================================================================
 # TEMPLATE PROMPT 11-PANEL REFERENCE SHEET (CHARACTER, ENVIRONMENT, PRODUCT)
 # ==============================================================================
-def build_11panel_character_prompt(description: str) -> str:
+def build_11panel_character_prompt(description: str, project_type: str = "affiliate") -> str:
+    mode = normalize_project_type(project_type, description)
+    if mode == "animation":
+        return (
+            "Create a professional 11-panel 3D Character Design Reference Sheet on a clean neutral studio grid "
+            f"in {ANIMATION_STYLE_PROMPT}, subsurface scattering skin shader, rich stylized textures, appealing silhouette.\n"
+            f"Character brief: {description.strip()}\n"
+            "Include exactly 11 clearly labeled sections: "
+            "(1) Hero Portrait, (2) Front Full-Body, (3) Left Side Full-Body, (4) Right Side Full-Body, (5) Back Full-Body, "
+            "(6) Facial Detail Sheet, (7) Hairstyle/Head Detail Reference, (8) Body Proportion Guide, (9) Expressive Emotion Sheet, "
+            "(10) Acting & Storytelling Poses, (11) 3D Character Identity Profile. "
+            "Maintain 100% identical 3D character sculpt, colors, proportions, and outfit across all 11 panels."
+        )
     return (
         "Create a professional, hyper-realistic 11-panel Character Design Reference Sheet on a clean neutral studio grid "
         "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
@@ -112,7 +163,19 @@ def build_11panel_character_prompt(description: str) -> str:
     )
 
 
-def build_11panel_environment_prompt(description: str) -> str:
+def build_11panel_environment_prompt(description: str, project_type: str = "affiliate") -> str:
+    mode = normalize_project_type(project_type, description)
+    if mode == "animation":
+        return (
+            "Create a professional 11-panel 3D Environment & World Design Reference Sheet on a clean grid "
+            f"in {ANIMATION_STYLE_PROMPT}, rich stylized materials, volumetric lighting, cohesive color script.\n"
+            f"Environment brief: {description.strip()}\n"
+            "Include exactly 11 clearly labeled sections: "
+            "(1) Hero Wide Shot, (2) Main Camera Staging POV, (3) Front Elevation, (4) Left Elevation, "
+            "(5) Right Elevation, (6) Cinematic Lighting Detail, (7) Stylized Material & Surface Shader, (8) Scale Guide, "
+            "(9) Hero Props & Set Dressing Detail, (10) Entryway/Transition Context, (11) World Identity Profile. "
+            "Maintain 100% identical 3D architecture, props, lighting, and color palette across all 11 panels."
+        )
     return (
         "Create a professional, hyper-realistic 11-panel Environment Design Reference Sheet on a clean grid "
         "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
@@ -141,15 +204,31 @@ def build_11panel_product_prompt(product_hint: str) -> str:
     )
 
 
-def build_split_storyboard_prompt(base_prompt: str) -> str:
+def build_split_storyboard_prompt(
+    base_prompt: str,
+    project_type: str = "affiliate",
+    has_product: bool = True,
+) -> str:
+    mode = normalize_project_type(project_type, base_prompt)
+    prod_clause = ", Product-Set for the exact same product shape/color/details" if has_product else ""
+    if mode == "animation":
+        enforcer = (
+            "STRICT REFERENCE LOCK: Use the attached 11-panel reference sheets strictly "
+            f"(Character-Set(s) for the exact same 3D character(s), Environment-Set for the exact same 3D world/lighting{prod_clause}).\n"
+            "MANDATORY 9:16 SPLIT-LAYOUT PER PANEL: Every single panel in the vertical 9:16 storyboard grid MUST use "
+            f"a clean 75% / 25% split layout: TOP 75% is the {ANIMATION_STYLE_PROMPT} scene frame, "
+            "and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
+            "dialogue/voice-over script in bold legible dark text with timestamp badge.\n\n"
+        )
+        return enforcer + adapt_prompt_for_project_type(base_prompt, "animation")
+
     enforcer = (
-        "STRICT REFERENCE LOCK: Use the 3 attached 11-panel reference sheets strictly "
-        "(Character-Set for the exact same person, Environment-Set for the exact same room/lighting, "
-        "Product-Set for the exact same product shape/color/details).\n"
+        "STRICT REFERENCE LOCK: Use the attached 11-panel reference sheets strictly "
+        f"(Character-Set(s) for the exact same person/cast, Environment-Set for the exact same room/lighting{prod_clause}).\n"
         "MANDATORY 9:16 SPLIT-LAYOUT PER PANEL: Every single panel in the vertical 9:16 storyboard grid MUST use "
-        "a clean 75% / 25% split layout: TOP 75% is the authentic raw iPhone 18 Pro natural daylight UGC video frame "
+        "a clean 75% / 25% split layout: TOP 75% is the authentic raw iPhone 18 Pro natural daylight video frame "
         "(zero CGI/plastic look), and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
-        "voice-over script in bold legible dark text with timestamp badge.\n\n"
+        "voice-over/dialogue script in bold legible dark text with timestamp badge.\n\n"
     )
     return enforcer + (base_prompt or "").strip()
 
@@ -263,9 +342,10 @@ def sync_project_assets_to_storage(
     ff_path: Path | None = None,
     vid_path: Path | None = None,
     audit_grid_path: Path | None = None,
+    extra_char_paths: list[Path] | None = None,
 ) -> dict[str, str]:
     """Unggah seluruh aset proyek yang tersedia ke bucket 'project-assets/<TASK_ID>/'."""
-    mapping = [
+    mapping: list[tuple[str, Path | None, str]] = [
         ("character", char_path, char_path.name if char_path else "character_set.png"),
         ("environment", env_path, env_path.name if env_path else "environment_set.png"),
         ("product_set", prod_set_path, "01_product_set.png"),
@@ -274,6 +354,10 @@ def sync_project_assets_to_storage(
         ("video", vid_path, "04_video.mp4"),
         ("audit_frames", audit_grid_path, "05_video_audit_frames.png"),
     ]
+    if extra_char_paths:
+        for idx, extra_cp in enumerate(extra_char_paths, start=2):
+            if extra_cp and extra_cp != char_path:
+                mapping.append((f"character_{idx}", extra_cp, extra_cp.name))
     urls: dict[str, str] = {}
     for key_name, path_obj, fname in mapping:
         if path_obj and path_obj.exists() and path_obj.stat().st_size > 1000:
@@ -343,8 +427,9 @@ def list_asset_stocks() -> dict[str, list[str]]:
     return out
 
 
-def extract_prompts_from_draft(raw_draft: str) -> dict[str, str]:
+def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") -> dict[str, str]:
     text = raw_draft or ""
+    mode = normalize_project_type(project_type, text)
     code_blocks = re.findall(r"```(?:text|prompt)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
 
     storyboard_prompt = ""
@@ -362,27 +447,47 @@ def extract_prompts_from_draft(raw_draft: str) -> dict[str, str]:
     if not flow_prompt and len(code_blocks) >= 2:
         flow_prompt = code_blocks[1].strip()
 
-    char_match = re.search(r"(?:^|\n)\s*[-*]?\s*CHARACTER\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
+    char_matches = re.findall(r"(?:^|\n)\s*[-*]?\s*(?:CHARACTER|CAST)\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
+    char_spec_joined = ", ".join(m.strip() for m in char_matches if m.strip())
     env_match = re.search(r"(?:^|\n)\s*[-*]?\s*ENVIRONMENT\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
-    prod_match = re.search(r"(?:^|\n)\s*[-*]?\s*Produk\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
+    prod_match = re.search(r"(?:^|\n)\s*[-*]?\s*(?:Produk|Endorse)\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
 
     first_frame_prompt = ""
     if storyboard_prompt:
         scene1_match = re.search(r"1\.\s*\[00:00[^\n]+", storyboard_prompt)
-        scene1_line = scene1_match.group(0) if scene1_match else "Opening hook shot, natural raw iPhone 18 Pro UGC still."
-        first_frame_prompt = (
-            "Using the 3 attached 11-panel reference sheets strictly (exact same person, exact same room/lighting, "
-            "exact same product), generate a SINGLE clean vertical 9:16 hyper-realistic raw iPhone 18 Pro UGC photograph "
-            "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
-            f"Scene 1: {scene1_line}\n"
-            f"Context: {storyboard_prompt[:850]}"
-        )
+        if mode == "animation":
+            scene1_line = scene1_match.group(0) if scene1_match else f"Opening hook shot, {ANIMATION_STYLE_PROMPT}."
+            first_frame_prompt = (
+                "Using the attached 11-panel reference sheets strictly (exact same 3D character(s) and exact same 3D world/lighting), "
+                f"generate a SINGLE clean vertical 9:16 {ANIMATION_STYLE_PROMPT} opening movie still "
+                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
+                f"Scene 1: {adapt_prompt_for_project_type(scene1_line, 'animation')}\n"
+                f"Context: {adapt_prompt_for_project_type(storyboard_prompt[:850], 'animation')}"
+            )
+        elif mode == "short":
+            scene1_line = scene1_match.group(0) if scene1_match else "Opening hook shot, candid family comedy short on raw iPhone 18 Pro."
+            first_frame_prompt = (
+                "Using the attached 11-panel reference sheets strictly (exact same cast members and exact same home room/lighting), "
+                "generate a SINGLE clean vertical 9:16 hyper-realistic raw iPhone 18 Pro photograph "
+                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
+                f"Scene 1: {scene1_line}\n"
+                f"Context: {storyboard_prompt[:850]}"
+            )
+        else:
+            scene1_line = scene1_match.group(0) if scene1_match else "Opening hook shot, natural raw iPhone 18 Pro UGC still."
+            first_frame_prompt = (
+                "Using the 3 attached 11-panel reference sheets strictly (exact same person, exact same room/lighting, "
+                "exact same product), generate a SINGLE clean vertical 9:16 hyper-realistic raw iPhone 18 Pro UGC photograph "
+                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
+                f"Scene 1: {scene1_line}\n"
+                f"Context: {storyboard_prompt[:850]}"
+            )
 
     return {
         "storyboard_prompt": storyboard_prompt,
         "first_frame_prompt": first_frame_prompt,
         "flow_prompt": flow_prompt,
-        "character_spec": char_match.group(1).strip() if char_match else "",
+        "character_spec": char_spec_joined,
         "environment_spec": env_match.group(1).strip() if env_match else "",
         "product_hint": prod_match.group(1).strip() if prod_match else "",
     }
@@ -404,6 +509,36 @@ def resolve_existing_asset(folder: Path, spec: str) -> Path | None:
             if clean_spec.lower() in f.name.lower():
                 return f
     return files[0]
+
+
+def resolve_multiple_assets(folder: Path, spec: str) -> list[Path]:
+    """Resolusi beberapa file stok sekaligus (misal: 'ayah.png, ibu.png, bayi.png' untuk mode short/animation)."""
+    if not folder.exists():
+        return []
+    exts = {".png", ".jpg", ".jpeg", ".webp"}
+    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts)
+    if not files:
+        return []
+    tokens = [t.strip().strip('"\'`') for t in re.split(r"[,;+]+", spec or "") if t.strip()]
+    matched: list[Path] = []
+    for tok in tokens:
+        low = tok.lower()
+        found = None
+        for f in files:
+            if f.name.lower() == low or f.stem.lower() == low:
+                found = f
+                break
+        if not found:
+            for f in files:
+                if low in f.name.lower() or f.stem.lower() in low:
+                    found = f
+                    break
+        if found and found not in matched:
+            matched.append(found)
+    if not matched:
+        first = resolve_existing_asset(folder, spec)
+        return [first] if first else []
+    return matched
 
 
 # ==============================================================================
@@ -1410,11 +1545,17 @@ async def generate_video_on_flow(
 # ==============================================================================
 # ENDPOINT 1: GENERATE STOK ASET 11-PANEL (CHARACTER / ENVIRONMENT)
 # ==============================================================================
-async def run_generate_asset(asset_type: str, description: str, filename: str = "") -> dict[str, Any]:
+async def run_generate_asset(
+    asset_type: str,
+    description: str,
+    filename: str = "",
+    project_type: str = "",
+) -> dict[str, Any]:
     kind = (asset_type or "").strip().lower()
     if kind not in ("character", "environment"):
         raise ValueError("type wajib 'character' atau 'environment'.")
 
+    mode = normalize_project_type(project_type, description)
     target_dir = CONFIG["char_assets_dir"] if kind == "character" else CONFIG["env_assets_dir"]
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1423,7 +1564,11 @@ async def run_generate_asset(asset_type: str, description: str, filename: str = 
         fallback=f"{kind}-asset",
     )
     out_path = target_dir / f"{stem}.png"
-    prompt = build_11panel_character_prompt(description) if kind == "character" else build_11panel_environment_prompt(description)
+    prompt = (
+        build_11panel_character_prompt(description, project_type=mode)
+        if kind == "character"
+        else build_11panel_environment_prompt(description, project_type=mode)
+    )
 
     cdp_url = ensure_flow_chrome_running()
     saved = False
@@ -1500,6 +1645,31 @@ def fetch_latest_eksekusi_draft(task_id: str) -> str:
         if (rtid == tid_low or tid_low in body.lower()) and "FLOW MODE:" in body:
             return body
     return ""
+
+
+def detect_task_project_type(task_id: str, draft_txt: str = "") -> str:
+    """Deteksi project_type ('affiliate' | 'short' | 'animation') dari tabel tasks atau riwayat pesan ruang."""
+    tid_clean = (task_id or "").strip()
+    if tid_clean:
+        task_rows = supabase_rest_get(f"/rest/v1/tasks?select=task_id,project_type,metadata&task_id=eq.{tid_clean}&limit=1")
+        if isinstance(task_rows, list) and task_rows:
+            tr = task_rows[0] or {}
+            pt = str(tr.get("project_type") or (tr.get("metadata") or {}).get("project_type") or "").strip().lower()
+            if pt in ("affiliate", "short", "animation"):
+                return pt
+        msg_rows = supabase_rest_get(f"/rest/v1/messages?select=body,metadata&task_id=eq.{tid_clean}&order=id.asc&limit=15")
+        if isinstance(msg_rows, list):
+            for mr in msg_rows:
+                meta = mr.get("metadata") or {}
+                if isinstance(meta, dict):
+                    mpt = str(meta.get("project_type") or "").strip().lower()
+                    if mpt in ("affiliate", "short", "animation"):
+                        return mpt
+                btxt = str(mr.get("body") or "")
+                m_kat = re.search(r"\[KATEGORI:\s*(AFFILIATE|SHORT|ANIMATION)\]", btxt, flags=re.IGNORECASE)
+                if m_kat:
+                    return m_kat.group(1).strip().lower()
+    return normalize_project_type("", draft_txt)
 
 
 def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
@@ -1688,6 +1858,7 @@ async def run_render_pipeline(
     first_frame_prompt: str = "",
     flow_prompt: str = "",
     force_regenerate: bool = False,
+    project_type: str = "affiliate",
 ) -> dict[str, Any]:
     clean_tid = sanitize_name(task_id or f"UGC-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     now_ts = time.time()
@@ -1695,10 +1866,13 @@ async def run_render_pipeline(
         return {"skipped": True, "reason": "duplicate_within_45s", "task_id": clean_tid}
     RECENT_RENDER_JOBS[clean_tid] = now_ts
 
-    parsed = extract_prompts_from_draft(raw_draft)
+    mode = normalize_project_type(project_type, f"{raw_draft}\n{storyboard_prompt}\n{flow_prompt}")
+    print(f"[*] [Render Pipeline] Task={clean_tid} | Mode Proyek={mode.upper()}")
+
+    parsed = extract_prompts_from_draft(raw_draft, project_type=mode)
     sb_prompt = storyboard_prompt.strip() or parsed["storyboard_prompt"]
-    ff_prompt = first_frame_prompt.strip() or parsed["first_frame_prompt"]
-    fl_prompt = flow_prompt.strip() or parsed["flow_prompt"]
+    ff_prompt = adapt_prompt_for_project_type(first_frame_prompt.strip() or parsed["first_frame_prompt"], mode)
+    fl_prompt = adapt_prompt_for_project_type(flow_prompt.strip() or parsed["flow_prompt"], mode)
     char_spec = parsed["character_spec"]
     env_spec = parsed["environment_spec"]
     product_hint = parsed["product_hint"]
@@ -1710,7 +1884,7 @@ async def run_render_pipeline(
 
     script_file = out_dir / "01_naskah_dan_prompt.md"
     script_file.write_text(
-        raw_draft or f"# Storyboard Prompt\n\n{sb_prompt}\n\n# Flow Prompt\n\n{fl_prompt}\n",
+        raw_draft or f"# Storyboard Prompt ({mode})\n\n{sb_prompt}\n\n# Flow Prompt ({mode})\n\n{fl_prompt}\n",
         encoding="utf-8",
     )
     print(f"[+] Naskah & prompt disimpan ke: {script_file}")
@@ -1722,14 +1896,17 @@ async def run_render_pipeline(
     vid_path = out_dir / "04_video.mp4"
 
     char_path: Path | None = None
+    char_paths: list[Path] = []
     env_path: Path | None = None
 
     results: dict[str, Any] = {
         "task_id": clean_tid,
+        "project_type": mode,
         "output_dir": str(out_dir),
         "script_saved": True,
         "product_set_saved": False,
         "character_asset": "",
+        "character_assets": [],
         "environment_asset": "",
         "storyboard_saved": False,
         "first_frame_saved": False,
@@ -1753,6 +1930,7 @@ async def run_render_pipeline(
             if has_valid_file(new_char_path):
                 print(f"[SKIP] File aset sudah tersedia, memakai file lokal: {new_char_path}")
                 char_path = new_char_path
+                char_paths = [new_char_path]
             else:
                 need_new_char = True
 
@@ -1766,7 +1944,7 @@ async def run_render_pipeline(
 
         if need_new_char or need_new_env:
             async def notebook_asset_action(page):
-                nonlocal char_path, env_path
+                nonlocal char_path, char_paths, env_path
                 await wait_if_google_login(page, "Gemini Notebook")
                 await select_gemini_model_hydrogen(page)
 
@@ -1774,20 +1952,21 @@ async def run_render_pipeline(
                     desc = char_spec.split(":", 1)[1].strip()
                     ok_c = await generate_image_on_gemini(
                         page,
-                        prompt_text=build_11panel_character_prompt(desc),
+                        prompt_text=build_11panel_character_prompt(desc, project_type=mode),
                         out_path=new_char_path,
-                        label=f"NEW 11-Panel Character ({new_char_path.name})",
+                        label=f"NEW 11-Panel Character [{mode}] ({new_char_path.name})",
                     )
                     if ok_c:
                         char_path = new_char_path
+                        char_paths = [new_char_path]
 
                 if need_new_env:
                     desc = env_spec.split(":", 1)[1].strip()
                     ok_e = await generate_image_on_gemini(
                         page,
-                        prompt_text=build_11panel_environment_prompt(desc),
+                        prompt_text=build_11panel_environment_prompt(desc, project_type=mode),
                         out_path=new_env_path,
-                        label=f"NEW 11-Panel Environment ({new_env_path.name})",
+                        label=f"NEW 11-Panel Environment [{mode}] ({new_env_path.name})",
                     )
                     if ok_e:
                         env_path = new_env_path
@@ -1795,22 +1974,45 @@ async def run_render_pipeline(
             await session.fetch(CONFIG["asset_notebook_url"], page_action=notebook_asset_action, network_idle=False, timeout=1800000)
 
         if not want_new_char:
-            char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
+            if mode in ("short", "animation") and re.search(r"[,;+]", char_spec or ""):
+                char_paths = resolve_multiple_assets(CONFIG["char_assets_dir"], char_spec)
+                char_path = char_paths[0] if char_paths else None
+            else:
+                char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
+                char_paths = [char_path] if char_path else []
         if not want_new_env:
             env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
 
         results["character_asset"] = str(char_path) if char_path else ""
+        results["character_assets"] = [str(p) for p in char_paths]
         results["environment_asset"] = str(env_path) if env_path else ""
 
-        # Cek Smart Resume untuk 01_product_set.png, 02_storyboard.png, 03_first_frame.png
+        # Cek Smart Resume & aturan per mode untuk 01_product_set.png
         need_prod_set = False
-        if has_valid_file(prod_set_path):
-            print(f"[SKIP] {prod_set_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
-            results["product_set_saved"] = True
-        elif raw_prod_path.exists():
-            need_prod_set = True
+        use_product_ref = False
+        if mode == "animation":
+            print("[*] Mode ANIMATION: melewati generasi 01_product_set.png (pure 3D animation).")
+        elif mode == "short":
+            if has_valid_file(prod_set_path):
+                print(f"[SKIP] Mode SHORT (Endorse): {prod_set_path.name} sudah tersedia, memakai file lokal.")
+                results["product_set_saved"] = True
+                use_product_ref = True
+            elif raw_prod_path.exists():
+                print("[*] Mode SHORT (Endorse): foto produk ditemukan, menjadwalkan 01_product_set.png.")
+                need_prod_set = True
+                use_product_ref = True
+            else:
+                print("[*] Mode SHORT (Organic Drama): tanpa produk endorse, melewati 01_product_set.png.")
         else:
-            print(f"[*] {raw_prod_path} belum ada, melewati generasi 01_product_set.png.")
+            if has_valid_file(prod_set_path):
+                print(f"[SKIP] {prod_set_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+                results["product_set_saved"] = True
+                use_product_ref = True
+            elif raw_prod_path.exists():
+                need_prod_set = True
+                use_product_ref = True
+            else:
+                print(f"[*] {raw_prod_path} belum ada, melewati generasi 01_product_set.png.")
 
         need_sb = False
         if has_valid_file(sb_path):
@@ -1841,17 +2043,22 @@ async def run_render_pipeline(
                         attach_files=[raw_prod_path],
                     )
 
+                prod_ref = (prod_set_path if prod_set_path.exists() else raw_prod_path) if use_product_ref else None
                 ref_sheets = [
                     p
-                    for p in (char_path, env_path, prod_set_path if prod_set_path.exists() else raw_prod_path)
+                    for p in (*char_paths, env_path, prod_ref)
                     if p and p.exists()
                 ]
                 if need_sb:
                     results["storyboard_saved"] = await generate_image_on_gemini(
                         page,
-                        prompt_text=build_split_storyboard_prompt(sb_prompt),
+                        prompt_text=build_split_storyboard_prompt(
+                            sb_prompt,
+                            project_type=mode,
+                            has_product=bool(prod_ref and prod_ref.exists()),
+                        ),
                         out_path=sb_path,
-                        label="Storyboard 9:16 (75/25 Split)",
+                        label=f"Storyboard 9:16 [{mode}] (75/25 Split)",
                         attach_files=ref_sheets,
                     )
                 if need_ff:
@@ -1859,20 +2066,21 @@ async def run_render_pipeline(
                         page,
                         prompt_text=ff_prompt,
                         out_path=ff_path,
-                        label="First Frame 9:16",
+                        label=f"First Frame 9:16 [{mode}]",
                         attach_files=ref_sheets,
                     )
 
             await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
         else:
-            print("[SKIP] Semua gambar proyek (01_product_set, 02_storyboard, 03_first_frame) sudah lengkap, langsung lompat ke Google Flow.")
+            print("[SKIP] Semua gambar proyek sudah lengkap, langsung lompat ke Google Flow.")
 
         # (d) GOOGLE FLOW (Pakai Flow Credits khusus Video)
         audit_grid_path = out_dir / "05_video_audit_frames.png"
         browser_grid_done = False
 
         if fl_prompt:
-            extra_refs = [p for p in (prod_set_path, char_path, env_path) if p and p.exists()]
+            prod_extra = prod_set_path if (use_product_ref and prod_set_path.exists()) else None
+            extra_refs = [p for p in (prod_extra, *char_paths, env_path) if p and p.exists()]
 
             async def flow_action(page):
                 nonlocal browser_grid_done
@@ -1915,11 +2123,12 @@ async def run_render_pipeline(
                     clean_tid=clean_tid,
                     char_path=char_path,
                     env_path=env_path,
-                    prod_set_path=prod_set_path,
+                    prod_set_path=prod_set_path if use_product_ref else None,
                     sb_path=sb_path,
                     ff_path=ff_path,
                     vid_path=vid_path,
                     audit_grid_path=audit_grid_path,
+                    extra_char_paths=char_paths[1:] if len(char_paths) > 1 else None,
                 )
                 results["public_urls"] = public_urls
 
@@ -1952,18 +2161,20 @@ async def run_render_pipeline(
             clean_tid=clean_tid,
             char_path=char_path,
             env_path=env_path,
-            prod_set_path=prod_set_path,
+            prod_set_path=prod_set_path if use_product_ref else None,
             sb_path=sb_path,
             ff_path=ff_path,
             vid_path=vid_path,
             audit_grid_path=audit_grid_path,
+            extra_char_paths=char_paths[1:] if len(char_paths) > 1 else None,
         )
 
     saved_list = [f.name for f in sorted(out_dir.iterdir()) if f.is_file()]
+    char_names = ", ".join(p.name for p in char_paths) if char_paths else "-"
     summary = (
-        f"[STATUS: {clean_tid}] Pipeline Aset Drive & Flow Studio selesai.\n"
+        f"[STATUS: {clean_tid}] Pipeline Aset Drive & Flow Studio selesai (Mode: {mode.upper()}).\n"
         f"Folder Project: {out_dir}\n"
-        f"Aset Dipakai: Character={Path(results['character_asset']).name if results['character_asset'] else '-'}, "
+        f"Aset Dipakai: Character={char_names}, "
         f"Environment={Path(results['environment_asset']).name if results['environment_asset'] else '-'}\n"
         f"File tersimpan: {', '.join(saved_list) if saved_list else 'belum ada'}\n"
         f"Status: ProductSet={'OK' if results['product_set_saved'] else 'Skip/Cek'}, "
@@ -2042,11 +2253,17 @@ async def run_daemon() -> None:
                 asset_type = str(body.get("type") or "").strip().lower()
                 description = str(body.get("description") or "").strip()
                 filename = str(body.get("filename") or "").strip()
+                asset_project_type = str(body.get("project_type") or "").strip().lower()
                 if asset_type not in ("character", "environment") or not description:
                     self._send_json(400, {"error": "type ('character'|'environment') dan description wajib diisi"})
                     return
                 fut = asyncio.run_coroutine_threadsafe(
-                    run_generate_asset(asset_type=asset_type, description=description, filename=filename),
+                    run_generate_asset(
+                        asset_type=asset_type,
+                        description=description,
+                        filename=filename,
+                        project_type=asset_project_type,
+                    ),
                     main_loop,
                 )
                 ACTIVE_FUTURES.add(fut)
@@ -2064,6 +2281,10 @@ async def run_daemon() -> None:
                 )
             elif self.path == "/render-pipeline":
                 STOP_REQUESTED = False
+                req_project_type = normalize_project_type(
+                    str(body.get("project_type") or ""),
+                    str(body.get("raw_draft") or ""),
+                )
                 fut = asyncio.run_coroutine_threadsafe(
                     run_render_pipeline(
                         task_id=body.get("task_id"),
@@ -2072,6 +2293,7 @@ async def run_daemon() -> None:
                         first_frame_prompt=body.get("first_frame_prompt", ""),
                         flow_prompt=body.get("flow_prompt", ""),
                         force_regenerate=bool(body.get("force_regenerate", False)),
+                        project_type=req_project_type,
                     ),
                     main_loop,
                 )
@@ -2083,6 +2305,7 @@ async def run_daemon() -> None:
                         "ok": True,
                         "queued": True,
                         "task_id": body.get("task_id"),
+                        "project_type": req_project_type,
                         "output_root": str(CONFIG["output_root"]),
                     },
                 )
@@ -2144,8 +2367,13 @@ async def run_daemon() -> None:
                                     print(f"[!] [Auto-Trigger] Draf Eksekusi untuk {target_tid} belum ditemukan di tabel messages.")
                                 else:
                                     STOP_REQUESTED = False
+                                    auto_pt = detect_task_project_type(target_tid, draft_txt)
                                     fut = asyncio.run_coroutine_threadsafe(
-                                        run_render_pipeline(task_id=target_tid, raw_draft=draft_txt),
+                                        run_render_pipeline(
+                                            task_id=target_tid,
+                                            raw_draft=draft_txt,
+                                            project_type=auto_pt,
+                                        ),
                                         main_loop,
                                     )
                                     ACTIVE_FUTURES.add(fut)

@@ -130,6 +130,66 @@ Deno.serve(async (req) => {
 
   if (isPostRoute) {
     const payload = await req.json().catch(() => ({}));
+
+    // Endpoint khusus simpan/ubah metadata folder project_type di public.tasks
+    if (payload.action === "upsert_task") {
+      const tid = sanitizeTaskId(payload.task_id);
+      if (!tid) return json({ error: "task_id tidak valid" }, 400);
+      const projectType =
+        typeof payload.project_type === "string" &&
+        ["affiliate", "short", "animation"].includes(payload.project_type.trim().toLowerCase())
+          ? payload.project_type.trim().toLowerCase()
+          : "affiliate";
+      const monetizationModel =
+        typeof payload.monetization_model === "string" ? payload.monetization_model.trim() : "";
+      const contextSummary =
+        typeof payload.context_summary === "string" ? payload.context_summary.trim() : "";
+      const statusVal =
+        typeof payload.status === "string" && payload.status.trim()
+          ? payload.status.trim()
+          : "active";
+
+      const metaObj = {
+        ...(payload.metadata && typeof payload.metadata === "object" ? payload.metadata : {}),
+        project_type: projectType,
+        monetization_model: monetizationModel,
+        context_summary: contextSummary,
+      };
+
+      let saved = false;
+      const fullTry = await supabase.from("tasks").upsert(
+        {
+          task_id: tid,
+          status: statusVal,
+          last_event: "TASK_META_UPDATED",
+          project_type: projectType,
+          monetization_model: monetizationModel,
+          context_summary: contextSummary,
+          metadata: metaObj,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "task_id" },
+      );
+
+      if (!fullTry.error) {
+        saved = true;
+      } else {
+        const fallbackTry = await supabase.from("tasks").upsert(
+          {
+            task_id: tid,
+            status: statusVal,
+            last_event: "TASK_META_UPDATED",
+            metadata: metaObj,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "task_id" },
+        );
+        if (!fallbackTry.error) saved = true;
+      }
+
+      return json({ ok: true, task_id: tid, project_type: projectType, task_saved: saved });
+    }
+
     const recipient =
       typeof payload.recipient === "string" ? payload.recipient.trim() : "";
     const rawText =

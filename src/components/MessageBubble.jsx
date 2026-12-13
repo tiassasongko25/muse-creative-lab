@@ -14,11 +14,16 @@ import {
   Code2,
   Star,
   MapPin,
+  Check,
+  FolderKanban,
+  ArrowRight,
+  ZoomIn,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
   SUPABASE_URL,
   REACTION_EMOJIS,
+  PROJECT_FOLDERS,
   formatDisplayName,
   formatDateTimeWIB,
   isApprovalMessage,
@@ -31,6 +36,7 @@ import {
   decisionLabel,
   triggerFlowStudioPipeline,
   resolveTaskIdFromMessage,
+  parseProposalMetadata,
 } from "../lib/bridge";
 import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
@@ -224,7 +230,7 @@ function ProductCardsGrid({ items, isEnriched }) {
   );
 }
 
-function RenderAssetsGrid({ meta, taskId, rawBody }) {
+function RenderAssetsGrid({ meta, taskId, rawBody, onPreviewImage }) {
   const [brokenMap, setBrokenMap] = useState({});
   const [dlBusy, setDlBusy] = useState("");
 
@@ -375,21 +381,28 @@ function RenderAssetsGrid({ meta, taskId, rawBody }) {
                     Belum diunggah ke cloud (hanya tersimpan di Drive PC lokal)
                   </div>
                 ) : (
-                  <a
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="block aspect-square overflow-hidden bg-white"
-                    title={`Lihat ${slot.label} ukuran penuh`}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewImage
+                        ? onPreviewImage({ url, label: slot.label, fname: slot.fname })
+                        : window.open(url, "_blank", "noopener,noreferrer")
+                    }
+                    className="group relative block aspect-square w-full overflow-hidden bg-white text-left"
+                    title={`Pratinjau ${slot.label}`}
                   >
                     <img
                       src={url}
                       alt={slot.label}
                       loading="lazy"
                       onError={() => setBrokenMap((prev) => ({ ...prev, [slot.key]: true }))}
-                      className="h-full w-full object-cover transition-transform hover:scale-105"
+                      className="h-full w-full object-cover transition-transform group-hover:scale-105"
                     />
-                  </a>
+                    <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-0.5 rounded bg-[#1A1917]/75 px-1.5 py-0.5 text-[10px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                      <ZoomIn className="h-2.5 w-2.5" />
+                      <span>Zoom</span>
+                    </span>
+                  </button>
                 )}
                 <div className="flex items-center justify-between gap-1 border-t border-[#E4E1DA] px-2 py-1.5">
                   <span className="truncate text-[11px] font-semibold text-[#1A1917]">{slot.label}</span>
@@ -644,40 +657,183 @@ function ApprovalActions({ m, decision, onDecide }) {
   );
 }
 
-function ProposalActions({ m, decision, onProposal }) {
+function FormattedTextWithPromptBlocks({ text }) {
+  const [copiedIdx, setCopiedIdx] = useState(null);
+  if (!text) return null;
+
+  const parts = [];
+  const regex = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push({ type: "text", content: text.slice(lastIndex, match.index) });
+    }
+    parts.push({ type: "code", lang: match[1] || "prompt", content: (match[2] || "").trim() });
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ type: "text", content: text.slice(lastIndex) });
+  }
+
+  if (parts.length === 1 && parts[0].type === "text") {
+    return (
+      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[#1A1917]">
+        {text}
+      </p>
+    );
+  }
+
+  async function copyPrompt(idx, val) {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx((cur) => (cur === idx ? null : cur)), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {parts.map((part, idx) => {
+        if (part.type === "text") {
+          const trimmed = part.content.replace(/^\n+|\n+$/g, "");
+          if (!trimmed) return null;
+          return (
+            <p
+              key={idx}
+              className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[#1A1917]"
+            >
+              {trimmed}
+            </p>
+          );
+        }
+        return (
+          <div
+            key={idx}
+            className="overflow-hidden rounded-xl border border-[#CFCBC2] bg-[#FAF9F6]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[#E4E1DA] bg-[#F1EFE9] px-3 py-1.5">
+              <span className="font-mono text-[11px] font-semibold uppercase text-[#5E5A53]">
+                {/FLOW MODE|CLIP PART/i.test(part.content)
+                  ? "Prompt Google Flow"
+                  : /storyboard|panel/i.test(part.content)
+                    ? "Prompt Storyboard Gemini"
+                    : `Prompt (${part.lang})`}
+              </span>
+              <button
+                type="button"
+                onClick={() => copyPrompt(idx, part.content)}
+                className="inline-flex items-center gap-1 rounded-md border border-[#C3DFD2] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+              >
+                {copiedIdx === idx ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                <span>{copiedIdx === idx ? "Prompt Tersalin" : "Salin Prompt"}</span>
+              </button>
+            </div>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-relaxed text-[#1A1917]">
+              {part.content}
+            </pre>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ProposalActions({ m, allMessages, decision, onProposal, onOpenProject }) {
+  const meta = parseProposalMetadata(m, allMessages);
+  const [selectedType, setSelectedType] = useState(meta.projectType || "affiliate");
   const [busy, setBusy] = useState(false);
 
   if (decision) {
+    const movedMatch = (decision.body || "").match(/LANJUT JADI TASK\s+([A-Za-z0-9_-]+)/i);
+    const movedTaskId = movedMatch ? movedMatch[1] : null;
     return (
-      <div className="mt-3 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-2 text-xs text-[#16533F]">
-        Keputusan {OWNER_DISPLAY_NAME}: <strong>{decisionLabel(decision)}</strong>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-2 text-xs text-[#16533F]">
+        <span>
+          Keputusan {OWNER_DISPLAY_NAME}: <strong>{decisionLabel(decision)}</strong>
+          {movedTaskId ? ` (Dipindahkan ke #${movedTaskId})` : ""}
+        </span>
+        {movedTaskId && onOpenProject && (
+          <button
+            type="button"
+            onClick={() => onOpenProject(movedTaskId)}
+            className="inline-flex items-center gap-1 rounded-md bg-[#1E6B52] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#16533F]"
+          >
+            <span>Buka #{movedTaskId}</span>
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        )}
       </div>
     );
   }
 
+  const chosenFolder = PROJECT_FOLDERS.find((f) => f.id === selectedType) || PROJECT_FOLDERS[0];
+
+  async function handleRun(action) {
+    setBusy(true);
+    try {
+      await onProposal(m, action, selectedType);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <div className="mt-3 rounded-lg border border-[#C3DFD2] bg-[#F4F9F6] p-3">
-      <p className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#16533F]">
-        <Lightbulb className="h-3.5 w-3.5" />
-        <span>Usulan agen: jadikan project?</span>
-      </p>
-      <div className="flex flex-wrap gap-2">
+    <div className="mt-3 space-y-2.5 rounded-xl border border-[#C3DFD2] bg-[#F4F9F6] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#16533F]">
+          <Lightbulb className="h-3.5 w-3.5" />
+          <span>Usulan Ruang Produksi Baru</span>
+        </p>
+        <span className="inline-flex items-center gap-1 rounded-full bg-[#1E6B52] px-2.5 py-0.5 text-[10px] font-bold text-white">
+          <FolderKanban className="h-3 w-3" />
+          <span>Folder: {chosenFolder.label}</span>
+        </span>
+      </div>
+
+      <div className="space-y-1 rounded-lg border border-[#DCECE3] bg-white p-2.5 text-[11px] text-[#33312D]">
+        <p>
+          <strong>Target Monetisasi:</strong> {meta.monetizationModel}
+        </p>
+        <p>
+          <strong>Ringkasan Konteks:</strong> {meta.contextSummary}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-semibold text-[#5E5A53]">Folder Tujuan:</span>
+        {PROJECT_FOLDERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => setSelectedType(f.id)}
+            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+              selectedType === f.id
+                ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                : "border-[#CFCBC2] bg-white text-[#5E5A53] hover:bg-[#EDF5F1]"
+            }`}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-2 pt-0.5">
         <button
           type="button"
-          onClick={() => onProposal(m, "lanjut")}
-          className="min-h-9 rounded-md bg-[#1E6B52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#16533F]"
+          disabled={busy}
+          onClick={() => handleRun("lanjut")}
+          className="min-h-9 rounded-md bg-[#1E6B52] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
         >
-          Lanjut Jadikan Task
+          {busy ? "Membuat Ruang #PROJECT..." : `Lanjut Jadikan Task (${chosenFolder.shortLabel})`}
         </button>
         <button
           type="button"
           disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            await onProposal(m, "tolak");
-            setBusy(false);
-          }}
-          className="min-h-9 rounded-md border border-[#CFCBC2] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-50"
+          onClick={() => handleRun("tolak")}
+          className="min-h-9 rounded-md border border-[#CFCBC2] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-60"
         >
           Cukup Obrolan
         </button>
@@ -693,10 +849,13 @@ export default function MessageBubble({
   expanded,
   onToggleExpand,
   copied,
+  projectType = "affiliate",
   onCopy,
   onReact,
   onDecideApproval,
   onProposalDecision,
+  onOpenProject,
+  onPreviewImage,
 }) {
   const [flowState, setFlowState] = useState({ busy: false, note: "", err: "" });
   const isOwner = m.sender === "Owner";
@@ -716,7 +875,11 @@ export default function MessageBubble({
 
   async function handleSendToFlow() {
     setFlowState({ busy: true, note: "", err: "" });
-    const res = await triggerFlowStudioPipeline({ taskId: resolvedTaskId, rawDraft: m.body });
+    const res = await triggerFlowStudioPipeline({
+      taskId: resolvedTaskId,
+      rawDraft: m.body,
+      projectType,
+    });
     if (res.ok) {
       setFlowState({ busy: false, note: res.message, err: "" });
     } else {
@@ -741,9 +904,7 @@ export default function MessageBubble({
 
   const body = (
     <>
-      {shownText && (
-        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[#1A1917]">{shownText}</p>
-      )}
+      {shownText && <FormattedTextWithPromptBlocks text={shownText} />}
       {isLong && (
         <button
           type="button"
@@ -768,7 +929,12 @@ export default function MessageBubble({
         <ProductCardsGrid items={productItems} isEnriched={isEnrichedReady} />
       )}
       {showRenderAssets && (
-        <RenderAssetsGrid meta={structured.meta} taskId={resolvedTaskId} rawBody={m.body} />
+        <RenderAssetsGrid
+          meta={structured.meta}
+          taskId={resolvedTaskId}
+          rawBody={m.body}
+          onPreviewImage={onPreviewImage}
+        />
       )}
       {structured.rawJsonText && (
         <details className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-2.5 py-1.5">
@@ -782,7 +948,15 @@ export default function MessageBubble({
         </details>
       )}
       {showApproval && <ApprovalActions m={m} decision={decision} onDecide={onDecideApproval} />}
-      {showProposal && <ProposalActions m={m} decision={decision} onProposal={onProposalDecision} />}
+      {showProposal && (
+        <ProposalActions
+          m={m}
+          allMessages={allMessages}
+          decision={decision}
+          onProposal={onProposalDecision}
+          onOpenProject={onOpenProject}
+        />
+      )}
       <ReactionRow reactions={reactions} onPick={pick} side={isOwner ? "left" : "right"} />
     </>
   );

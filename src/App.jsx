@@ -9,6 +9,7 @@ import {
   PUSH_ENABLED_KEY,
   SOUND_ENABLED_KEY,
   LAST_SEEN_KEY,
+  FOLDER_OVERRIDES_KEY,
   formatTimeWIB,
   isStatusMessage,
   isReactionMessage,
@@ -16,7 +17,12 @@ import {
   computeProjects,
   computeAlerts,
   fetchMessages,
+  fetchTasksMap,
   postBridgeMessage,
+  upsertProjectTaskMeta,
+  parseProposalMetadata,
+  getProjectFolderMeta,
+  generateTimestampProjectId,
   emergencyStopAllAgents,
   loadStudioConfig,
   saveStudioConfig,
@@ -28,7 +34,7 @@ import HomeView from "./components/HomeView";
 import ChatView from "./components/ChatView";
 import MonitorView from "./components/MonitorView";
 import AutopilotView from "./components/AutopilotView";
-import { SessionModal, NewProjectModal } from "./components/Modals";
+import { SessionModal, NewProjectModal, ImageLightboxModal } from "./components/Modals";
 
 const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
 
@@ -69,6 +75,10 @@ export default function App() {
   const [hasToken, setHasToken] = useState(() => Boolean(sessionStorage.getItem(TOKEN_KEY)));
   const [sessionModalOpen, setSessionModalOpen] = useState(false);
   const [newProjModalOpen, setNewProjModalOpen] = useState(false);
+  const [newProjDefaultType, setNewProjDefaultType] = useState("affiliate");
+  const [lightboxItem, setLightboxItem] = useState(null);
+  const [tasksMap, setTasksMap] = useState({});
+  const [folderOverrides, setFolderOverrides] = useState(() => loadJsonObj(FOLDER_OVERRIDES_KEY));
 
   const [drafts, setDrafts] = useState({});
   const [dismissedAlerts, setDismissedAlerts] = useState(() => loadJsonSet(DISMISSED_KEY));
@@ -104,7 +114,10 @@ export default function App() {
     };
   }, []);
 
-  const projects = useMemo(() => computeProjects(messages), [messages]);
+  const projects = useMemo(
+    () => computeProjects(messages, tasksMap, folderOverrides),
+    [messages, tasksMap, folderOverrides]
+  );
   const alerts = useMemo(
     () => computeAlerts(messages, projects, dismissedAlerts),
     [messages, projects, dismissedAlerts]
@@ -157,7 +170,8 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const data = await fetchMessages(250);
+      const [data, tMap] = await Promise.all([fetchMessages(250), fetchTasksMap()]);
+      setTasksMap(tMap);
       applyIncomingMessages(data);
       setConnected(true);
       setError("");
@@ -373,20 +387,68 @@ export default function App() {
     return res;
   };
 
-  const handleCreateProject = async (tid, recipient, formattedBody) => {
+  const handleOpenNewProjectModal = (defaultType = "affiliate") => {
+    const valid =
+      typeof defaultType === "string" && ["affiliate", "short", "animation"].includes(defaultType)
+        ? defaultType
+        : "affiliate";
+    setNewProjDefaultType(valid);
+    setNewProjModalOpen(true);
+  };
+
+  const handleCreateProject = async (tid, recipient, formattedBody, metaInfo = {}) => {
+    const pType = metaInfo.projectType || newProjDefaultType || "affiliate";
+    setFolderOverrides((prev) => {
+      const next = { ...prev, [tid]: pType };
+      localStorage.setItem(FOLDER_OVERRIDES_KEY, JSON.stringify(next));
+      return next;
+    });
     const res = await handleSendBridge(recipient, formattedBody, tid);
     if (res.ok) {
+      await upsertProjectTaskMeta({
+        taskId: tid,
+        projectType: pType,
+        monetizationModel: metaInfo.monetizationModel || "",
+        contextSummary: metaInfo.contextSummary || "",
+      });
       if (pendingProposal) {
+        const folderMeta = getProjectFolderMeta(pType);
         await postBridgeMessage(
           pendingProposal.sender,
-          `[KEPUTUSAN: USUL-TASK] [RE: #${pendingProposal.id}] LANJUT JADI TASK ${tid}. Brief sudah dikirim ke ${recipient}.`,
+          `[KEPUTUSAN: USUL-TASK] [RE: #${pendingProposal.id}] LANJUT JADI TASK ${tid} (${folderMeta.label}). Diskusi resmi dipindahkan ke ruang #${tid}.`,
           null
         );
         setPendingProposal(null);
       }
       handleOpenProject(tid);
+      loadAll();
     }
     return res;
+  };
+
+  const handleMoveProjectFolder = async (taskId, nextType) => {
+    if (!taskId || !["affiliate", "short", "animation"].includes(nextType)) return;
+    const folderMeta = getProjectFolderMeta(nextType);
+    setFolderOverrides((prev) => {
+      const next = { ...prev, [taskId]: nextType };
+      localStorage.setItem(FOLDER_OVERRIDES_KEY, JSON.stringify(next));
+      return next;
+    });
+    const proj = projects.find((p) => p.id === taskId);
+    await Promise.all([
+      upsertProjectTaskMeta({
+        taskId,
+        projectType: nextType,
+        monetizationModel: folderMeta.defaultMonetization,
+        contextSummary: proj?.contextSummary || "",
+      }),
+      postBridgeMessage(
+        "Owner",
+        `[STATUS: ${taskId}] [KATEGORI: ${nextType.toUpperCase()}] [MONETISASI: ${folderMeta.defaultMonetization}] Folder proyek dipindahkan ke ${folderMeta.label}.`,
+        taskId
+      ),
+    ]);
+    loadAll();
   };
 
   const closeNewProject = () => {
@@ -408,12 +470,55 @@ export default function App() {
     return handleSendBridge(m.sender, body, tid || null);
   };
 
-  // Agent suggests turning a chat into a task. Owner decides.
-  const handleProposalDecision = async (m, action) => {
+  // Agent suggests turning a #general chat into an isolated #PROJECT-YYYYMMDD-HHMMSS room
+  const handleProposalDecision = async (m, action, chosenType) => {
     if (action === "lanjut") {
-      setPendingProposal(m);
-      setNewProjModalOpen(true);
-      return { ok: true };
+      const meta = parseProposalMetadata(m, messages);
+      const pType = chosenType || meta.projectType || "affiliate";
+      const folderMeta = getProjectFolderMeta(pType);
+      const newTid = generateTimestampProjectId();
+      const targetRec = meta.suggestedRecipient || "Manager";
+
+      setFolderOverrides((prev) => {
+        const next = { ...prev, [newTid]: pType };
+        localStorage.setItem(FOLDER_OVERRIDES_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      const openingBrief = [
+        `[TUGAS: ${newTid}] [DARI: Owner] [UNTUK: ${targetRec}] [KATEGORI: ${pType.toUpperCase()}] [TRACK: ${folderMeta.label}] [MONETISASI: ${meta.monetizationModel}] [RINGKASAN-KONTEKS: ${meta.contextSummary}]`,
+        `BRIEF KONTEKS TERKUNCI (Dipindahkan dari diskusi #general pesan #${m.id}):`,
+        `- Folder Proyek: ${folderMeta.label}`,
+        `- Model Monetisasi: ${meta.monetizationModel}`,
+        `- Ringkasan Konteks & Ide: ${meta.contextSummary}`,
+        `- Usulan Awal (${m.sender}): ${meta.cleanCore}`,
+        ``,
+        `Instruksi: Jalankan alur produksi proyek ini secara terisolasi di ruang #${newTid} sesuai standar folder ${folderMeta.label} tanpa mencampur obrolan #general lainnya.`,
+      ].join("\n");
+
+      const sendRes = await handleSendBridge(targetRec, openingBrief, newTid);
+      if (!sendRes.ok) {
+        return sendRes;
+      }
+
+      await Promise.all([
+        upsertProjectTaskMeta({
+          taskId: newTid,
+          projectType: pType,
+          monetizationModel: meta.monetizationModel,
+          contextSummary: meta.contextSummary,
+          status: "active",
+        }),
+        postBridgeMessage(
+          m.sender,
+          `[KEPUTUSAN: USUL-TASK] [RE: #${m.id}] LANJUT JADI TASK ${newTid} (${folderMeta.label}). Diskusi resmi sudah dipindahkan ke ruang #${newTid}.`,
+          null
+        ),
+      ]);
+
+      await loadAll();
+      handleOpenProject(newTid);
+      return { ok: true, taskId: newTid };
     }
     return handleSendBridge(
       m.sender,
@@ -469,7 +574,7 @@ export default function App() {
               ? "Autopilot & Drive"
               : APP_NAME;
 
-  const suggestedProjectId = `UGC-${String(projects.length + 1).padStart(3, "0")}`;
+  const suggestedProjectId = generateTimestampProjectId();
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F7F6F2] text-[#1A1917] lg:flex-row">
@@ -513,7 +618,7 @@ export default function App() {
         unreadMap={unreadMap}
         hasToken={hasToken}
         onOpenSession={() => setSessionModalOpen(true)}
-        onOpenNewProject={() => setNewProjModalOpen(true)}
+        onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -578,7 +683,7 @@ export default function App() {
               onRefresh={loadAll}
               onOpenProject={handleOpenProject}
               onMessageAgent={handleMessageAgent}
-              onOpenNewProject={() => setNewProjModalOpen(true)}
+              onOpenNewProject={handleOpenNewProjectModal}
             />
           )}
 
@@ -594,7 +699,9 @@ export default function App() {
               onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
               onSendMessage={handleSendBridge}
               onRefresh={loadAll}
-              onOpenNewProject={() => setNewProjModalOpen(true)}
+              onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
+              onOpenProject={handleOpenProject}
+              onPreviewImage={setLightboxItem}
               onReact={handleReact}
               onDecideApproval={handleDecideApproval}
               onProposalDecision={handleProposalDecision}
@@ -613,7 +720,10 @@ export default function App() {
               onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
               onSendMessage={handleSendBridge}
               onRefresh={loadAll}
-              onOpenNewProject={() => setNewProjModalOpen(true)}
+              onOpenNewProject={() => handleOpenNewProjectModal(currentProjectObj.projectType)}
+              onOpenProject={handleOpenProject}
+              onMoveProjectFolder={handleMoveProjectFolder}
+              onPreviewImage={setLightboxItem}
               onReact={handleReact}
               onDecideApproval={handleDecideApproval}
               onProposalDecision={handleProposalDecision}
@@ -707,11 +817,13 @@ export default function App() {
         open={newProjModalOpen}
         suggestedId={suggestedProjectId}
         initialBody={pendingProposal ? cleanBody(pendingProposal.body).replace(/^\[USUL-TASK\]\s*/i, "") : ""}
-        defaultTrack={studioConfig.defaultTrack}
+        defaultProjectType={newProjDefaultType}
         defaultCountry={studioConfig.defaultCountry}
         onClose={closeNewProject}
         onCreateProject={handleCreateProject}
       />
+
+      <ImageLightboxModal item={lightboxItem} onClose={() => setLightboxItem(null)} />
     </div>
   );
 }

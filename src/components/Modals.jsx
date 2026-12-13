@@ -1,29 +1,31 @@
 import { useEffect, useState } from "react";
-import { FileText } from "lucide-react";
+import { FileText, X, ZoomIn, ZoomOut, Download } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
-  CONTENT_TRACKS,
+  PROJECT_FOLDERS,
   TARGET_COUNTRIES,
+  getProjectFolderMeta,
   isProjectTaskId,
 } from "../lib/bridge";
 
-function buildTrackTemplate(trackId, countryLabel) {
-  if (trackId === "MONETIZE_MOTION") {
-    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten monetisasi video animasi / motion graphics (Facebook Pro & YouTube Shorts).
-Topik / Niche: [ISI TOPIK ATAU TREN].
+function buildFolderTemplate(projectType, countryLabel) {
+  if (projectType === "short") {
+    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk Video Short Drama Komedi Keluarga (Ayah, Ibu & Bayi lucu).
+Premis / Kejadian Lucu: [ISI IDE CERITA KELUARGA / BAYI].
+Endorse Organik (Opsional): [KOSONGKAN ATAU ISI PERLENGKAPAN BAYI/IBU].
 Target Negara & Selera Netizen: ${countryLabel}.
-Format output: Riset tren viral + skrip cerita pendek 15-30 detik + storyboard & prompt animasi/motion klip 5-8 detik (teks langsung di bridge, dilarang upload link file, dilarang publish).`;
+Format output: Riset angle relatable keluarga + naskah dialog/VO 15-30 detik + karakter cast (Ayah/Ibu/Bayi) & set rumah + storyboard 9:16 & prompt video Flow (teks langsung di bridge, dilarang publish).`;
   }
-  if (trackId === "SOCIAL_COPY") {
-    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten copywriting sosial media (Threads, Instagram, TikTok).
-Topik / Produk: [ISI TOPIK ATAU PRODUK].
+  if (projectType === "animation") {
+    return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk Video Animation 3D (monetisasi pure traffic views Shorts/FB Pro/Reels).
+Konsep Cerita / Karakter 3D: [ISI KONSEP CERITA ANIMASI 3D].
 Target Negara & Selera Netizen: ${countryLabel}.
-Format output: 3 variasi hook pembuka + utas/caption natural siap posting + CTA halus (teks langsung di bridge, dilarang mengarang klaim, dilarang publish).`;
+Format output: Riset tren animasi viral + skrip visual ekspresif 15-30 detik + desain karakter 3D & dunia 3D + storyboard 9:16 & prompt animasi 3D Pixar-style untuk Google Flow (teks langsung di bridge, dilarang publish).`;
   }
-  return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk konten Affiliate UGC (Shopee / Tokopedia / TikTok Shop).
-Produk: [ISI NAMA PRODUK].
+  return `Jalankan alur penuh 4 peran (RnD, Manager, Eksekusi, QA) untuk Video Affiliate UGC (Shopee / Tokopedia / TikTok Shop).
+Produk / Keyword Riset: [ISI NAMA PRODUK ATAU KEYWORD SHOPEE].
 Target Negara & Selera Netizen: ${countryLabel}.
-Format output: Riset pasar + draf naskah UGC vertikal 15-30 detik + 2 caption + disclosure #affiliate + storyboard & prompt visual klip 5-8 detik (teks langsung di bridge, dilarang upload link file, dilarang mengarang klaim/harga, dilarang publish).`;
+Format output: Riset produk laris + naskah UGC vertikal 15-30 detik + 2 caption + disclosure #affiliate + storyboard 9:16 & prompt visual Google Flow klip 5-8 detik (teks langsung di bridge, dilarang mengarang klaim/harga, dilarang publish).`;
 }
 
 export function SessionModal({ open, hasToken, onClose, onSaveToken, onClearToken }) {
@@ -134,14 +136,14 @@ export function NewProjectModal({
   open,
   suggestedId,
   initialBody,
-  defaultTrack = "UGC_AFFILIATE",
+  defaultProjectType = "affiliate",
   defaultCountry = "ID",
   onClose,
   onCreateProject,
 }) {
   const [projId, setProjId] = useState("");
   const [recipient, setRecipient] = useState("Manager");
-  const [trackId, setTrackId] = useState(defaultTrack);
+  const [projectType, setProjectType] = useState(defaultProjectType);
   const [countryId, setCountryId] = useState(defaultCountry);
   const [body, setBody] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
@@ -151,7 +153,7 @@ export function NewProjectModal({
     if (!open) return;
     setProjId(suggestedId);
     setRecipient("Manager");
-    setTrackId(defaultTrack);
+    setProjectType(defaultProjectType || "affiliate");
     setCountryId(defaultCountry);
     setBody(initialBody || "");
     setStatusMsg("");
@@ -160,9 +162,11 @@ export function NewProjectModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, suggestedId, initialBody, defaultTrack, defaultCountry, onClose]);
+  }, [open, suggestedId, initialBody, defaultProjectType, defaultCountry, onClose]);
 
   if (!open) return null;
+
+  const folderMeta = getProjectFolderMeta(projectType);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -173,7 +177,7 @@ export function NewProjectModal({
       return;
     }
     if (!isProjectTaskId(tid)) {
-      setStatusMsg("Kode project harus diawali huruf/angka (contoh: UGC-001) dan bukan kata sistem.");
+      setStatusMsg("Kode project harus diawali huruf/angka (contoh: PROJECT-20261213-201000) dan bukan kata sistem.");
       return;
     }
     if (!txt) {
@@ -182,10 +186,14 @@ export function NewProjectModal({
     }
     setSubmitting(true);
     setStatusMsg("Mengirim brief ke ruang produksi...");
-    const trackLabel = CONTENT_TRACKS.find((t) => t.id === trackId)?.label || "Affiliate UGC";
     const countryLabel = TARGET_COUNTRIES.find((c) => c.id === countryId)?.label || "Indonesia";
-    const formatted = `[TUGAS: ${tid}] [DARI: Owner] [UNTUK: ${recipient}] [TRACK: ${trackLabel}] [NEGARA: ${countryLabel}] ${txt}`;
-    const res = await onCreateProject(tid, recipient, formatted);
+    const summaryOneLine = txt.split("\n")[0].slice(0, 160);
+    const formatted = `[TUGAS: ${tid}] [DARI: Owner] [UNTUK: ${recipient}] [KATEGORI: ${projectType.toUpperCase()}] [TRACK: ${folderMeta.label}] [MONETISASI: ${folderMeta.defaultMonetization}] [NEGARA: ${countryLabel}] [RINGKASAN-KONTEKS: ${summaryOneLine}] ${txt}`;
+    const res = await onCreateProject(tid, recipient, formatted, {
+      projectType,
+      monetizationModel: folderMeta.defaultMonetization,
+      contextSummary: summaryOneLine,
+    });
     setSubmitting(false);
     if (res.ok) {
       onClose();
@@ -211,17 +219,17 @@ export function NewProjectModal({
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 id="new-proj-modal-title" className="text-base font-bold text-[#1A1917]">
-              Racik Brief Project UGC Baru
+              Racik Brief Project Baru
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#5E5A53]">
-              Membuat ruang produksi #project baru di sidebar dan mengirim instruksi perdana ke kru Muse.
+              Pilih folder produksi (Affiliate, Drama Short, atau Animasi 3D) dan kirim brief terkunci ke kru Muse.
             </p>
           </div>
           <button
             type="button"
             onClick={() => {
               const cLabel = TARGET_COUNTRIES.find((c) => c.id === countryId)?.label || "Indonesia";
-              setBody(buildTrackTemplate(trackId, cLabel));
+              setBody(buildFolderTemplate(projectType, cLabel));
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2.5 py-1 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
           >
@@ -233,18 +241,18 @@ export function NewProjectModal({
         <div className="mt-4 space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="new-proj-track" className="mb-1 block text-xs font-semibold text-[#5E5A53]">
-                Jalur Konten
+              <label htmlFor="new-proj-folder" className="mb-1 block text-xs font-semibold text-[#5E5A53]">
+                Folder Proyek
               </label>
               <select
-                id="new-proj-track"
-                value={trackId}
-                onChange={(e) => setTrackId(e.target.value)}
-                className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 text-sm"
+                id="new-proj-folder"
+                value={projectType}
+                onChange={(e) => setProjectType(e.target.value)}
+                className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 text-sm font-medium"
               >
-                {CONTENT_TRACKS.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
+                {PROJECT_FOLDERS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
                   </option>
                 ))}
               </select>
@@ -269,6 +277,10 @@ export function NewProjectModal({
             </div>
           </div>
 
+          <p className="rounded-md bg-[#F7F6F2] px-2.5 py-1.5 text-[11px] text-[#5E5A53]">
+            <strong>Target Monetisasi:</strong> {folderMeta.defaultMonetization}
+          </p>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="new-proj-id" className="mb-1 block text-xs font-semibold text-[#5E5A53]">
@@ -279,7 +291,7 @@ export function NewProjectModal({
                 type="text"
                 value={projId}
                 onChange={(e) => setProjId(e.target.value)}
-                placeholder="Contoh: UGC-001"
+                placeholder="Contoh: PROJECT-20261213-201000"
                 className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 font-mono text-sm"
               />
             </div>
@@ -311,7 +323,7 @@ export function NewProjectModal({
               htmlFor="new-proj-body"
               className="mb-1 block text-xs font-semibold text-[#5E5A53]"
             >
-              Brief Produk / Arahan Kreatif
+              Brief Produk / Cerita / Arahan Kreatif
             </label>
             <textarea
               id="new-proj-body"
@@ -319,7 +331,7 @@ export function NewProjectModal({
               autoFocus
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              placeholder="Sebutkan produk, target audiens, angle yang diinginkan, serta batas klaim..."
+              placeholder="Sebutkan produk/premis cerita, karakter, target audiens, serta angle yang diinginkan..."
               className="w-full rounded-md border border-[#CFCBC2] bg-white px-3 py-2 text-sm leading-relaxed"
             />
           </div>
@@ -344,6 +356,106 @@ export function NewProjectModal({
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+export function ImageLightboxModal({ item, onClose }) {
+  const [zoomed, setZoomed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!item) return;
+    setZoomed(false);
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [item, onClose]);
+
+  if (!item) return null;
+
+  async function handleDownload() {
+    setDownloading(true);
+    try {
+      const res = await fetch(item.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = item.fname || "muse_asset.png";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    } catch {
+      window.open(item.url, "_blank", "noopener,noreferrer");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-[#1A1917]/85 p-3 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Pratinjau ${item.label || "Gambar"}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 rounded-xl bg-white px-4 py-2.5 shadow-md">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-bold text-[#1A1917]">{item.label || "Pratinjau Aset"}</p>
+          {item.fname && <p className="truncate font-mono text-[11px] text-[#7A756C]">{item.fname}</p>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setZoomed((z) => !z)}
+            className="inline-flex min-h-8 items-center gap-1 rounded-md border border-[#CFCBC2] bg-[#F7F6F2] px-2.5 py-1 text-xs font-semibold text-[#1A1917] hover:bg-[#E4E1DA]"
+          >
+            {zoomed ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+            <span>{zoomed ? "100%" : "Zoom"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={handleDownload}
+            className="inline-flex min-h-8 items-center gap-1 rounded-md bg-[#1E6B52] px-3 py-1 text-xs font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{downloading ? "Mengunduh..." : "Download"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup pratinjau"
+            className="rounded-md p-1.5 text-[#5E5A53] hover:bg-[#F1EFE9]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="mt-3 flex flex-1 items-center justify-center overflow-auto rounded-xl"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <img
+          src={item.url}
+          alt={item.label || "Pratinjau"}
+          onClick={() => setZoomed((z) => !z)}
+          className={`rounded-lg bg-white shadow-2xl transition-transform duration-200 ${
+            zoomed ? "max-w-none scale-150 cursor-zoom-out" : "max-h-[80vh] max-w-full cursor-zoom-in object-contain"
+          }`}
+        />
+      </div>
     </div>
   );
 }

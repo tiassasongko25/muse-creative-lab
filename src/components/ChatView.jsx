@@ -16,10 +16,17 @@ import {
   Globe,
   CheckCircle2,
   Sparkles,
+  FolderKanban,
+  Users,
+  Home as HomeIcon,
+  Clapperboard,
+  Activity,
+  Lock,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
   MENTION_OPTIONS,
+  PROJECT_FOLDERS,
   formatDisplayName,
   parseMentionRecipient,
   isStatusMessage,
@@ -29,6 +36,7 @@ import {
   triggerScoutDiscover,
   triggerQaApproveEnrich,
   triggerGenerateAsset,
+  triggerFlowStudioPipeline,
 } from "../lib/bridge";
 import {
   ACCEPT_ATTR,
@@ -86,6 +94,9 @@ export default function ChatView({
   onSendMessage,
   onRefresh,
   onOpenNewProject,
+  onOpenProject,
+  onMoveProjectFolder,
+  onPreviewImage,
   onReact,
   onDecideApproval,
   onProposalDecision,
@@ -110,6 +121,7 @@ export default function ChatView({
   const [qaNotes, setQaNotes] = useState("");
   const [assetType, setAssetType] = useState("character");
   const [assetFilename, setAssetFilename] = useState("");
+  const [endorseMode, setEndorseMode] = useState(false);
   const [scoutBusy, setScoutBusy] = useState(false);
   const feedRef = useRef(null);
   const textareaRef = useRef(null);
@@ -178,6 +190,7 @@ export default function ChatView({
     setScoutMode(null);
     setScoutInput("");
     setQaNotes("");
+    setEndorseMode(false);
   }, [isGeneral, projectObj?.id]);
 
   useEffect(() => {
@@ -424,19 +437,83 @@ export default function ChatView({
   }
 
   const projectTopicLabel = useMemo(
-    () => (isGeneral || !projectObj ? "" : extractProjectTopicLabel(projectObj.messages || [])),
+    () => (isGeneral || !projectObj ? "" : projectObj.topicLabel || extractProjectTopicLabel(projectObj.messages || [])),
     [isGeneral, projectObj]
   );
+
+  const currentProjectType = isGeneral ? "general" : projectObj?.projectType || "affiliate";
+
+  function fillComposerTemplate(templateText) {
+    onChangeDraft(templateText);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(templateText.length, templateText.length);
+      }
+    });
+  }
+
+  function openPrefilledAssetGenerator(type, defaultName, defaultPrompt) {
+    setAssetType(type);
+    setAssetFilename(defaultName);
+    setScoutInput(defaultPrompt);
+    setScoutMode("asset");
+  }
+
+  async function handleQuickCheckTelemetry() {
+    setSending(true);
+    setSendFeedback("Meminta laporan limit & skill ke seluruh agen...");
+    const res = await onSendMessage("semua", "[OBROLAN] Halo tim, tolong cek limit dan cek skill terbaru ya.", null);
+    setSending(false);
+    setSendFeedback(res.ok ? `Permintaan cek limit & skill terkirim (#${res.id}).` : res.error);
+  }
+
+  async function handleQuickRenderAnimation() {
+    if (!projectObj) return;
+    const latestDraft = [...(projectObj.messages || [])]
+      .reverse()
+      .find((m) => m.sender === "Eksekusi" && /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2/i.test(m.body || ""));
+    if (!latestDraft) {
+      setSendFeedback("Belum ada draf prompt dari Eksekusi di ruang ini untuk dirender ke Flow.");
+      return;
+    }
+    setScoutBusy(true);
+    setSendFeedback("Mengirim paket Animasi 3D ke Flow Studio (:8766)...");
+    const res = await triggerFlowStudioPipeline({
+      taskId: projectObj.id,
+      rawDraft: latestDraft.body,
+      projectType: "animation",
+    });
+    setScoutBusy(false);
+    setSendFeedback(res.ok ? res.message : res.error);
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Sticky Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E4E1DA] bg-white px-4 py-3.5 sm:px-6">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E4E1DA] bg-white px-4 py-3 sm:px-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="truncate text-base font-bold text-[#1A1917]">
               {isGeneral ? "# general" : `# ${projectObj.id}`}
             </h2>
+            {!isGeneral && projectObj && onMoveProjectFolder && (
+              <label className="inline-flex items-center gap-1 rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#16533F]">
+                <FolderKanban className="h-3 w-3 text-[#1E6B52]" />
+                <select
+                  value={currentProjectType}
+                  onChange={(e) => onMoveProjectFolder(projectObj.id, e.target.value)}
+                  aria-label="Pindahkan folder proyek"
+                  className="cursor-pointer bg-transparent font-semibold text-[#16533F] focus:outline-none"
+                >
+                  {PROJECT_FOLDERS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {!isGeneral && projectObj?.isDone && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 Lolos Audit QA
@@ -448,11 +525,11 @@ export default function ChatView({
               {projectTopicLabel}
             </p>
           )}
-          <p className="mt-0.5 truncate text-xs text-[#5E5A53]">
-            {isGeneral
-              ? "Obrolan santai dengan kru Muse. Pesan di sini tidak otomatis jadi task."
-              : projectObj.titleSnippet || `Ruang produksi khusus project ${projectObj.id}`}
-          </p>
+          {isGeneral && (
+            <p className="mt-0.5 truncate text-xs text-[#5E5A53]">
+              Obrolan santai &amp; brainstorming ide dengan kru Muse. Jika ide cocok, klik Lanjut Jadikan Task agar pindah ke ruang terisolasi.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -538,6 +615,23 @@ export default function ChatView({
         </div>
       </div>
 
+      {/* Sticky Locked Context Brief Bar (Project Rooms Only) */}
+      {!isGeneral && projectObj && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#E4E1DA] bg-[#FAF9F6] px-4 py-2 text-[11px] text-[#33312D] sm:px-6">
+          <span className="inline-flex items-center gap-1 rounded bg-[#EDF5F1] px-2 py-0.5 font-bold text-[#16533F]">
+            <Lock className="h-3 w-3 text-[#1E6B52]" />
+            <span>{projectObj.folderLabel}</span>
+          </span>
+          <span className="truncate text-[#5E5A53]">
+            <strong className="text-[#1A1917]">Monetisasi:</strong> {projectObj.monetizationModel}
+          </span>
+          <span className="hidden text-[#CFCBC2] sm:inline">|</span>
+          <span className="min-w-0 flex-1 truncate text-[#5E5A53]" title={projectObj.contextSummary}>
+            <strong className="text-[#1A1917]">Konteks:</strong> {projectObj.contextSummary}
+          </span>
+        </div>
+      )}
+
       {/* Chat feed: Pak Bos Tias on the left, agents on the right */}
       <div ref={feedRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6 lg:px-10">
         {loading && visibleMessages.length === 0 ? (
@@ -560,10 +654,13 @@ export default function ChatView({
               expanded={Boolean(expandedIds[m.id])}
               onToggleExpand={toggleExpand}
               copied={copiedId === m.id}
+              projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
               onCopy={handleCopyDraft}
               onReact={onReact}
               onDecideApproval={onDecideApproval}
               onProposalDecision={onProposalDecision}
+              onOpenProject={onOpenProject}
+              onPreviewImage={onPreviewImage}
             />
           ))
         )}
@@ -662,71 +759,218 @@ export default function ChatView({
               </button>
             ))}
 
-            <button
-              type="button"
-              onClick={() => {
-                setScoutMode((m) => (m === "discover" ? null : "discover"));
-                setScoutInput("");
-              }}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                scoutMode === "discover"
-                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
-                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
-              }`}
-            >
-              <ShoppingBag className="h-3 w-3" />
-              <span>Scout Terlaris</span>
-            </button>
+            {/* Contextual Quick Actions per Workspace Mode */}
+            {isGeneral && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    fillComposerTemplate(
+                      "@RnD Kita brainstorming ide Video Affiliate produk Shopee yang lagi ramai minggu ini yuk: [isi kategori produk]. Kalau menarik usulkan dengan [KATEGORI: AFFILIATE]."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <ShoppingBag className="h-3 w-3" />
+                  <span>+ Brief Affiliate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    fillComposerTemplate(
+                      "@RnD Bantu ide cerita pendek Video Short drama komedi keluarga (Ayah, Ibu & Bayi lucu) buat FB Pro/Shorts: [isi kejadian lucu]. Sertakan [KATEGORI: SHORT] bila diusulkan jadi task."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <Users className="h-3 w-3" />
+                  <span>+ Ide Drama Short Keluarga</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    fillComposerTemplate(
+                      "@RnD Bantu brainstorming konsep cerita Video Animation 3D ekspresif buat kejar pure views Shorts/Reels: [isi tema/karakter]. Sertakan [KATEGORI: ANIMATION] bila diusulkan jadi task."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>+ Ide Animasi 3D</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={handleQuickCheckTelemetry}
+                  className="inline-flex items-center gap-1 rounded border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-semibold text-[#33312D] hover:bg-[#ECE9E2]"
+                >
+                  <Activity className="h-3 w-3 text-[#1E6B52]" />
+                  <span>Cek Limit &amp; Skill</span>
+                </button>
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setScoutMode((m) => (m === "qa-approve" ? null : "qa-approve"));
-                setScoutInput("");
-                setQaNotes("");
-              }}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                scoutMode === "qa-approve"
-                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
-                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
-              }`}
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              <span>Approve QA &amp; Tarik Detail</span>
-            </button>
+            {!isGeneral && currentProjectType === "short" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrefilledAssetGenerator(
+                      "character",
+                      "cast-keluarga-ayah-ibu-bayi",
+                      "Keluarga muda Indonesia hangat & ekspresif untuk komedi short: Ayah 29 tahun kaus rumahan santai, Ibu 27 tahun daster/blouse rapi natural, dan Bayi lucu 10 bulan pipi chubby ekspresif."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <Users className="h-3 w-3" />
+                  <span>Generate Cast Keluarga (Ayah/Ibu/Bayi)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrefilledAssetGenerator(
+                      "environment",
+                      "set-rumah-keluarga-hangat",
+                      "Ruang keluarga & kamar bayi rumah minimalis modern Indonesia, sofa krem, karpet bermain bayi, pencahayaan pagi alami dari jendela besar, lived-in realistis."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <HomeIcon className="h-3 w-3" />
+                  <span>Generate Set Rumah</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndorseMode((v) => !v);
+                    fillComposerTemplate(
+                      "@Manager Sisipkan produk Endorse Perlengkapan Bayi/Ibu secara organik di tengah cerita komedi ini: [nama produk endorse & poin keunggulan halus]."
+                    );
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    endorseMode
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <ShoppingBag className="h-3 w-3" />
+                  <span>{endorseMode ? "Mode Endorse: ON" : "Tambah Brief Endorse Bayi/Ibu"}</span>
+                </button>
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setScoutMode((m) => (m === "url" ? null : "url"));
-                setScoutInput("");
-              }}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                scoutMode === "url"
-                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
-                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
-              }`}
-            >
-              <Globe className="h-3 w-3" />
-              <span>Cek URL</span>
-            </button>
+            {!isGeneral && currentProjectType === "animation" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrefilledAssetGenerator(
+                      "character",
+                      "karakter-3d-stylized",
+                      "3D stylized Pixar/Illumination inspired character sheet, expressive oversized eyes, appealing rounded proportions, rich subsurface scattering & fabric shader: [isi detail karakter 3D]."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>Generate Karakter 3D</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrefilledAssetGenerator(
+                      "environment",
+                      "dunia-3d-stylized",
+                      "3D stylized Pixar/Illumination inspired world environment, vibrant cinematic global illumination, volumetric light rays, charming miniature details: [isi detail lokasi dunia 3D]."
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#E0EFE7]"
+                >
+                  <Globe className="h-3 w-3" />
+                  <span>Generate Dunia 3D</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={scoutBusy}
+                  onClick={handleQuickRenderAnimation}
+                  className="inline-flex items-center gap-1 rounded bg-[#1E6B52] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
+                >
+                  <Clapperboard className="h-3 w-3" />
+                  <span>Render Animasi ke Flow</span>
+                </button>
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setScoutMode((m) => (m === "asset" ? null : "asset"));
-                setScoutInput("");
-                setAssetFilename("");
-              }}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                scoutMode === "asset"
-                  ? "border-[#1E6B52] bg-[#1E6B52] text-white"
-                  : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
-              }`}
-            >
-              <Sparkles className="h-3 w-3" />
-              <span>Generator Stok Aset</span>
-            </button>
+            {!isGeneral && (currentProjectType === "affiliate" || (currentProjectType === "short" && endorseMode)) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoutMode((m) => (m === "discover" ? null : "discover"));
+                    setScoutInput("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    scoutMode === "discover"
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <ShoppingBag className="h-3 w-3" />
+                  <span>Scout Terlaris</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoutMode((m) => (m === "qa-approve" ? null : "qa-approve"));
+                    setScoutInput("");
+                    setQaNotes("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    scoutMode === "qa-approve"
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>Approve QA &amp; Tarik Detail</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoutMode((m) => (m === "url" ? null : "url"));
+                    setScoutInput("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    scoutMode === "url"
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <Globe className="h-3 w-3" />
+                  <span>Cek URL</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoutMode((m) => (m === "asset" ? null : "asset"));
+                    setScoutInput("");
+                    setAssetFilename("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    scoutMode === "asset"
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>Generator Stok Aset</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 

@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-13 18:33 WIB
+- **Terakhir diperbarui:** 2026-12-13 20:21 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,8 +84,13 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-11)
+### Perubahan Terbaru (2026-12-13)
 - **Diubah/Dibuat:**
+  - **Multi-Project Workspace (3 Folder Proyek + Smart `#general` Routing + UI Polish):**
+    - `src/components/Sidebar.jsx` & `src/lib/bridge.js`: Daftar project dikelompokkan ke 3 folder lipat (`Video Affiliate`, `Video Short`, `Video Animation`) lengkap dengan penghitung task, badge unread per folder, pencarian cepat, toggle filter status (`Semua`/`Aktif`/`Selesai`), indikator tahap (`Riset`, `Naskah`, `Audit QA`, `Approval`, `Lolos QA`, `Rendered`), dan subjudul topik otomatis.
+    - `src/App.jsx`, `src/components/MessageBubble.jsx`, `src/components/ChatView.jsx`, & `supabase/functions/bridge/index.ts`: Isolasi diskusi `#general` ke ruang `#PROJECT-YYYYMMDD-HHMMSS` baru saat klik **Lanjut Jadikan Task** pada `[USUL-TASK]` (parsing `[KATEGORI]`, `[MONETISASI]`, `[RINGKASAN-KONTEKS]`, upsert ke `public.tasks` via action `upsert_task`, kirim Brief Konteks Terkunci otomatis ke ruang baru, penanda pindah ruang di `#general`, serta dropdown pemindah folder 1-klik di header ruang).
+    - `src/components/ChatView.jsx`, `src/components/MessageBubble.jsx`, `src/components/HomeView.jsx`, & `src/components/Modals.jsx`: Bar sticky Brief Konteks Terkunci, aksi cepat kontekstual per mode (`#general` starter brief, `affiliate` Shopee Scout, `short` generator Cast Keluarga/Set Rumah/brief endorse, `animation` generator Karakter 3D/Dunia 3D/Render Flow), tombol 1-klik **Salin Prompt** di tiap blok prompt Storyboard/Flow, modal **Image Lightbox** (zoom & download), dan 3 kartu ringkasan pilar konten di beranda.
+    - `flow_studio_scrapling.py`: Dukungan multi-mode `project_type` (`affiliate` | `short` | `animation`) pada `/render-pipeline`, `/generate-asset`, dan poller `[RUN_FLOW_RENDER: ...]`: `affiliate` menjaga pipeline penuh `01_product_set.png` + raw iPhone 18 Pro; `short` melewati `01_product_set.png` kecuali ada foto endorse serta mendukung multi-karakter sekaligus (`CHARACTER: ayah.png, ibu.png, bayi.png`); `animation` melewati `01_product_set.png` dan membungkus prompt gambar/video dengan gaya `3D stylized CGI animation, Pixar/Illumination inspired 3D character render, expressive animation, cinematic global illumination, 60fps`.
   - `supabase/functions/bridge/index.ts` & `supabase/migrations/20261210_bridge_scout_metadata_tasks.sql` (dukungan route `/bridge`, auth server, `metadata` JSON, dan tabel `tasks`).
   - `shopee_scout_scrapling.py` (pindah ke `AsyncRemoteSession`, ekstraktor DOM search & PDP, respons `202` anti-duplikat).
   - `flow_studio_scrapling.py` & `start-flow-studio.ps1` (worker Opsi A: Gemini Web untuk gambar + Google Flow untuk video).

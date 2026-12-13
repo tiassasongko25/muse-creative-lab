@@ -13,11 +13,14 @@ import {
   Film,
   FileCheck2,
   Layers,
+  ShoppingBag,
+  Sparkles,
 } from "lucide-react";
 import {
   APP_NAME,
   OWNER_DISPLAY_NAME,
   AGENTS,
+  PROJECT_FOLDERS,
   UI_PREFS_KEY,
   formatTimeWIB,
   formatDateTimeWIB,
@@ -189,6 +192,57 @@ export default function HomeView({
             Gagal memuat data dari Supabase ({error}). Periksa koneksi internet atau policy RLS tabel messages.
           </div>
         )}
+
+        {/* 3 PILAR PROYEK STUDIO (Affiliate, Video Short, Video Animation) */}
+        <section aria-label="Ringkasan 3 Pilar Proyek" className="mb-6 grid grid-cols-1 gap-3.5 md:grid-cols-3">
+          {PROJECT_FOLDERS.map((folder) => {
+            const list = projects.filter((p) => (p.projectType || "affiliate") === folder.id);
+            const doneCount = list.filter((p) => p.isDone || p.isRendered).length;
+            const activeCount = list.length - doneCount;
+            const IconComp =
+              folder.id === "short" ? Film : folder.id === "animation" ? Sparkles : ShoppingBag;
+
+            return (
+              <div
+                key={folder.id}
+                className="flex flex-col justify-between rounded-2xl border border-[#E4E1DA] bg-white p-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EDF5F1] text-[#1E6B52]">
+                      <IconComp className="h-4.5 w-4.5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[#1A1917]">{folder.label}</h3>
+                      <p className="text-[11px] text-[#5E5A53]">{folder.desc}</p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-[#F7F6F2] px-2.5 py-0.5 font-mono text-xs font-bold text-[#1A1917]">
+                    {list.length}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#ECE9E2] pt-2.5 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-[#FEF3C7] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#78350F]">
+                      {activeCount} Aktif
+                    </span>
+                    <span className="rounded bg-[#EDF5F1] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1E6B52]">
+                      {doneCount} Selesai
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenNewProject(folder.id)}
+                    className="text-[11px] font-semibold text-[#1E6B52] hover:underline"
+                  >
+                    + Buat {folder.shortLabel}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
 
         {/* SECTION 1 (TOP, COLLAPSIBLE): PROFIL AGEN MUSE */}
         <section aria-labelledby="sec-agents" className="mb-7">
@@ -419,10 +473,10 @@ export default function HomeView({
                                 #{p.id}
                               </span>
                               <span className="rounded bg-[#EDF5F1] px-2 py-0.5 text-[10px] font-semibold text-[#1E6B52]">
-                                {p.trackLabel}
+                                {p.folderLabel || p.trackLabel}
                               </span>
                               <span className="rounded bg-[#F7F6F2] px-2 py-0.5 text-[10px] font-medium text-[#5E5A53]">
-                                {p.countryLabel}
+                                {p.stageLabel || p.countryLabel}
                               </span>
                             </div>
                             {p.isDone ? (

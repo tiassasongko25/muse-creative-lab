@@ -16,6 +16,162 @@ export const SOUND_ENABLED_KEY = "bridge_sound_enabled_v3";
 export const LAST_SEEN_KEY = "bridge_last_seen_v3";
 export const UI_PREFS_KEY = "bridge_ui_prefs_v3";
 export const STUDIO_CONFIG_KEY = "mcl_studio_config_v4";
+export const FOLDER_OVERRIDES_KEY = "mcl_folder_overrides_v1";
+
+export const PROJECT_FOLDERS = [
+  {
+    id: "affiliate",
+    label: "Video Affiliate",
+    shortLabel: "Affiliate",
+    defaultMonetization: "Komisi Affiliate Produk (Shopee / TikTok Shop)",
+    desc: "Riset produk laris, review UGC realistis & komisi keranjang kuning",
+  },
+  {
+    id: "short",
+    label: "Video Short",
+    shortLabel: "Video Short",
+    defaultMonetization: "Traffic Views FB Pro / Shorts + Endorse Bayi & Ibu",
+    desc: "Drama komedi keluarga Ayah, Ibu & Bayi lucu + endorse organik",
+  },
+  {
+    id: "animation",
+    label: "Video Animation",
+    shortLabel: "Animasi 3D",
+    defaultMonetization: "Pure Traffic Views (YouTube Shorts / FB Pro / Reels)",
+    desc: "Animasi 3D ekspresif bergaya Pixar/CGI untuk monetisasi views",
+  },
+];
+
+export function getProjectFolderMeta(type) {
+  return PROJECT_FOLDERS.find((f) => f.id === type) || PROJECT_FOLDERS[0];
+}
+
+export function generateTimestampProjectId() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const y = now.getFullYear();
+  const m = pad(now.getMonth() + 1);
+  const d = pad(now.getDate());
+  const hh = pad(now.getHours());
+  const mm = pad(now.getMinutes());
+  const ss = pad(now.getSeconds());
+  return `PROJECT-${y}${m}${d}-${hh}${mm}${ss}`;
+}
+
+export function normalizeProjectType(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "short" || s === "video_short" || s === "drama") return "short";
+  if (s === "animation" || s === "animasi" || s === "3d" || s === "monetize_motion") return "animation";
+  if (s === "affiliate" || s === "ugc_affiliate") return "affiliate";
+  return "";
+}
+
+export function detectProjectTypeFromText(text = "") {
+  const s = String(text || "");
+  const explicit = s.match(/\[(?:KATEGORI|FOLDER|PROJECT_TYPE)\s*:\s*([^\]]+)\]/i);
+  if (explicit) {
+    const norm = normalizeProjectType(explicit[1]);
+    if (norm) return norm;
+    if (/animasi|animation|3d/i.test(explicit[1])) return "animation";
+    if (/short|drama|komedi|bayi|keluarga/i.test(explicit[1])) return "short";
+    if (/affiliate|produk|shopee/i.test(explicit[1])) return "affiliate";
+  }
+  if (/\[TRACK:\s*Animasi\s*&\s*Motion\]/i.test(s)) return "animation";
+  if (/\b(animasi\s*3d|3d\s*animation|pixar|cgi\s*3d|karakter\s*3d|dunia\s*3d)\b/i.test(s)) {
+    return "animation";
+  }
+  if (/\b(drama\s*komedi|video\s*short|ayah[,\s]+ibu|bayi\s*lucu|fb\s*pro|endorse\s*bayi|drama\s*keluarga)\b/i.test(s)) {
+    return "short";
+  }
+  return "";
+}
+
+export function parseProposalMetadata(proposalMsg, allMessages = []) {
+  const body = String(proposalMsg?.body || "");
+  const catMatch = body.match(/\[KATEGORI\s*:\s*([^\]]+)\]/i);
+  const monMatch = body.match(/\[MONETISASI\s*:\s*([^\]]+)\]/i);
+  const ctxMatch = body.match(/\[RINGKASAN[-_ ]KONTEKS\s*:\s*([^\]]+)\]/i);
+  const recMatch = body.match(/Usulan\s*penerima\s*:\s*([A-Za-z]+)/i);
+
+  let detectedType = catMatch ? normalizeProjectType(catMatch[1]) || detectProjectTypeFromText(catMatch[1]) : "";
+  if (!detectedType) detectedType = detectProjectTypeFromText(body);
+
+  // Ambil konteks singkat 4 obrolan terakhir di #general sebelum usulan ini
+  const generalRecent = allMessages
+    .filter((m) => !isProjectTaskId(m.task_id) && !isStatusMessage(m) && (!proposalMsg?.id || m.id <= proposalMsg.id))
+    .slice(-5);
+
+  if (!detectedType) {
+    const combinedGeneral = generalRecent.map((m) => m.body || "").join("\n");
+    detectedType = detectProjectTypeFromText(combinedGeneral) || "affiliate";
+  }
+
+  const folderMeta = getProjectFolderMeta(detectedType);
+  const cleanSummaryCore = body
+    .replace(/^\[USUL-TASK\]\s*/i, "")
+    .replace(/\[(?:KATEGORI|MONETISASI|RINGKASAN[-_ ]KONTEKS)\s*:[^\]]+\]\s*/gi, "")
+    .split("|")[0]
+    .trim();
+
+  const contextSummary = ctxMatch
+    ? ctxMatch[1].trim()
+    : cleanSummaryCore ||
+      generalRecent
+        .filter((m) => m.sender === "Owner")
+        .map((m) => cleanBody(m.body))
+        .slice(-2)
+        .join(" / ")
+        .slice(0, 220) ||
+      "Diskusi ide baru dari #general";
+
+  const monetizationModel = monMatch ? monMatch[1].trim() : folderMeta.defaultMonetization;
+  const suggestedRecipient =
+    recMatch && ["Manager", "RnD", "Eksekusi", "QA"].includes(recMatch[1]) ? recMatch[1] : "Manager";
+
+  return {
+    projectType: detectedType,
+    folderLabel: folderMeta.label,
+    monetizationModel,
+    contextSummary,
+    suggestedRecipient,
+    cleanCore: cleanSummaryCore || contextSummary,
+  };
+}
+
+export function extractProjectTopic(messages = []) {
+  let keyword = "";
+  let product = "";
+  for (const m of messages) {
+    const body = String(m.body || "");
+    if (!keyword) {
+      if (m.metadata && typeof m.metadata === "object" && m.metadata.keyword) {
+        keyword = String(m.metadata.keyword).trim();
+      } else {
+        const kwJson = body.match(/"keyword"\s*:\s*"([^"]+)"/i);
+        const kwText = body.match(/untuk keyword\s+['"]([^'"]+)['"]/i);
+        if (kwJson) keyword = kwJson[1].trim();
+        else if (kwText) keyword = kwText[1].trim();
+      }
+    }
+    if (!product) {
+      const mProd =
+        body.match(/(?:PRODUK TERPILIH|Konsep terpilih|TOPIK CERITA|JUDUL ANIMASI)\s*:\s*([^\n|\]]+)/i) ||
+        body.match(/\[RINGKASAN[-_ ]KONTEKS\s*:\s*([^\]]+)\]/i) ||
+        body.match(/(?:^|\n)\s*[-*]?\s*Produk\s*:\s*([^\n]+)/i);
+      if (mProd) {
+        product = mProd[1].replace(/[*`]/g, "").trim();
+        if (product.length > 48) product = `${product.slice(0, 48).trim()}...`;
+      }
+    }
+  }
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+  if (keyword && product && !product.toLowerCase().includes(keyword.toLowerCase())) {
+    return `${cap(keyword)} • ${product}`;
+  }
+  if (product) return product;
+  if (keyword) return cap(keyword);
+  return "";
+}
 
 export const CONTENT_TRACKS = [
   { id: "UGC_AFFILIATE", label: "Affiliate UGC", hint: "Produk laris Shopee, Tokopedia, TikTok Shop" },
@@ -369,7 +525,7 @@ export function isDoneMessage(m) {
   );
 }
 
-export function computeProjects(messages) {
+export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
   const map = new Map();
   messages.forEach((m) => {
     if (!isProjectTaskId(m.task_id)) return;
@@ -385,26 +541,46 @@ export function computeProjects(messages) {
         startTimeIso: m.created_at,
         doneTimeIso: null,
         isDone: false,
+        isRendered: false,
+        hasPendingApproval: false,
         lastMessage: null,
         titleSnippet: "",
         trackLabel: "Affiliate UGC",
         countryLabel: "Indonesia",
+        explicitType: "",
+        monetizationTag: "",
+        contextSummaryTag: "",
       });
     }
     const p = map.get(tid);
     p.messages.push(m);
+    const rawBody = m.body || "";
+    if (/FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
+      p.isRendered = true;
+    }
+    const detectedFromMsg = detectProjectTypeFromText(rawBody);
+    if (detectedFromMsg) {
+      // Latest explicit [KATEGORI: ...] / [FOLDER: ...] wins
+      if (/\[(?:KATEGORI|FOLDER|PROJECT_TYPE)\s*:/i.test(rawBody) || !p.explicitType) {
+        p.explicitType = detectedFromMsg;
+      }
+    }
+    const monTag = rawBody.match(/\[MONETISASI\s*:\s*([^\]]+)\]/i);
+    if (monTag) p.monetizationTag = monTag[1].trim();
+    const ctxTag = rawBody.match(/\[RINGKASAN[-_ ]KONTEKS\s*:\s*([^\]]+)\]/i);
+    if (ctxTag) p.contextSummaryTag = ctxTag[1].trim();
+
     if (isStatusMessage(m)) {
       p.statusMessages.push(m);
     } else {
       p.chatMessages.push(m);
-      const bodyStr = m.body || "";
-      const trMatch = bodyStr.match(/\[TRACK:\s*([^\]]+)\]/i);
+      const trMatch = rawBody.match(/\[TRACK:\s*([^\]]+)\]/i);
       if (trMatch) p.trackLabel = trMatch[1].trim();
-      const ctMatch = bodyStr.match(/\[NEGARA:\s*([^\]]+)\]/i);
+      const ctMatch = rawBody.match(/\[NEGARA:\s*([^\]]+)\]/i);
       if (ctMatch) p.countryLabel = ctMatch[1].trim();
     }
     if (!p.titleSnippet && !isStatusMessage(m)) {
-      const cleaned = (m.body || "").replace(/^(\[[^\]]+\]\s*)+/, "").trim();
+      const cleaned = rawBody.replace(/^(\[[^\]]+\]\s*)+/, "").trim();
       p.titleSnippet = cleaned.length > 88 ? `${cleaned.slice(0, 88)}...` : cleaned;
     }
     if (Object.prototype.hasOwnProperty.call(p.rolesDone, m.sender) && !isStatusMessage(m)) {
@@ -413,6 +589,9 @@ export function computeProjects(messages) {
         p.roleFirstTime[m.sender] = m.created_at;
       }
     }
+    if (isApprovalMessage(m) && !findDecision(messages, m.id)) {
+      p.hasPendingApproval = true;
+    }
     if (isDoneMessage(m)) {
       p.isDone = true;
       p.doneTimeIso = m.created_at;
@@ -420,9 +599,56 @@ export function computeProjects(messages) {
     p.lastMessage = m;
   });
 
-  // Compute step timing series for each project
+  // Compute step timing series + folder classification for each project
   return Array.from(map.values())
     .map((p) => {
+      const taskRow = tasksMap[p.id] || null;
+      const taskMeta = taskRow?.metadata && typeof taskRow.metadata === "object" ? taskRow.metadata : {};
+      const overrideType = normalizeProjectType(folderOverrides[p.id]);
+      const dbType =
+        normalizeProjectType(taskRow?.project_type) ||
+        normalizeProjectType(taskMeta.project_type);
+
+      const projectType =
+        overrideType ||
+        p.explicitType ||
+        dbType ||
+        detectProjectTypeFromText(p.titleSnippet) ||
+        "affiliate";
+
+      const folderMeta = getProjectFolderMeta(projectType);
+      const monetizationModel =
+        p.monetizationTag ||
+        taskRow?.monetization_model ||
+        taskMeta.monetization_model ||
+        folderMeta.defaultMonetization;
+      const contextSummary =
+        p.contextSummaryTag ||
+        taskRow?.context_summary ||
+        taskMeta.context_summary ||
+        p.titleSnippet ||
+        `Ruang produksi ${folderMeta.label}`;
+      const topicLabel = extractProjectTopic(p.messages) || p.titleSnippet || p.id;
+
+      let stageKey = "riset";
+      let stageLabel = "Riset";
+      if (p.isRendered) {
+        stageKey = "rendered";
+        stageLabel = "Rendered";
+      } else if (p.isDone) {
+        stageKey = "done";
+        stageLabel = "Lolos QA";
+      } else if (p.hasPendingApproval) {
+        stageKey = "approval";
+        stageLabel = "Approval";
+      } else if (p.rolesDone.QA) {
+        stageKey = "qa";
+        stageLabel = "Audit QA";
+      } else if (p.rolesDone.Eksekusi) {
+        stageKey = "naskah";
+        stageLabel = "Naskah";
+      }
+
       const t0 = new Date(p.startTimeIso).getTime();
       const orderedRoles = ["RnD", "Manager", "Eksekusi", "QA"];
       let prevTime = t0;
@@ -463,6 +689,13 @@ export function computeProjects(messages) {
 
       return {
         ...p,
+        projectType,
+        folderLabel: folderMeta.label,
+        monetizationModel,
+        contextSummary,
+        topicLabel,
+        stageKey,
+        stageLabel,
         stepTimings,
         totalDurationLabel,
       };
@@ -563,20 +796,71 @@ export function computeAlerts(messages, projects, dismissedSet) {
 }
 
 export async function fetchMessages(limit = 250) {
-  const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/messages?select=id,sender,recipient,body,task_id,created_at&order=id.desc&limit=${limit}`,
-    {
-      headers: {
-        apikey: SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
-      },
-    }
+  const headers = {
+    apikey: SUPABASE_PUBLISHABLE_KEY,
+    Authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+  };
+  let res = await fetch(
+    `${SUPABASE_URL}/rest/v1/messages?select=id,sender,recipient,body,task_id,created_at,metadata&order=id.desc&limit=${limit}`,
+    { headers }
   );
+  if (!res.ok) {
+    res = await fetch(
+      `${SUPABASE_URL}/rest/v1/messages?select=id,sender,recipient,body,task_id,created_at&order=id.desc&limit=${limit}`,
+      { headers }
+    );
+  }
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
   const data = await res.json();
   return Array.isArray(data) ? data.reverse() : [];
+}
+
+export async function fetchTasksMap() {
+  try {
+    const { data, error } = await supabase.from("tasks").select("*").limit(100);
+    if (error || !Array.isArray(data)) return {};
+    const out = {};
+    for (const row of data) {
+      if (row.task_id) out[row.task_id] = row;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function upsertProjectTaskMeta({
+  taskId,
+  projectType = "affiliate",
+  monetizationModel = "",
+  contextSummary = "",
+  status = "active",
+}) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token || !isProjectTaskId(taskId)) return { ok: false };
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "upsert_task",
+        task_id: taskId.trim(),
+        project_type: projectType,
+        monetization_model: monetizationModel,
+        context_summary: contextSummary,
+        status,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, ...data };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function postBridgeMessage(recipient, body, taskId) {
@@ -707,13 +991,22 @@ export function resolveTaskIdFromMessage(taskId, rawText = "") {
   return null;
 }
 
-export async function triggerFlowStudioPipeline({ taskId = null, rawDraft = "" }) {
+export async function triggerFlowStudioPipeline({
+  taskId = null,
+  rawDraft = "",
+  projectType = "affiliate",
+}) {
   const cleanTid = resolveTaskIdFromMessage(taskId, rawDraft) || "UGC-RENDER";
+  const cleanType = normalizeProjectType(projectType) || detectProjectTypeFromText(rawDraft) || "affiliate";
   try {
     const res = await fetch(`${LOCAL_FLOW_URL}/render-pipeline`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: cleanTid, raw_draft: rawDraft }),
+      body: JSON.stringify({
+        task_id: cleanTid,
+        raw_draft: rawDraft,
+        project_type: cleanType,
+      }),
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {

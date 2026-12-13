@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Home,
   Hash,
@@ -13,40 +13,32 @@ import {
   ChevronRight,
   Clapperboard,
   SlidersHorizontal,
+  ShoppingBag,
+  Film,
+  Sparkles,
+  Search,
 } from "lucide-react";
-import { APP_NAME, APP_TAGLINE, OWNER_DISPLAY_NAME } from "../lib/bridge";
+import {
+  APP_NAME,
+  APP_TAGLINE,
+  OWNER_DISPLAY_NAME,
+  PROJECT_FOLDERS,
+} from "../lib/bridge";
 
-function extractProjectTopic(messages = []) {
-  let keyword = "";
-  let product = "";
-  for (const m of messages) {
-    const body = String(m.body || "");
-    if (!keyword) {
-      if (m.metadata && typeof m.metadata === "object" && m.metadata.keyword) {
-        keyword = String(m.metadata.keyword).trim();
-      } else {
-        const kwJson = body.match(/"keyword"\s*:\s*"([^"]+)"/i);
-        const kwText = body.match(/untuk keyword\s+['"]([^'"]+)['"]/i);
-        if (kwJson) keyword = kwJson[1].trim();
-        else if (kwText) keyword = kwText[1].trim();
-      }
-    }
-    if (!product) {
-      const mProd =
-        body.match(/(?:PRODUK TERPILIH|Konsep terpilih)\s*:\s*([^\n|]+)/i) ||
-        body.match(/(?:^|\n)\s*[-*]?\s*Produk\s*:\s*([^\n]+)/i);
-      if (mProd) {
-        product = mProd[1].replace(/[*`]/g, "").trim();
-        if (product.length > 36) product = `${product.slice(0, 36).trim()}...`;
-      }
-    }
-  }
-  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
-  if (keyword && product) return `${cap(keyword)} • ${product}`;
-  if (product) return product;
-  if (keyword) return cap(keyword);
-  return "";
-}
+const FOLDER_ICONS = {
+  affiliate: ShoppingBag,
+  short: Film,
+  animation: Sparkles,
+};
+
+const STAGE_DOT_STYLES = {
+  riset: "bg-[#7A756C]",
+  naskah: "bg-[#2563EB]",
+  qa: "bg-[#0D9488]",
+  approval: "bg-[#D97706]",
+  done: "bg-[#1E6B52]",
+  rendered: "bg-[#059669]",
+};
 
 export default function Sidebar({
   open,
@@ -68,7 +60,48 @@ export default function Sidebar({
   onOpenSession,
   onOpenNewProject,
 }) {
-  const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [openFolders, setOpenFolders] = useState({
+    affiliate: true,
+    short: true,
+    animation: true,
+  });
+  const [roomQuery, setRoomQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "active" | "done"
+
+  function toggleFolder(folderId) {
+    setOpenFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
+  }
+
+  const filteredProjects = useMemo(() => {
+    const q = roomQuery.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (statusFilter === "active" && (p.isDone || p.isRendered)) return false;
+      if (statusFilter === "done" && !p.isDone && !p.isRendered) return false;
+      if (!q) return true;
+      return (
+        p.id.toLowerCase().includes(q) ||
+        (p.topicLabel || "").toLowerCase().includes(q) ||
+        (p.titleSnippet || "").toLowerCase().includes(q) ||
+        (p.contextSummary || "").toLowerCase().includes(q)
+      );
+    });
+  }, [projects, roomQuery, statusFilter]);
+
+  const groupedFolders = useMemo(() => {
+    return PROJECT_FOLDERS.map((folder) => {
+      const items = filteredProjects.filter((p) => (p.projectType || "affiliate") === folder.id);
+      const totalInFolder = projects.filter((p) => (p.projectType || "affiliate") === folder.id).length;
+      const folderUnread = items.reduce((sum, p) => sum + (unreadMap[p.id] || 0), 0);
+      const folderHasAlert = items.some((p) => alerts.some((a) => a.projectId === p.id));
+      return {
+        ...folder,
+        items,
+        totalInFolder,
+        folderUnread,
+        folderHasAlert,
+      };
+    });
+  }, [filteredProjects, projects, unreadMap, alerts]);
 
   return (
     <>
@@ -84,7 +117,7 @@ export default function Sidebar({
         aria-label="Navigasi utama"
         className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col border-r border-[#E4E1DA] bg-white transition-[width,transform] duration-200 lg:static lg:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
-        } ${collapsed ? "w-64 lg:w-[72px]" : "w-64"}`}
+        } ${collapsed ? "w-64 lg:w-[72px]" : "w-72"}`}
       >
         {/* Highlighted Studio Brand Header */}
         <div className="border-b border-[#E4E1DA] px-3.5 py-3.5">
@@ -146,7 +179,7 @@ export default function Sidebar({
           ) : (
             <div className="mt-2 flex justify-center" title={connected ? "Terhubung" : "Terputus"}>
               <span
-                className={`inline-block h-2.5 w-2.5 rounded-full ${
+                className={`inline-block h-2 w-2 rounded-full ${
                   connected ? "bg-[#1E6B52]" : "bg-[#B91C1C]"
                 }`}
               />
@@ -154,14 +187,20 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* Navigation Items */}
+        {/* Navigation Links + 3 Collapsible Folders */}
         <nav className="flex-1 overflow-y-auto px-2.5 py-3">
+          {!collapsed && (
+            <p className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#7A756C]">
+              Menu Utama
+            </p>
+          )}
+
           <NavButton
             collapsed={collapsed}
             active={activeView === "home"}
             onClick={() => onSwitchView("home")}
             icon={<Home className="h-4 w-4 shrink-0" />}
-            label="Home Studio"
+            label="Home Dashboard"
           />
 
           <NavButton
@@ -201,48 +240,88 @@ export default function Sidebar({
             subtitle="Auto-Task & Review"
           />
 
-          {/* Collapsible Project Section */}
+          {/* Search + Status Filter for Project Folders */}
           {!collapsed ? (
-            <button
-              type="button"
-              onClick={() => setProjectsExpanded((v) => !v)}
-              aria-expanded={projectsExpanded}
-              className="mt-4 flex w-full items-center justify-between rounded px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7A756C] hover:bg-[#F7F6F2]"
-            >
-              <span>Project UGC ({projects.length})</span>
-              {projectsExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-            </button>
+            <div className="mt-4 space-y-2 border-t border-[#E4E1DA] pt-3">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#7A756C]">
+                  Ruang Produksi ({projects.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenNewProject}
+                  title="Buat Project Baru"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Baru</span>
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7A756C]" />
+                <input
+                  type="search"
+                  value={roomQuery}
+                  onChange={(e) => setRoomQuery(e.target.value)}
+                  placeholder="Cari produk, cerita, #ID..."
+                  aria-label="Cari ruang project"
+                  className="min-h-8 w-full rounded-md border border-[#E4E1DA] bg-[#F7F6F2] pl-8 pr-2.5 text-xs text-[#1A1917] placeholder:text-[#7A756C] focus:border-[#1E6B52] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 rounded-md bg-[#F7F6F2] p-0.5">
+                {[
+                  { id: "all", label: "Semua" },
+                  { id: "active", label: "Aktif" },
+                  { id: "done", label: "Selesai" },
+                ].map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setStatusFilter(st.id)}
+                    className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                      statusFilter === st.id
+                        ? "bg-white text-[#1E6B52] shadow-2xs"
+                        : "text-[#5E5A53] hover:text-[#1A1917]"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           ) : (
             <div className="my-3 border-t border-[#E4E1DA]" />
           )}
 
-          {(projectsExpanded || collapsed) && (
-            <>
-              {projects.length === 0 ? (
-                !collapsed && (
-                  <p className="px-2.5 py-1.5 text-xs text-[#7A756C]">Belum ada project.</p>
-                )
-              ) : (
-                <div className="mt-1 space-y-0.5">
-                  {projects.map((p) => {
-                    const isAct = activeView === "project" && activeProjectId === p.id;
-                    const hasAlert = alerts.some((a) => a.projectId === p.id);
-                    const unread = unreadMap[p.id] || 0;
-                    const topicLabel = extractProjectTopic(p.messages || []);
+          {/* 3 Accordion Folders */}
+          <div className="mt-2.5 space-y-2">
+            {groupedFolders.map((folder) => {
+              const IconComp = FOLDER_ICONS[folder.id] || ShoppingBag;
+              const isExpanded = Boolean(roomQuery.trim()) || openFolders[folder.id];
 
-                    if (collapsed) {
+              if (collapsed) {
+                return (
+                  <div key={folder.id} className="space-y-1">
+                    <div
+                      title={`${folder.label} (${folder.items.length})`}
+                      className="flex items-center justify-center py-1 text-[#7A756C]"
+                    >
+                      <IconComp className="h-3.5 w-3.5" />
+                    </div>
+                    {folder.items.map((p) => {
+                      const isAct = activeView === "project" && activeProjectId === p.id;
+                      const hasAlert = alerts.some((a) => a.projectId === p.id);
+                      const unread = unreadMap[p.id] || 0;
                       return (
                         <button
                           key={p.id}
                           type="button"
                           onClick={() => onOpenProject(p.id)}
-                          title={`#${p.id}${topicLabel ? ` - ${topicLabel}` : ""} (${p.isDone ? "Lolos QA" : `${p.chatMessages.length} pesan`})`}
+                          title={`[${folder.label}] #${p.id} - ${p.topicLabel} (${p.stageLabel})`}
                           aria-label={`Buka project ${p.id}`}
-                          className={`relative flex min-h-10 w-full items-center justify-center rounded-md px-1 py-2 font-mono text-[11px] font-bold transition-colors ${
+                          className={`relative flex min-h-9 w-full items-center justify-center rounded-md px-1 py-1.5 font-mono text-[10px] font-bold transition-colors ${
                             isAct
                               ? "bg-[#EDF5F1] text-[#1E6B52]"
                               : "text-[#5E5A53] hover:bg-[#F1EFE9]"
@@ -258,66 +337,135 @@ export default function Sidebar({
                           )}
                         </button>
                       );
-                    }
+                    })}
+                  </div>
+                );
+              }
 
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => onOpenProject(p.id)}
-                        aria-current={isAct ? "page" : undefined}
-                        className={`flex min-h-10 w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors ${
-                          isAct
-                            ? "bg-[#EDF5F1] font-semibold text-[#1E6B52]"
-                            : "font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span className="font-mono text-xs text-[#7A756C]">#</span>
-                          <span className="min-w-0">
-                            <span className="block truncate font-mono text-[13px]">{p.id}</span>
-                            {topicLabel && (
-                              <span className="block truncate text-[11px] font-medium text-[#1E6B52]">
-                                {topicLabel}
+              return (
+                <div
+                  key={folder.id}
+                  className="rounded-lg border border-[#ECE9E2] bg-[#FAF9F6]/70"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleFolder(folder.id)}
+                    aria-expanded={isExpanded}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold text-[#1A1917] hover:bg-[#F1EFE9]"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#7A756C]" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#7A756C]" />
+                      )}
+                      <IconComp className="h-3.5 w-3.5 shrink-0 text-[#1E6B52]" />
+                      <span className="truncate">{folder.label}</span>
+                    </span>
+
+                    <span className="flex shrink-0 items-center gap-1">
+                      {folder.folderHasAlert && (
+                        <span
+                          className="h-2 w-2 rounded-full bg-[#D97706]"
+                          title="Ada project perlu perhatian"
+                        />
+                      )}
+                      {folder.folderUnread > 0 && (
+                        <span className="rounded-full bg-[#1E6B52] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                          {folder.folderUnread}
+                        </span>
+                      )}
+                      <span className="rounded bg-[#E4E1DA]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#5E5A53]">
+                        {folder.items.length}
+                      </span>
+                    </span>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="space-y-0.5 border-t border-[#ECE9E2] px-1.5 py-1.5">
+                      {folder.items.length === 0 ? (
+                        <p className="px-2 py-1.5 text-[11px] text-[#7A756C]">
+                          {roomQuery || statusFilter !== "all"
+                            ? "Tidak ada yang cocok."
+                            : "Belum ada room di folder ini."}
+                        </p>
+                      ) : (
+                        folder.items.map((p) => {
+                          const isAct = activeView === "project" && activeProjectId === p.id;
+                          const hasAlert = alerts.some((a) => a.projectId === p.id);
+                          const unread = unreadMap[p.id] || 0;
+                          const dotColor = STAGE_DOT_STYLES[p.stageKey] || STAGE_DOT_STYLES.riset;
+
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => onOpenProject(p.id)}
+                              aria-current={isAct ? "page" : undefined}
+                              className={`flex min-h-10 w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+                                isAct
+                                  ? "bg-[#EDF5F1] font-semibold text-[#1E6B52]"
+                                  : "bg-white/80 font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-start gap-2">
+                                <span
+                                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`}
+                                  title={`Tahap: ${p.stageLabel}`}
+                                />
+                                <span className="min-w-0">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="truncate font-mono text-[12px] font-bold">
+                                      #{p.id}
+                                    </span>
+                                    <span className="shrink-0 rounded bg-[#F1EFE9] px-1.5 py-0.2 text-[9px] font-semibold text-[#5E5A53]">
+                                      {p.stageLabel}
+                                    </span>
+                                  </span>
+                                  {p.topicLabel && (
+                                    <span className="mt-0.5 block truncate text-[11px] font-medium text-[#1E6B52]">
+                                      {p.topicLabel}
+                                    </span>
+                                  )}
+                                  <span className="block truncate text-[10px] font-normal text-[#7A756C]">
+                                    {p.chatMessages.length} pesan • {p.totalDurationLabel}
+                                  </span>
+                                </span>
                               </span>
-                            )}
-                            <span className="block truncate text-[10px] font-normal text-[#7A756C]">
-                              {p.isDone
-                                ? `Lolos QA • ${p.totalDurationLabel}`
-                                : `${p.chatMessages.length} pesan • ${p.totalDurationLabel}`}
-                            </span>
-                          </span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {hasAlert && (
-                            <span
-                              className="h-2 w-2 rounded-full bg-[#D97706]"
-                              title={`Perlu perhatian ${OWNER_DISPLAY_NAME}`}
-                            />
-                          )}
-                          {unread > 0 && !isAct && (
-                            <span className="rounded-full bg-[#1E6B52] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                              {unread}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
 
-              <button
-                type="button"
-                onClick={onOpenNewProject}
-                title="Racik Brief Project UGC Baru"
-                className={`mt-2.5 flex min-h-9 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#CFCBC2] bg-white px-2.5 py-2 text-xs font-medium text-[#5E5A53] transition-colors hover:border-[#1E6B52] hover:text-[#1E6B52]`}
-              >
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                {!collapsed && <span>Brief UGC Baru</span>}
-              </button>
-            </>
-          )}
+                              <span className="mt-1 flex shrink-0 items-center gap-1">
+                                {hasAlert && (
+                                  <span
+                                    className="h-2 w-2 rounded-full bg-[#D97706]"
+                                    title={`Perlu perhatian ${OWNER_DISPLAY_NAME}`}
+                                  />
+                                )}
+                                {unread > 0 && !isAct && (
+                                  <span className="rounded-full bg-[#1E6B52] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                                    {unread}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenNewProject}
+            title="Racik Brief Project Baru"
+            className="mt-3 flex min-h-9 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#CFCBC2] bg-white px-2.5 py-2 text-xs font-medium text-[#5E5A53] transition-colors hover:border-[#1E6B52] hover:text-[#1E6B52]"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>Brief Project Baru</span>}
+          </button>
         </nav>
 
         {/* Footer Session */}
@@ -378,7 +526,7 @@ function NavButton({
       }`}
     >
       <span className="flex min-w-0 items-center gap-2.5">
-        <span className={active ? "text-[#1E6B52]" : "text-[#5E5A53]"}>{icon}</span>
+        {icon}
         {!collapsed && (
           <span className="min-w-0">
             <span className="block truncate">{label}</span>
@@ -391,11 +539,11 @@ function NavButton({
         )}
       </span>
 
-      {!collapsed && typeof badge === "number" && (
+      {!collapsed && badge > 0 && (
         <span
           className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
             badgeTone === "amber"
-              ? "bg-[#D97706] text-white"
+              ? "bg-[#FEF3C7] text-[#78350F]"
               : "bg-[#F1EFE9] text-[#5E5A53]"
           }`}
         >
@@ -403,7 +551,7 @@ function NavButton({
         </span>
       )}
 
-      {collapsed && typeof badge === "number" && badge > 0 && (
+      {collapsed && badge > 0 && (
         <span
           className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
             badgeTone === "amber" ? "bg-[#D97706]" : "bg-[#1E6B52]"
