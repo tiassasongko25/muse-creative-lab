@@ -9,6 +9,11 @@ import {
   Paperclip,
   Lightbulb,
   Clapperboard,
+  ExternalLink,
+  Download,
+  Code2,
+  Star,
+  MapPin,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -30,6 +35,277 @@ import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
 
 const LONG_MSG_LIMIT = 460;
+
+function formatRupiah(val) {
+  const num = Number(val || 0);
+  if (!num || Number.isNaN(num)) return "Harga cek di Shopee";
+  return `Rp ${num.toLocaleString("id-ID")}`;
+}
+
+function isCleanThumbUrl(url) {
+  if (!url || typeof url !== "string" || !url.startsWith("http")) return false;
+  const low = url.split("?")[0].toLowerCase();
+  if (low.includes("11134233-") || /avatar|icon|badge|flag/.test(low)) return false;
+  if (low.endsWith("_tn") || /_tn(?:@|\.[a-z0-9]+)?$/.test(low)) return false;
+  return true;
+}
+
+function extractStructuredMessage(m) {
+  const raw = String(m.body || "");
+  const jsonBlocks = [];
+  let parsedJson = null;
+
+  const textWithoutJson = raw
+    .replace(/```json\s*([\s\S]*?)```/gi, (_, inner) => {
+      const trimmed = (inner || "").trim();
+      if (trimmed) {
+        jsonBlocks.push(trimmed);
+        if (!parsedJson) {
+          try {
+            parsedJson = JSON.parse(trimmed);
+          } catch {
+            // Keep raw JSON string for technical viewer
+          }
+        }
+      }
+      return "";
+    })
+    .replace(
+      /^\s*(?:\[(?:FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK|SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_SCOUT_CANDIDATES|SHOPEE_PRODUCT_ENRICHED|TUGAS:[^\]]+|DARI:[^\]]+|UNTUK:[^\]]+|STATUS:[^\]]+)\]\s*)+/i,
+      ""
+    )
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const metaObj =
+    m.metadata && typeof m.metadata === "object"
+      ? { ...(parsedJson && typeof parsedJson === "object" ? parsedJson : {}), ...m.metadata }
+      : parsedJson && typeof parsedJson === "object"
+        ? parsedJson
+        : null;
+
+  const rawJsonText =
+    jsonBlocks.length > 0
+      ? jsonBlocks.join("\n\n")
+      : metaObj
+        ? JSON.stringify(metaObj, null, 2)
+        : "";
+
+  return { cleanText: textWithoutJson, meta: metaObj, rawJsonText };
+}
+
+function ProductCardsGrid({ items, isEnriched }) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return (
+    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      {items.slice(0, 20).map((item, idx) => {
+        const title = item.title || item.name || `Produk #${idx + 1}`;
+        const gallery = Array.isArray(item.gallery_images) ? item.gallery_images : [];
+        const thumb =
+          gallery.find(isCleanThumbUrl) ||
+          (isCleanThumbUrl(item.thumbnail_url) ? item.thumbnail_url : "") ||
+          item.thumbnail_url ||
+          "";
+        const sold = Number(item.historical_sold || 0);
+        const soldText = sold > 0 ? `${sold.toLocaleString("id-ID")} terjual` : "";
+        const rating = Number(item.rating || 0);
+        const specs = item.specifications && typeof item.specifications === "object" ? item.specifications : {};
+        const varList = Array.isArray(item.variations) ? item.variations : [];
+
+        const specPills = [];
+        if (isEnriched) {
+          if (item.brand) specPills.push(`Merek: ${item.brand}`);
+          const bahan = specs.Bahan || specs.Material || specs["Bahan Utama"];
+          if (bahan) specPills.push(`Bahan: ${bahan}`);
+          if (varList.length > 0) {
+            const firstOpts = (varList[0].options || []).slice(0, 3).join(", ");
+            if (firstOpts) specPills.push(`${varList[0].name || "Varian"}: ${firstOpts}`);
+          }
+          if (typeof item.stock_total === "number" && item.stock_total > 0) {
+            specPills.push(`Stok: ${item.stock_total >= 99 ? "Tersedia" : item.stock_total}`);
+          }
+        }
+
+        return (
+          <div
+            key={`${item.item_id || idx}-${idx}`}
+            className="flex flex-col justify-between gap-2 rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-2.5"
+          >
+            <div className="flex gap-2.5">
+              {thumb ? (
+                <img
+                  src={thumb}
+                  alt={title}
+                  loading="lazy"
+                  className="h-16 w-16 shrink-0 rounded-lg border border-[#E4E1DA] bg-white object-cover"
+                />
+              ) : (
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-[#E4E1DA] bg-[#F1EFE9] text-[10px] text-[#7A756C]">
+                  No Foto
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="line-clamp-2 text-xs font-semibold leading-snug text-[#1A1917]">{title}</p>
+                <p className="mt-1 font-mono text-xs font-bold text-[#1E6B52]">{formatRupiah(item.price_idr)}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[#5E5A53]">
+                  {rating > 0 && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[#FEF3C7] px-1.5 py-0.5 font-semibold text-[#78350F]">
+                      <Star className="h-2.5 w-2.5 fill-current" />
+                      {rating}
+                    </span>
+                  )}
+                  {soldText && (
+                    <span className="rounded bg-[#EDF5F1] px-1.5 py-0.5 font-medium text-[#16533F]">{soldText}</span>
+                  )}
+                  {item.shop_location && (
+                    <span className="inline-flex items-center gap-0.5 truncate text-[#7A756C]">
+                      <MapPin className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">{item.shop_location}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {specPills.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {specPills.slice(0, 4).map((sp, i) => (
+                  <span
+                    key={i}
+                    className="rounded border border-[#E4E1DA] bg-white px-1.5 py-0.5 text-[10px] text-[#33312D]"
+                  >
+                    {sp}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {isEnriched && item.qa_notes && (
+              <p className="rounded bg-[#EDF5F1] px-2 py-1 text-[11px] text-[#16533F]">
+                <strong>QA:</strong> {item.qa_notes}
+              </p>
+            )}
+
+            {item.product_url && (
+              <a
+                href={item.product_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-fit items-center gap-1 rounded-md border border-[#C3DFD2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>Buka di Shopee</span>
+              </a>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RenderAssetsGrid({ meta }) {
+  if (!meta || typeof meta !== "object") return null;
+  const urls = meta.public_urls && typeof meta.public_urls === "object" ? meta.public_urls : {};
+  const imageSlots = [
+    { key: "character", label: "Character Set" },
+    { key: "environment", label: "Environment Set" },
+    { key: "product_set", label: "Product Set" },
+    { key: "storyboard", label: "Storyboard 9:16" },
+    { key: "first_frame", label: "First Frame" },
+    { key: "audit_frames", label: "Audit Frames (00:00-00:07)" },
+  ].filter((s) => typeof urls[s.key] === "string" && urls[s.key].startsWith("http"));
+
+  const videoUrl = typeof urls.video === "string" && urls.video.startsWith("http") ? urls.video : "";
+  const fallbackFiles = Array.isArray(meta.files) ? meta.files : [];
+
+  if (!videoUrl && imageSlots.length === 0) {
+    if (fallbackFiles.length === 0) return null;
+    return (
+      <div className="mt-3 rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-3">
+        <p className="text-[11px] font-semibold text-[#5E5A53]">File Tersimpan di Drive Proyek:</p>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {fallbackFiles.map((fname, i) => (
+            <span
+              key={`${fname}-${i}`}
+              className="rounded-md border border-[#E4E1DA] bg-white px-2 py-0.5 font-mono text-[11px] text-[#1A1917]"
+            >
+              {fname}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-3 space-y-3">
+      {videoUrl && (
+        <div className="overflow-hidden rounded-xl border border-[#C3DFD2] bg-[#FAF9F6] p-2.5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#16533F]">Video Final (04_video.mp4)</span>
+            <a
+              href={videoUrl}
+              download="04_video.mp4"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md bg-[#1E6B52] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#16533F]"
+            >
+              <Download className="h-3 w-3" />
+              <span>Download MP4</span>
+            </a>
+          </div>
+          <video
+            src={videoUrl}
+            controls
+            playsInline
+            preload="metadata"
+            className="max-h-80 w-full rounded-lg bg-black object-contain"
+          />
+        </div>
+      )}
+
+      {imageSlots.length > 0 && (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          {imageSlots.map((slot) => (
+            <div
+              key={slot.key}
+              className="flex flex-col overflow-hidden rounded-xl border border-[#E4E1DA] bg-[#FAF9F6]"
+            >
+              <a
+                href={urls[slot.key]}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block aspect-square overflow-hidden bg-white"
+                title={`Lihat ${slot.label} ukuran penuh`}
+              >
+                <img
+                  src={urls[slot.key]}
+                  alt={slot.label}
+                  loading="lazy"
+                  className="h-full w-full object-cover transition-transform hover:scale-105"
+                />
+              </a>
+              <div className="flex items-center justify-between gap-1 border-t border-[#E4E1DA] px-2 py-1.5">
+                <span className="truncate text-[11px] font-semibold text-[#1A1917]">{slot.label}</span>
+                <a
+                  href={urls[slot.key]}
+                  download={`${slot.key}.png`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#C3DFD2] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+                >
+                  <Download className="h-2.5 w-2.5" />
+                  <span>Download</span>
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ReactionRow({ reactions, onPick, side }) {
   const [open, setOpen] = useState(false);
@@ -325,6 +601,7 @@ export default function MessageBubble({
   const isCandidatesReady = /SHOPEE_CANDIDATES_READY/i.test(rawTrimmed);
   const isEnrichedReady = /SHOPEE_ENRICHED_FOR_EKSEKUSI/i.test(rawTrimmed);
   const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
+  const isFlowVideoQa = /FLOW_VIDEO_QA_CHECK/i.test(rawTrimmed);
   const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3/i.test(rawTrimmed);
   const showUgcBar = isUgc || (m.sender === "Eksekusi" && hasFlowPrompts);
   const resolvedTaskId = resolveTaskIdFromMessage(m.task_id, m.body);
@@ -339,9 +616,15 @@ export default function MessageBubble({
       setFlowState({ busy: false, note: "", err: res.error || "Gagal memicu Flow Studio." });
     }
   }
-  const parsed = parseAttachments(cleanBody(m.body));
+  const structured = extractStructuredMessage(m);
+  const parsed = parseAttachments(cleanBody(structured.cleanText));
   const isLong = parsed.text.length > LONG_MSG_LIMIT;
   const shownText = isLong && !expanded ? `${parsed.text.slice(0, LONG_MSG_LIMIT)}...` : parsed.text;
+  const productItems =
+    isCandidatesReady || isEnrichedReady
+      ? structured.meta?.products || structured.meta?.candidates || []
+      : [];
+  const showRenderAssets = isFlowRenderReady || isFlowVideoQa;
   const agentAvatar = ROLE_AVATARS[m.sender];
   const showApproval = isOwnerApprovalRequest(m);
   const showProposal = isProposalMessage(m);
@@ -374,6 +657,21 @@ export default function MessageBubble({
         </button>
       )}
       {parsed.attachments.length > 0 && <AttachmentList items={parsed.attachments} />}
+      {productItems.length > 0 && (
+        <ProductCardsGrid items={productItems} isEnriched={isEnrichedReady} />
+      )}
+      {showRenderAssets && <RenderAssetsGrid meta={structured.meta} />}
+      {structured.rawJsonText && (
+        <details className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-2.5 py-1.5">
+          <summary className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#5E5A53] hover:text-[#1A1917]">
+            <Code2 className="h-3.5 w-3.5 text-[#1E6B52]" />
+            <span>Lihat Data JSON (Teknis)</span>
+          </summary>
+          <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-2 font-mono text-[10px] leading-relaxed text-[#33312D]">
+            {structured.rawJsonText}
+          </pre>
+        </details>
+      )}
       {showApproval && <ApprovalActions m={m} decision={decision} onDecide={onDecideApproval} />}
       {showProposal && <ProposalActions m={m} decision={decision} onProposal={onProposalDecision} />}
       <ReactionRow reactions={reactions} onPick={pick} side={isOwner ? "left" : "right"} />
@@ -481,6 +779,11 @@ export default function MessageBubble({
             {isFlowRenderReady && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 Render Flow Selesai
+              </span>
+            )}
+            {isFlowVideoQa && (
+              <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#78350F]">
+                Audit Visual Video
               </span>
             )}
             {isDone && (

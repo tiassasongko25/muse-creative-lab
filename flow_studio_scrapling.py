@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import base64
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -24,9 +25,40 @@ from scrapling.fetchers import AsyncRemoteSession
 # ==============================================================================
 DRIVE_ROOT = Path(os.getenv("MUSE_DRIVE_ROOT", r"G:\My Drive\Muse-Creative-Lab"))
 
+
+def _load_dotenv_fallback() -> dict[str, str]:
+    env_map: dict[str, str] = {}
+    env_file = Path(__file__).resolve().parent / ".env"
+    if env_file.exists():
+        try:
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                env_map[k.strip()] = v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return env_map
+
+
+_DOTENV = _load_dotenv_fallback()
+
 CONFIG = {
-    "supabase_url": os.getenv("SUPABASE_URL", "https://ixirwysinvevhhrgcida.supabase.co").rstrip("/"),
-    "supabase_key": os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY", ""),
+    "supabase_url": (
+        os.getenv("SUPABASE_URL")
+        or _DOTENV.get("SUPABASE_URL")
+        or _DOTENV.get("VITE_SUPABASE_URL")
+        or "https://ixirwysinvevhhrgcida.supabase.co"
+    ).rstrip("/"),
+    "supabase_key": (
+        os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        or os.getenv("SUPABASE_ANON_KEY")
+        or _DOTENV.get("SUPABASE_SERVICE_ROLE_KEY")
+        or _DOTENV.get("SUPABASE_ANON_KEY")
+        or _DOTENV.get("VITE_SUPABASE_ANON_KEY")
+        or ""
+    ),
     "bridge_function": os.getenv("SUPABASE_BRIDGE_PATH", "/functions/v1/bridge"),
     "chrome_exe": os.getenv("CHROME_EXE_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
     "chrome_profile_dir": os.getenv("FLOW_PROFILE_DIR", r"C:\FlowStudio"),
@@ -40,7 +72,7 @@ CONFIG = {
     "browser_downloads": Path.home() / "Downloads",
     "gemini_url": "https://gemini.google.com/app",
     "asset_notebook_url": "https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93",
-    "flow_url": "https://labs.google/fx/tools/flow",
+    "flow_url": "https://flow.google.com/",
 }
 
 RECENT_RENDER_JOBS: dict[str, float] = {}
@@ -180,6 +212,71 @@ def ensure_flow_chrome_running() -> str:
 # ==============================================================================
 # KONEKTOR SUPABASE BRIDGE
 # ==============================================================================
+def upload_file_to_supabase_storage(local_path: Path, storage_rel_path: str) -> str:
+    """Unggah file lokal ke Supabase Storage bucket 'project-assets' dan kembalikan public URL."""
+    key = CONFIG["supabase_key"]
+    if not key or not local_path or not local_path.exists() or local_path.stat().st_size < 1000:
+        return ""
+
+    clean_rel = storage_rel_path.lstrip("/")
+    upload_url = f"{CONFIG['supabase_url']}/storage/v1/object/project-assets/{clean_rel}"
+    public_url = f"{CONFIG['supabase_url']}/storage/v1/object/public/project-assets/{clean_rel}"
+    content_type = mimetypes.guess_type(str(local_path))[0] or (
+        "video/mp4" if local_path.suffix.lower() == ".mp4" else "image/png"
+    )
+    file_bytes = local_path.read_bytes()
+
+    headers = {
+        "apikey": key,
+        "Content-Type": content_type,
+        "x-upsert": "true",
+    }
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {key}"
+
+    try:
+        req = Request(upload_url, data=file_bytes, headers=headers, method="POST")
+        with urlopen(req, timeout=120) as resp:
+            if 200 <= resp.status < 300:
+                print(f"[+] [Storage] Uploaded {local_path.name} -> {public_url}")
+                return public_url
+    except HTTPError as err:
+        err_txt = err.read().decode("utf-8", errors="replace")
+        print(f"[!] [Storage] HTTP {err.code} upload {clean_rel}: {err_txt[:180]}")
+    except Exception as exc:
+        print(f"[!] [Storage] Error upload {clean_rel}: {exc}")
+    return ""
+
+
+def sync_project_assets_to_storage(
+    clean_tid: str,
+    char_path: Path | None = None,
+    env_path: Path | None = None,
+    prod_set_path: Path | None = None,
+    sb_path: Path | None = None,
+    ff_path: Path | None = None,
+    vid_path: Path | None = None,
+    audit_grid_path: Path | None = None,
+) -> dict[str, str]:
+    """Unggah seluruh aset proyek yang tersedia ke bucket 'project-assets/<TASK_ID>/'."""
+    mapping = [
+        ("character", char_path, char_path.name if char_path else "character_set.png"),
+        ("environment", env_path, env_path.name if env_path else "environment_set.png"),
+        ("product_set", prod_set_path, "01_product_set.png"),
+        ("storyboard", sb_path, "02_storyboard.png"),
+        ("first_frame", ff_path, "03_first_frame.png"),
+        ("video", vid_path, "04_video.mp4"),
+        ("audit_frames", audit_grid_path, "05_video_audit_frames.png"),
+    ]
+    urls: dict[str, str] = {}
+    for key_name, path_obj, fname in mapping:
+        if path_obj and path_obj.exists() and path_obj.stat().st_size > 1000:
+            pub = upload_file_to_supabase_storage(path_obj, f"{clean_tid}/{fname}")
+            if pub:
+                urls[key_name] = pub
+    return urls
+
+
 def post_to_muse_bridge(
     sender: str,
     recipient: str,
@@ -831,111 +928,476 @@ async def generate_image_on_gemini(
     return False
 
 
+def clean_flow_prompt(raw_prompt: str) -> str:
+    """Bersihkan catatan instruksi kurung siku seperti [First frame to upload in Flow: ...] dari prompt video."""
+    lines: list[str] = []
+    for line in (raw_prompt or "").splitlines():
+        stripped = line.strip()
+        if re.match(r"^\[(?:first\s*frame|upload|catatan|note|ingredients?)[^\]]*\]$", stripped, flags=re.IGNORECASE):
+            continue
+        cleaned = re.sub(
+            r"\[(?:first\s*frame\s*to\s*upload[^\]]*|upload\s+[^\]]*ingredients?[^\]]*)\]",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        ).strip()
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
+def split_flow_prompt_mode(raw_prompt: str) -> dict[str, str]:
+    """Deteksi mode 8 detik (ONE-SHOT) vs 15 detik 2 tahap (EXTEND: CLIP PART 1 + CLIP PART 2 EXTEND)."""
+    cleaned = clean_flow_prompt(raw_prompt)
+    part2_match = re.search(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:CLIP\s*PART\s*2\s*(?:EXTEND)?|PART\s*2\s*EXTEND)\b",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if not part2_match:
+        return {"mode": "one-shot", "part1": cleaned, "part2": ""}
+
+    idx2 = part2_match.start()
+    part1_raw = cleaned[:idx2].strip()
+    part2_body = cleaned[idx2:].strip()
+
+    # Sertakan header lock (CHARACTER LOCK / PRODUCT LOCK / ENVIRONMENT LOCK / STYLE) ke part2 bila ada sebelum CLIP PART 1
+    part1_match = re.search(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:CLIP\s*PART\s*1|PART\s*1)\b",
+        part1_raw,
+        flags=re.IGNORECASE,
+    )
+    header_lock = part1_raw[: part1_match.start()].strip() if part1_match else ""
+    part2_full = f"{header_lock}\n\n{part2_body}".strip() if header_lock else part2_body
+
+    return {
+        "mode": "extend",
+        "part1": part1_raw,
+        "part2": part2_full,
+    }
+
+
+async def _submit_flow_prompt(page, editor_selector: str, prompt_text: str, stage_label: str) -> bool:
+    try:
+        editor = page.locator(editor_selector).first
+        await editor.wait_for(state="visible", timeout=25000)
+        await editor.click()
+        await page.wait_for_timeout(250)
+        await page.keyboard.press("Control+A")
+        await page.keyboard.press("Backspace")
+        await page.keyboard.insert_text(prompt_text)
+        await page.wait_for_timeout(600)
+    except Exception as exc:
+        await save_flow_debug(page, f"{stage_label} gagal saat mengisi editor ProseMirror ({exc}).")
+        return False
+
+    submit_sel = 'flow-generate-icon-button button[type="submit"][aria-label="Start generation"], button[type="submit"][aria-label="Start generation"]'
+    submit_btn = page.locator(submit_sel).first
+    submit_ready = False
+    for _ in range(20):
+        if await submit_btn.count() > 0:
+            disabled_attr = await submit_btn.get_attribute("disabled")
+            aria_disabled = await submit_btn.get_attribute("aria-disabled")
+            if disabled_attr is None and aria_disabled != "true":
+                submit_ready = True
+                break
+        await page.wait_for_timeout(500)
+
+    if not submit_ready:
+        await save_flow_debug(page, f"{stage_label} gagal: Tombol 'Start generation' masih disabled.")
+        return False
+
+    try:
+        await submit_btn.click()
+        print(f"[+] [Google Flow] {stage_label}: Tombol 'Start generation' diklik.")
+        return True
+    except Exception as exc:
+        await save_flow_debug(page, f"{stage_label} gagal saat mengklik 'Start generation' ({exc}).")
+        return False
+
+
+async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -> dict[str, Any] | None:
+    print(f"[Google Flow] {stage_label}: Memantau .virtual-scroll-container (maks 300 detik)...")
+    for tick in range(150):
+        if STOP_REQUESTED:
+            print(f"[!] [Google Flow] {stage_label} dihentikan oleh STOP_SEMUA_AGENT.")
+            return None
+
+        await page.wait_for_timeout(2000)
+        vid_info = await page.evaluate(
+            """(prevCount) => {
+                const container = document.querySelector('cdk-virtual-scroll-viewport.tiles-container .virtual-scroll-container, .virtual-scroll-container');
+                const isEmpty = container ? container.classList.contains('is-empty') : false;
+                if (isEmpty) return null;
+                const videos = Array.from(document.querySelectorAll('cdk-virtual-scroll-viewport.tiles-container video, video'));
+                if (!videos.length) return null;
+                const valid = videos
+                    .map((v) => {
+                        const s = v.currentSrc || v.getAttribute('src') || (v.querySelector('source')?.getAttribute('src') || '');
+                        const r = v.getBoundingClientRect();
+                        return {
+                            src: s,
+                            ready: v.readyState || 0,
+                            cx: Math.round(r.left + r.width / 2),
+                            cy: Math.round(r.top + r.height / 2),
+                        };
+                    })
+                    .filter((item) => item.src && item.src !== 'about:blank' && item.src.length > 10);
+                if (!valid.length) return null;
+                if (valid.length <= prevCount && prevCount > 0) return null;
+                return valid[valid.length - 1];
+            }""",
+            before_videos,
+        )
+        if vid_info and vid_info.get("src"):
+            print(f"[+] [Google Flow] {stage_label}: Video baru terdeteksi ({vid_info['src'][:75]}...).")
+            return vid_info
+        if (tick + 1) % 15 == 0:
+            print(f"[*] [Google Flow] {stage_label}: Masih menunggu render video ({(tick + 1) * 2} detik)...")
+    return None
+
+
+async def _download_flow_video(
+    page,
+    vid_info: dict[str, Any],
+    out_video_path: Path,
+    existing_mp4s: set[str],
+) -> bool:
+    vsrc = str(vid_info.get("src") or "")
+    out_video_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Coba hover kartu video lalu klik tombol Download
+    try:
+        if vid_info.get("cx", 0) > 0 and vid_info.get("cy", 0) > 0:
+            await page.mouse.move(vid_info["cx"], vid_info["cy"])
+            await page.wait_for_timeout(700)
+        dl_btn = page.locator(
+            'button[aria-label*="Download" i], button[aria-label*="Unduh" i], '
+            '.cdk-overlay-container button:has-text("Download"), '
+            'button:has(mat-icon:has-text("download"))'
+        ).last
+        if await dl_btn.count() > 0:
+            async with page.expect_download(timeout=30000) as dl_info:
+                await dl_btn.click()
+            dl = await dl_info.value
+            await dl.save_as(str(out_video_path))
+            if out_video_path.exists() and out_video_path.stat().st_size > 50_000:
+                print(f"[+] [Google Flow] Video tersimpan via tombol Download ke: {out_video_path}")
+                return True
+    except Exception as exc:
+        print(f"[*] Unduh via tombol kartu tidak tertangkap ({exc}), beralih ke direct request/fetch...")
+
+    # 2. Coba page.context.request.get(vsrc)
+    if vsrc.startswith("http://") or vsrc.startswith("https://"):
+        try:
+            resp = await page.context.request.get(vsrc, timeout=60000)
+            if resp.ok:
+                raw_vid = await resp.body()
+                if raw_vid and len(raw_vid) > 50_000:
+                    out_video_path.write_bytes(raw_vid)
+                    print(f"[+] [Google Flow] Video tersimpan via request.get ke: {out_video_path}")
+                    return True
+        except Exception as exc:
+            print(f"[*] request.get video gagal ({exc}), mencoba fetch blob browser...")
+
+    # 3. Fallback fetch blob di dalam browser
+    b64_vid = await page.evaluate(
+        """async (url) => {
+            try {
+                const res = await fetch(url, { credentials: 'include' });
+                if (!res.ok) return null;
+                const blob = await res.blob();
+                return await new Promise((resolve) => {
+                    const r = new FileReader();
+                    r.onloadend = () => resolve(String(r.result || ''));
+                    r.readAsDataURL(blob);
+                });
+            } catch {
+                return null;
+            }
+        }""",
+        vsrc,
+    )
+    if b64_vid and "," in b64_vid:
+        raw_bytes = base64.b64decode(b64_vid.split(",", 1)[1])
+        if len(raw_bytes) > 50_000:
+            out_video_path.write_bytes(raw_bytes)
+            print(f"[+] [Google Flow] Video tersimpan via fetch blob ke: {out_video_path}")
+            return True
+
+    # 4. Fallback cek file .mp4 baru di Downloads
+    for mp4 in CONFIG["browser_downloads"].glob("*.mp4"):
+        if mp4.name not in existing_mp4s and mp4.stat().st_size > 50_000:
+            await page.wait_for_timeout(1500)
+            shutil.move(str(mp4), str(out_video_path))
+            print(f"[+] [Google Flow] Video dipindahkan dari Downloads ke: {out_video_path}")
+            return True
+
+    return False
+
+
+async def save_flow_debug(page, step_msg: str) -> None:
+    debug_path = Path(__file__).resolve().parent / "debug_google_flow.png"
+    try:
+        await page.screenshot(path=str(debug_path), full_page=False)
+        print(f"[!] [Google Flow] {step_msg} | Screenshot disimpan ke: {debug_path}")
+    except Exception as exc:
+        print(f"[!] [Google Flow] {step_msg} (gagal simpan debug_google_flow.png: {exc})")
+
+
 async def generate_video_on_flow(
     page,
     flow_prompt: str,
     first_frame_path: Path | None,
     out_video_path: Path,
+    extra_ingredients: list[Path] | None = None,
 ) -> bool:
-    print("[Google Flow] Membuka studio dan menyiapkan prompt video...")
+    print("[Google Flow] Langkah 1/5: Membuka beranda Google Flow & menyiapkan project baru...")
     await wait_if_google_login(page, "Google Flow")
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=15000)
+    except Exception:
+        pass
+    await page.wait_for_timeout(3000)
 
-    new_proj = page.locator(
-        'button:has-text("New project"), button:has-text("Proyek baru"), a:has-text("New project")'
-    ).first
-    if await new_proj.count() > 0:
-        try:
-            await new_proj.click()
-            await page.wait_for_timeout(2500)
-        except Exception:
-            pass
-
-    if first_frame_path and first_frame_path.exists():
-        file_inputs = page.locator('input[type="file"]')
-        if await file_inputs.count() > 0:
+    # Pengaman: jika halaman nyasar ke /404 atau tampil "Error: 404", kembali ke https://flow.google.com/
+    cur_url = (page.url or "").lower()
+    has_404_text = await page.locator('text="Error: 404"').count() > 0
+    if "/404" in cur_url or has_404_text:
+        print("[*] Terdeteksi halaman /404 di Google Flow, kembali ke beranda https://flow.google.com/...")
+        home_btn = page.locator('a:has-text("Home"), button:has-text("Home")').first
+        if await home_btn.count() > 0:
             try:
-                await file_inputs.first.set_input_files(str(first_frame_path))
-                print(f"[Google Flow] First Frame diunggah: {first_frame_path.name}")
-                await page.wait_for_timeout(2500)
+                await home_btn.click()
+            except Exception:
+                await page.goto(CONFIG["flow_url"], wait_until="domcontentloaded", timeout=30000)
+        else:
+            await page.goto(CONFIG["flow_url"], wait_until="domcontentloaded", timeout=30000)
+        await page.wait_for_timeout(3000)
+
+    editor_selector = 'flow-rich-text-editor div.ProseMirror[role="textbox"][aria-label="What do you want to create?"], div.ProseMirror[aria-label="What do you want to create?"]'
+
+    # Jika editor belum tampil, klik tombol buat proyek baru di beranda Google Flow
+    if await page.locator(editor_selector).count() == 0:
+        new_proj = page.locator(
+            'button:has-text("New project"), a:has-text("New project"), '
+            'button[aria-label*="New project" i], button:has-text("Proyek baru"), '
+            'button:has-text("Create"), button[aria-label*="Create" i], '
+            'button:has-text("Mulai"), button:has(mat-icon:has-text("add"))'
+        ).first
+        if await new_proj.count() > 0:
+            try:
+                await new_proj.click()
+                print("[+] [Google Flow] Tombol New project diklik, menunggu URL /project/ & editor ProseMirror...")
+                try:
+                    await page.wait_for_url(re.compile(r"flow\.google\.com/project/", re.IGNORECASE), timeout=20000)
+                except Exception:
+                    await page.wait_for_timeout(2500)
             except Exception as exc:
-                print(f"[!] Gagal auto-upload First Frame: {exc}")
+                print(f"[*] Klik New project gagal ({exc}).")
+        else:
+            print("[*] Tombol New project tidak ditemukan di beranda, mencoba tunggu editor langsung...")
 
-    prompt_box = None
-    for sel in ("textarea", 'div[contenteditable="true"][role="textbox"]', 'div[contenteditable="true"]'):
-        loc = page.locator(sel).last
-        if await loc.count() > 0:
-            prompt_box = loc
-            break
-
-    if prompt_box is None:
-        print("[!] Kotak prompt Google Flow tidak ditemukan. Cek jendela Chrome FlowStudio.")
+    try:
+        editor = page.locator(editor_selector).first
+        await editor.wait_for(state="visible", timeout=30000)
+        print(f"[+] [Google Flow] Editor ProseMirror siap ({page.url}).")
+    except Exception as exc:
+        await save_flow_debug(page, f"Langkah 1 gagal: Editor ProseMirror tidak muncul dalam 30 detik ({exc}).")
         return False
 
-    await prompt_box.click()
-    await page.wait_for_timeout(300)
-    await prompt_box.fill(flow_prompt)
-    await page.wait_for_timeout(500)
+    # Langkah 2/5: Atur Mode Video (Veo) & Rasio 9:16
+    print("[Google Flow] Langkah 2/5: Mengatur mode Video (Veo) & rasio 9:16...")
+    settings_btn = page.locator('button.settings-trigger-button[aria-label="Settings trigger"]').first
+    if await settings_btn.count() > 0:
+        try:
+            await settings_btn.click()
+            await page.wait_for_timeout(1000)
+            overlay = page.locator(".cdk-overlay-container")
 
-    before_videos = await page.locator("video[src], video source[src]").count()
+            # Pilih mode/model Video / Veo jika tersedia
+            veo_opt = overlay.locator(
+                'button:has-text("Veo"), [role="menuitem"]:has-text("Veo"), [role="option"]:has-text("Veo"), '
+                'button:has-text("Video"), [role="tab"]:has-text("Video"), mat-option:has-text("Veo")'
+            ).first
+            if await veo_opt.count() > 0:
+                await veo_opt.click()
+                await page.wait_for_timeout(700)
+                print("[+] [Google Flow] Mode Video/Veo dipilih.")
+
+            # Ubah rasio ke 9:16 / Portrait / crop_9_16
+            ratio_opt = overlay.locator(
+                'button:has-text("9:16"), button:has-text("Portrait"), [role="menuitem"]:has-text("9:16"), '
+                '[role="option"]:has-text("9:16"), button:has(mat-icon:has-text("crop_9_16")), '
+                'button:has-text("crop_9_16"), [aria-label*="9:16" i], [aria-label*="Portrait" i]'
+            ).first
+            if await ratio_opt.count() > 0:
+                await ratio_opt.click()
+                await page.wait_for_timeout(600)
+                print("[+] [Google Flow] Rasio 9:16 / Portrait dipilih.")
+
+            # Tutup popover jika masih terbuka
+            if await overlay.locator('[role="menu"], [role="listbox"], .mat-mdc-menu-panel').count() > 0:
+                await page.keyboard.press("Escape")
+                await page.wait_for_timeout(400)
+        except Exception as exc:
+            print(f"[*] Pengaturan Video/9:16 parsial ({exc}), lanjut ke upload First Frame.")
+            await page.keyboard.press("Escape")
+    else:
+        print("[*] Tombol Settings trigger tidak ditemukan, lanjut dengan pengaturan aktif.")
+
+    # Langkah 3/5: Unggah First Frame (03_first_frame.png) & ingredients tambahan jika didukung
+    files_to_upload: list[str] = []
+    if first_frame_path and first_frame_path.exists():
+        files_to_upload.append(str(first_frame_path))
+    for p in extra_ingredients or []:
+        if p and p.exists() and str(p) not in files_to_upload:
+            files_to_upload.append(str(p))
+
+    if files_to_upload:
+        print(f"[Google Flow] Langkah 3/5: Mengunggah First Frame / ingredients ({len(files_to_upload)} file)...")
+        add_btn = page.locator(
+            'flow-add-menu button.add-menu-trigger[aria-label="Add ingredients to the prompt box"], '
+            'button.add-menu-trigger[aria-label="Add ingredients to the prompt box"]'
+        ).first
+        uploaded = False
+        try:
+            if await add_btn.count() > 0:
+                await add_btn.click()
+                await page.wait_for_timeout(900)
+
+                upload_menu_btn = page.locator(
+                    '.cdk-overlay-container button:has-text("Upload"), '
+                    '.cdk-overlay-container [role="menuitem"]:has-text("Upload"), '
+                    '.cdk-overlay-container button:has-text("Unggah"), '
+                    '.cdk-overlay-container button:has-text("Add"), '
+                    '.cdk-overlay-container button:has-text("Frame")'
+                ).first
+
+                if await upload_menu_btn.count() > 0:
+                    try:
+                        async with page.expect_file_chooser(timeout=8000) as fc_info:
+                            await upload_menu_btn.click()
+                        chooser = await fc_info.value
+                        if chooser.is_multiple() and len(files_to_upload) > 1:
+                            await chooser.set_files(files_to_upload)
+                        else:
+                            await chooser.set_files(files_to_upload[0])
+                        uploaded = True
+                    except Exception:
+                        pass
+
+            if not uploaded:
+                file_inputs = page.locator('input[type="file"]')
+                if await file_inputs.count() > 0:
+                    inp = file_inputs.last
+                    is_multi = await inp.get_attribute("multiple")
+                    if is_multi is not None and len(files_to_upload) > 1:
+                        await inp.set_input_files(files_to_upload)
+                    else:
+                        await inp.set_input_files(files_to_upload[0])
+                    uploaded = True
+
+            if uploaded:
+                print("[+] [Google Flow] Lampiran dikirim, menunggu thumbnail di .leading-items (4 detik)...")
+                await page.wait_for_timeout(4000)
+            else:
+                print("[*] Input file Google Flow tidak tertangkap otomatis, lanjut mengisi prompt.")
+        except Exception as exc:
+            print(f"[*] Upload First Frame gagal ({exc}), lanjut mengisi prompt.")
+
+    # Langkah 4/5: Deteksi mode ONE-SHOT (8 dtk) vs EXTEND (15 dtk 2 tahap) & kirim prompt tahap 1
+    flow_plan = split_flow_prompt_mode(flow_prompt)
+    part1_prompt = flow_plan["part1"]
+    part2_prompt = flow_plan["part2"]
+    is_extend_mode = flow_plan["mode"] == "extend" and bool(part2_prompt)
+
+    if not part1_prompt:
+        await save_flow_debug(page, "Langkah 4 gagal: Prompt video Google Flow kosong setelah dibersihkan.")
+        return False
+
+    print(
+        f"[Google Flow] Langkah 4/5: Mode terdeteksi = "
+        f"{'EXTEND 2 Tahap (~15 detik)' if is_extend_mode else 'ONE-SHOT (~8 detik)'}."
+    )
+
+    before_videos_1 = await page.locator("video[src], video source[src]").count()
     existing_mp4s = {p.name for p in CONFIG["browser_downloads"].glob("*.mp4")}
 
-    gen_btn = page.locator(
-        'button:has-text("Generate"), button:has-text("Create"), button[aria-label*="Generate"], button[aria-label*="Create"], button[type="submit"]'
-    ).last
-    if await gen_btn.count() > 0:
+    ok_sub1 = await _submit_flow_prompt(
+        page,
+        editor_selector,
+        part1_prompt,
+        "Tahap 1 (CLIP PART 1)" if is_extend_mode else "Langkah 4",
+    )
+    if not ok_sub1:
+        return False
+
+    # Langkah 5/5: Tunggu video tahap 1 selesai di .virtual-scroll-container
+    vid1_info = await _wait_for_new_flow_video(
+        page,
+        before_videos_1,
+        "Tahap 1 (00:00-00:08)" if is_extend_mode else "Langkah 5",
+    )
+    if not vid1_info:
+        await save_flow_debug(page, "Langkah 5 gagal: Timeout 300 detik menunggu video tahap 1 di .virtual-scroll-container.")
+        return False
+
+    final_vid_info = vid1_info
+
+    # Jika mode EXTEND 15 detik: klik Extend / Add to scene pada klip 1, kirim CLIP PART 2 EXTEND, tunggu video final
+    if is_extend_mode:
+        print("[Google Flow] Mode EXTEND: Mencari tombol 'Extend' / 'Add to scene' pada klip tahap 1...")
+        extend_clicked = False
         try:
-            await gen_btn.click()
-            print("[Google Flow] Tombol Generate diklik. Menunggu render video (maks 4 menit)...")
+            if vid1_info.get("cx", 0) > 0 and vid1_info.get("cy", 0) > 0:
+                await page.mouse.move(vid1_info["cx"], vid1_info["cy"])
+                await page.wait_for_timeout(800)
+
+            extend_sel = (
+                'button:has-text("Extend"), button:has-text("Add to scene"), '
+                'button[aria-label*="Extend" i], button[aria-label*="Add to scene" i], '
+                '.cdk-overlay-container [role="menuitem"]:has-text("Extend"), '
+                '.cdk-overlay-container [role="menuitem"]:has-text("Add to scene"), '
+                '.cdk-overlay-container button:has-text("Extend")'
+            )
+            ext_btn = page.locator(extend_sel).last
+            if await ext_btn.count() == 0:
+                # Coba buka menu opsi (more_vert / 3 titik) pada kartu video tahap 1
+                more_btn = page.locator(
+                    'button[aria-label*="More" i], button[aria-label*="Options" i], '
+                    'button:has(mat-icon:has-text("more_vert")), button:has(mat-icon:has-text("more_horiz"))'
+                ).last
+                if await more_btn.count() > 0:
+                    await more_btn.click()
+                    await page.wait_for_timeout(800)
+                    ext_btn = page.locator(extend_sel).last
+
+            if await ext_btn.count() > 0:
+                await ext_btn.click()
+                extend_clicked = True
+                print("[+] [Google Flow] Tombol Extend / Add to scene diklik. Menunggu editor siap...")
+                await page.wait_for_timeout(2500)
         except Exception as exc:
-            print(f"[!] Klik Generate otomatis tertahan ({exc}). Silakan klik Generate manual di Chrome.")
-    else:
-        await page.keyboard.press("Enter")
-        print("[Google Flow] Enter dikirim. Menunggu render video (maks 4 menit)...")
+            print(f"[*] Gagal klik tombol Extend ({exc}).")
 
-    out_video_path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(120):
-        await page.wait_for_timeout(2000)
+        if extend_clicked:
+            before_videos_2 = await page.locator("video[src], video source[src]").count()
+            ok_sub2 = await _submit_flow_prompt(page, editor_selector, part2_prompt, "Tahap 2 (CLIP PART 2 EXTEND)")
+            if ok_sub2:
+                vid2_info = await _wait_for_new_flow_video(page, before_videos_2, "Tahap 2 Extend (00:08-00:15)")
+                if vid2_info:
+                    final_vid_info = vid2_info
+                else:
+                    await save_flow_debug(page, "Tahap 2 Extend timeout 300 detik; fallback mengunduh klip tahap 1.")
+        else:
+            await save_flow_debug(page, "Tombol 'Extend' / 'Add to scene' tidak ditemukan; fallback mengunduh klip tahap 1.")
 
-        for mp4 in CONFIG["browser_downloads"].glob("*.mp4"):
-            if mp4.name not in existing_mp4s and mp4.stat().st_size > 50_000:
-                await page.wait_for_timeout(1500)
-                shutil.move(str(mp4), str(out_video_path))
-                print(f"[+] Video dipindahkan ke: {out_video_path}")
-                return True
+    saved_ok = await _download_flow_video(page, final_vid_info, out_video_path, existing_mp4s)
+    if saved_ok:
+        return True
 
-        vids = page.locator("video")
-        vcount = await vids.count()
-        if vcount > before_videos:
-            vsrc = await vids.nth(vcount - 1).get_attribute("src")
-            if not vsrc:
-                src_el = vids.nth(vcount - 1).locator("source").first
-                if await src_el.count() > 0:
-                    vsrc = await src_el.get_attribute("src")
-            if vsrc and vsrc.startswith("http"):
-                b64_vid = await page.evaluate(
-                    """async (url) => {
-                        try {
-                            const res = await fetch(url, { credentials: 'include' });
-                            if (!res.ok) return null;
-                            const blob = await res.blob();
-                            return await new Promise((resolve) => {
-                                const r = new FileReader();
-                                r.onloadend = () => resolve(String(r.result || ''));
-                                r.readAsDataURL(blob);
-                            });
-                        } catch {
-                            return null;
-                        }
-                    }""",
-                    vsrc,
-                )
-                if b64_vid and "," in b64_vid:
-                    out_video_path.write_bytes(base64.b64decode(b64_vid.split(",", 1)[1]))
-                    if out_video_path.stat().st_size > 50_000:
-                        print(f"[+] Video tersimpan dari Flow ke: {out_video_path}")
-                        return True
-
-    print("[!] Timeout menunggu video selesai di Google Flow. Cek tab Chrome FlowStudio.")
+    await save_flow_debug(page, "Langkah 5 gagal mengunduh file 04_video.mp4 dari Google Flow.")
     return False
 
 
@@ -974,12 +1436,240 @@ async def run_generate_asset(asset_type: str, description: str, filename: str = 
 
         await session.fetch(CONFIG["asset_notebook_url"], page_action=asset_action, network_idle=False, timeout=900000)
 
+    public_url = ""
+    if saved and out_path.exists():
+        public_url = upload_file_to_supabase_storage(out_path, f"assets-{kind}/{out_path.name}")
+
     return {
         "ok": saved,
         "type": kind,
         "filename": out_path.name,
         "path": str(out_path),
+        "public_url": public_url,
     }
+
+
+VIDEO_AUDIT_PROMPT = (
+    "Audit this 8-second UGC video frame strip (00:00 to 00:07) against the product reference sheet. "
+    "Check strictly for: (1) sudden object teleportation or items appearing out of nowhere without natural hand pickup motion, "
+    "(2) inconsistent product position/shape/character design across seconds, (3) distorted hands/fingers, "
+    "(4) garbled or mirrored on-screen text. "
+    "Return concise JSON/bullet audit in Indonesian starting with status VISUAL_PASS or VISUAL_GLITCH."
+)
+
+
+def supabase_rest_get(path: str) -> Any:
+    key = CONFIG["supabase_key"]
+    if not key:
+        return None
+    url = f"{CONFIG['supabase_url']}{path}"
+    headers = {"Content-Type": "application/json", "apikey": key}
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        req = Request(url, headers=headers, method="GET")
+        with urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def fetch_latest_eksekusi_draft(task_id: str) -> str:
+    """Ambil draf paket Eksekusi terbaru untuk task_id tertentu dari tabel messages Supabase."""
+    rows = supabase_rest_get("/rest/v1/messages?select=id,sender,body,task_id,created_at&order=id.desc&limit=50")
+    if not isinstance(rows, list):
+        return ""
+    tid_low = (task_id or "").strip().lower()
+    for r in rows:
+        sender = str(r.get("sender") or "").strip().lower()
+        body = str(r.get("body") or "")
+        rtid = str(r.get("task_id") or "").strip().lower()
+        matches_tid = (rtid == tid_low) or (f"[tugas: {tid_low}]" in body.lower()) or (tid_low in body.lower())
+        has_prompts = bool(re.search(r"PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3", body, re.IGNORECASE))
+        if sender == "eksekusi" and matches_tid and has_prompts:
+            return body
+    for r in rows:
+        body = str(r.get("body") or "")
+        rtid = str(r.get("task_id") or "").strip().lower()
+        if (rtid == tid_low or tid_low in body.lower()) and "FLOW MODE:" in body:
+            return body
+    return ""
+
+
+def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
+    """Ekstrak 1 frame/detik (0s..7s) dari 04_video.mp4 menjadi grid 4x2 berlabel 00:00-00:07."""
+    if not video_path.exists() or video_path.stat().st_size < 10_000:
+        return False
+    out_grid_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Metode 1: OpenCV (cv2)
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+
+        cap = cv2.VideoCapture(str(video_path))
+        if cap.isOpened():
+            fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            duration = total_frames / fps if fps > 0 and total_frames > 0 else 8.0
+            tiles = []
+            tile_w, tile_h = 270, 480
+            for sec in range(8):
+                target_sec = min(float(sec), max(0.0, duration - 0.1))
+                cap.set(cv2.CAP_PROP_POS_MSEC, target_sec * 1000.0)
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    frame = np.zeros((tile_h, tile_w, 3), dtype=np.uint8)
+                else:
+                    frame = cv2.resize(frame, (tile_w, tile_h))
+                cv2.rectangle(frame, (6, 6), (92, 34), (0, 0, 0), -1)
+                cv2.putText(frame, f"00:0{sec}", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2, cv2.LINE_AA)
+                tiles.append(frame)
+            cap.release()
+            row1 = np.hstack(tiles[:4])
+            row2 = np.hstack(tiles[4:8])
+            grid = np.vstack([row1, row2])
+            cv2.imwrite(str(out_grid_path), grid)
+            if out_grid_path.exists() and out_grid_path.stat().st_size > 10_000:
+                print(f"[+] [Video Audit] Grid 8 frame (cv2) tersimpan ke: {out_grid_path}")
+                return True
+    except Exception as exc:
+        print(f"[*] Ekstraksi frame cv2 tidak tersedia/gagal ({exc}), mencoba ffmpeg...")
+
+    # Metode 2: FFmpeg CLI (1 fps -> tile 4x2)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        try:
+            vf = (
+                "fps=1,scale=270:480:force_original_aspect_ratio=decrease,"
+                "pad=270:480:(ow-iw)/2:(oh-ih)/2:black,"
+                "drawtext=text='%{pts\\:gmtime\\:0\\:%M\\\\:%S}':x=10:y=10:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.75,"
+                "tile=4x2"
+            )
+            cmd = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "8", "-vf", vf, "-frames:v", "1", str(out_grid_path)]
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+            if res.returncode != 0 or not out_grid_path.exists():
+                vf_simple = "fps=1,scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2:black,tile=4x2"
+                cmd2 = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "8", "-vf", vf_simple, "-frames:v", "1", str(out_grid_path)]
+                subprocess.run(cmd2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+            if out_grid_path.exists() and out_grid_path.stat().st_size > 10_000:
+                print(f"[+] [Video Audit] Grid 8 frame (ffmpeg) tersimpan ke: {out_grid_path}")
+                return True
+        except Exception as exc:
+            print(f"[*] Ekstraksi frame ffmpeg gagal ({exc}).")
+
+    return False
+
+
+async def capture_video_audit_grid_from_browser(page, out_grid_path: Path) -> bool:
+    """Fallback jika cv2 & ffmpeg tidak ada: tangkap 8 frame (0s..7s) langsung dari <video> di browser via canvas."""
+    try:
+        b64_grid = await page.evaluate(
+            """async () => {
+                const vids = Array.from(document.querySelectorAll('cdk-virtual-scroll-viewport.tiles-container video, video'));
+                const v = vids[vids.length - 1];
+                if (!v || !v.duration || !Number.isFinite(v.duration)) return null;
+                v.pause();
+                const tileW = 270, tileH = 480;
+                const canvas = document.createElement('canvas');
+                canvas.width = tileW * 4;
+                canvas.height = tileH * 2;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                for (let sec = 0; sec < 8; sec++) {
+                    const target = Math.min(sec, Math.max(0, v.duration - 0.1));
+                    await new Promise((resolve) => {
+                        const onSeeked = () => { v.removeEventListener('seeked', onSeeked); resolve(); };
+                        v.addEventListener('seeked', onSeeked);
+                        v.currentTime = target;
+                        setTimeout(resolve, 1200);
+                    });
+                    const col = sec % 4;
+                    const row = Math.floor(sec / 4);
+                    const x = col * tileW;
+                    const y = row * tileH;
+                    try { ctx.drawImage(v, x, y, tileW, tileH); } catch {}
+                    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+                    ctx.fillRect(x + 6, y + 6, 82, 28);
+                    ctx.fillStyle = '#fff';
+                    ctx.font = 'bold 18px sans-serif';
+                    ctx.fillText('00:0' + sec, x + 12, y + 26);
+                }
+                return canvas.toDataURL('image/png');
+            }"""
+        )
+        if b64_grid and "," in b64_grid:
+            raw = base64.b64decode(b64_grid.split(",", 1)[1])
+            if len(raw) > 10_000:
+                out_grid_path.parent.mkdir(parents=True, exist_ok=True)
+                out_grid_path.write_bytes(raw)
+                print(f"[+] [Video Audit] Grid 8 frame (browser fallback) tersimpan ke: {out_grid_path}")
+                return True
+    except Exception as exc:
+        print(f"[*] Fallback browser video frame grid gagal: {exc}")
+    return False
+
+
+async def audit_video_frames_on_gemini(
+    page,
+    grid_path: Path,
+    product_set_path: Path | None = None,
+) -> str:
+    """Unggah 05_video_audit_frames.png (+ 01_product_set.png) ke Gemini Web (Hydrogen) dan ambil teks audit visual."""
+    await wait_if_google_login(page, "Gemini Web (Video Audit)")
+    await select_gemini_model_hydrogen(page)
+
+    attach_list = [p for p in (grid_path, product_set_path) if p and p.exists()]
+    await upload_files_to_gemini(page, attach_list)
+
+    editor = None
+    for sel in (
+        'rich-textarea .ql-editor[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'div[contenteditable="true"]',
+        "textarea",
+    ):
+        loc = page.locator(sel).last
+        if await loc.count() > 0:
+            editor = loc
+            break
+
+    if editor is None:
+        return "VISUAL_GLITCH - Kotak input Gemini Web tidak ditemukan untuk audit video."
+
+    before_resp_count = await page.locator("model-response, message-content").count()
+
+    await editor.click()
+    await page.wait_for_timeout(300)
+    await page.keyboard.press("Control+A")
+    await page.keyboard.press("Backspace")
+    await editor.fill(VIDEO_AUDIT_PROMPT)
+    await page.wait_for_timeout(400)
+
+    send_btn = page.locator('button[aria-label*="Send"], button[aria-label*="Kirim"], button.send-button').first
+    if await send_btn.count() > 0:
+        await send_btn.click()
+    else:
+        await page.keyboard.press("Enter")
+
+    print("[Gemini Web] Menunggu hasil audit visual video (VISUAL_PASS / VISUAL_GLITCH)...")
+    for _ in range(90):
+        if STOP_REQUESTED:
+            return "VISUAL_GLITCH - Audit dihentikan oleh STOP_SEMUA_AGENT."
+        await page.wait_for_timeout(2000)
+        generating = await is_stop_active_deep(page)
+        resps = page.locator("model-response, message-content")
+        rcount = await resps.count()
+        if rcount > before_resp_count and not generating:
+            await page.wait_for_timeout(1500)
+            txt = (await resps.nth(rcount - 1).inner_text()).strip()
+            if txt and len(txt) > 15:
+                print(f"[+] [Video Audit] Hasil Gemini diterima ({len(txt)} karakter).")
+                return txt
+
+    return "VISUAL_GLITCH - Timeout menunggu balasan audit visual dari Gemini Web."
 
 
 # ==============================================================================
@@ -991,6 +1681,7 @@ async def run_render_pipeline(
     storyboard_prompt: str = "",
     first_frame_prompt: str = "",
     flow_prompt: str = "",
+    force_regenerate: bool = False,
 ) -> dict[str, Any]:
     clean_tid = sanitize_name(task_id or f"UGC-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     now_ts = time.time()
@@ -1039,12 +1730,34 @@ async def run_render_pipeline(
         "video_saved": False,
     }
 
+    def has_valid_file(p: Path) -> bool:
+        return (not force_regenerate) and p.exists() and p.stat().st_size > 10_240
+
     cdp_url = ensure_flow_chrome_running()
 
     async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-        # (b-pre) Jika CHARACTER / ENVIRONMENT diawali NEW:, generate lewat URL Notebook khusus aset
-        need_new_char = char_spec.upper().startswith("NEW:")
-        need_new_env = env_spec.upper().startswith("NEW:")
+        # (b-pre) Jika CHARACTER / ENVIRONMENT diawali NEW:, cek stok lokal dulu sebelum buka Notebook
+        want_new_char = char_spec.upper().startswith("NEW:")
+        want_new_env = env_spec.upper().startswith("NEW:")
+        new_char_path = CONFIG["char_assets_dir"] / f"{sanitize_name(clean_tid)}-character.png"
+        new_env_path = CONFIG["env_assets_dir"] / f"{sanitize_name(clean_tid)}-environment.png"
+
+        need_new_char = False
+        if want_new_char:
+            if has_valid_file(new_char_path):
+                print(f"[SKIP] File aset sudah tersedia, memakai file lokal: {new_char_path}")
+                char_path = new_char_path
+            else:
+                need_new_char = True
+
+        need_new_env = False
+        if want_new_env:
+            if has_valid_file(new_env_path):
+                print(f"[SKIP] File aset sudah tersedia, memakai file lokal: {new_env_path}")
+                env_path = new_env_path
+            else:
+                need_new_env = True
+
         if need_new_char or need_new_env:
             async def notebook_asset_action(page):
                 nonlocal char_path, env_path
@@ -1053,87 +1766,192 @@ async def run_render_pipeline(
 
                 if need_new_char:
                     desc = char_spec.split(":", 1)[1].strip()
-                    new_char = CONFIG["char_assets_dir"] / f"{sanitize_name(clean_tid)}-character.png"
                     ok_c = await generate_image_on_gemini(
                         page,
                         prompt_text=build_11panel_character_prompt(desc),
-                        out_path=new_char,
-                        label=f"NEW 11-Panel Character ({new_char.name})",
+                        out_path=new_char_path,
+                        label=f"NEW 11-Panel Character ({new_char_path.name})",
                     )
                     if ok_c:
-                        char_path = new_char
+                        char_path = new_char_path
 
                 if need_new_env:
                     desc = env_spec.split(":", 1)[1].strip()
-                    new_env = CONFIG["env_assets_dir"] / f"{sanitize_name(clean_tid)}-environment.png"
                     ok_e = await generate_image_on_gemini(
                         page,
                         prompt_text=build_11panel_environment_prompt(desc),
-                        out_path=new_env,
-                        label=f"NEW 11-Panel Environment ({new_env.name})",
+                        out_path=new_env_path,
+                        label=f"NEW 11-Panel Environment ({new_env_path.name})",
                     )
                     if ok_e:
-                        env_path = new_env
+                        env_path = new_env_path
 
             await session.fetch(CONFIG["asset_notebook_url"], page_action=notebook_asset_action, network_idle=False, timeout=1800000)
 
-        if not need_new_char:
+        if not want_new_char:
             char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
-        if not need_new_env:
+        if not want_new_env:
             env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
 
         results["character_asset"] = str(char_path) if char_path else ""
         results["environment_asset"] = str(env_path) if env_path else ""
 
-        # (a) & (c): GEMINI WEB (0 Flow Credits)
-        async def gemini_pipeline_action(page):
-            await wait_if_google_login(page, "Gemini Web")
-            await select_gemini_model_hydrogen(page)
+        # Cek Smart Resume untuk 01_product_set.png, 02_storyboard.png, 03_first_frame.png
+        need_prod_set = False
+        if has_valid_file(prod_set_path):
+            print(f"[SKIP] {prod_set_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+            results["product_set_saved"] = True
+        elif raw_prod_path.exists():
+            need_prod_set = True
+        else:
+            print(f"[*] {raw_prod_path} belum ada, melewati generasi 01_product_set.png.")
 
-            # (a) Generate 11-panel Product Set dari 00_product_raw.jpg
-            if raw_prod_path.exists():
-                results["product_set_saved"] = await generate_image_on_gemini(
-                    page,
-                    prompt_text=build_11panel_product_prompt(product_hint),
-                    out_path=prod_set_path,
-                    label="11-Panel Product Set",
-                    attach_files=[raw_prod_path],
-                )
-            else:
-                print(f"[*] {raw_prod_path} belum ada, melewati generasi 01_product_set.png.")
+        need_sb = False
+        if has_valid_file(sb_path):
+            print(f"[SKIP] {sb_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+            results["storyboard_saved"] = True
+        elif sb_prompt:
+            need_sb = True
 
-            # (c) Lampirkan ketiga 11-panel ke Gemini Web -> 02_storyboard.png & 03_first_frame.png
-            ref_sheets = [p for p in (char_path, env_path, prod_set_path if prod_set_path.exists() else raw_prod_path) if p and p.exists()]
-            if sb_prompt:
-                results["storyboard_saved"] = await generate_image_on_gemini(
-                    page,
-                    prompt_text=build_split_storyboard_prompt(sb_prompt),
-                    out_path=sb_path,
-                    label="Storyboard 9:16 (75/25 Split)",
-                    attach_files=ref_sheets,
-                )
-            if ff_prompt:
-                results["first_frame_saved"] = await generate_image_on_gemini(
-                    page,
-                    prompt_text=ff_prompt,
-                    out_path=ff_path,
-                    label="First Frame 9:16",
-                    attach_files=ref_sheets,
-                )
+        need_ff = False
+        if has_valid_file(ff_path):
+            print(f"[SKIP] {ff_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+            results["first_frame_saved"] = True
+        elif ff_prompt:
+            need_ff = True
 
-        await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
+        # (a) & (c): GEMINI WEB hanya dibuka bila masih ada gambar yang perlu digenerate
+        if need_prod_set or need_sb or need_ff:
+            async def gemini_pipeline_action(page):
+                await wait_if_google_login(page, "Gemini Web")
+                await select_gemini_model_hydrogen(page)
+
+                if need_prod_set:
+                    results["product_set_saved"] = await generate_image_on_gemini(
+                        page,
+                        prompt_text=build_11panel_product_prompt(product_hint),
+                        out_path=prod_set_path,
+                        label="11-Panel Product Set",
+                        attach_files=[raw_prod_path],
+                    )
+
+                ref_sheets = [
+                    p
+                    for p in (char_path, env_path, prod_set_path if prod_set_path.exists() else raw_prod_path)
+                    if p and p.exists()
+                ]
+                if need_sb:
+                    results["storyboard_saved"] = await generate_image_on_gemini(
+                        page,
+                        prompt_text=build_split_storyboard_prompt(sb_prompt),
+                        out_path=sb_path,
+                        label="Storyboard 9:16 (75/25 Split)",
+                        attach_files=ref_sheets,
+                    )
+                if need_ff:
+                    results["first_frame_saved"] = await generate_image_on_gemini(
+                        page,
+                        prompt_text=ff_prompt,
+                        out_path=ff_path,
+                        label="First Frame 9:16",
+                        attach_files=ref_sheets,
+                    )
+
+            await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
+        else:
+            print("[SKIP] Semua gambar proyek (01_product_set, 02_storyboard, 03_first_frame) sudah lengkap, langsung lompat ke Google Flow.")
 
         # (d) GOOGLE FLOW (Pakai Flow Credits khusus Video)
+        audit_grid_path = out_dir / "05_video_audit_frames.png"
+        browser_grid_done = False
+
         if fl_prompt:
+            extra_refs = [p for p in (prod_set_path, char_path, env_path) if p and p.exists()]
+
             async def flow_action(page):
+                nonlocal browser_grid_done
                 results["video_saved"] = await generate_video_on_flow(
                     page,
                     flow_prompt=fl_prompt,
                     first_frame_path=ff_path if ff_path.exists() else None,
                     out_video_path=vid_path,
+                    extra_ingredients=extra_refs,
                 )
+                if results["video_saved"] and vid_path.exists():
+                    if not extract_video_audit_grid(vid_path, audit_grid_path):
+                        browser_grid_done = await capture_video_audit_grid_from_browser(page, audit_grid_path)
 
-            await session.fetch(CONFIG["flow_url"], page_action=flow_action, network_idle=False, timeout=300000)
+            await session.fetch(CONFIG["flow_url"], page_action=flow_action, network_idle=False, timeout=720000)
+
+        # (e) AUTO-AUDIT VISUAL VIDEO DI GEMINI WEB -> KIRIM FLOW_VIDEO_QA_CHECK KE QA
+        if results["video_saved"] and vid_path.exists():
+            if not audit_grid_path.exists() and not browser_grid_done:
+                extract_video_audit_grid(vid_path, audit_grid_path)
+
+            if audit_grid_path.exists():
+                audit_report = ""
+
+                async def video_audit_action(page):
+                    nonlocal audit_report
+                    audit_report = await audit_video_frames_on_gemini(
+                        page,
+                        grid_path=audit_grid_path,
+                        product_set_path=prod_set_path if prod_set_path.exists() else None,
+                    )
+
+                await session.fetch(CONFIG["gemini_url"], page_action=video_audit_action, network_idle=False, timeout=300000)
+
+                audit_status = "VISUAL_PASS" if "VISUAL_PASS" in audit_report.upper() else "VISUAL_GLITCH"
+                results["video_audit_status"] = audit_status
+                results["video_audit_grid"] = str(audit_grid_path)
+
+                public_urls = sync_project_assets_to_storage(
+                    clean_tid=clean_tid,
+                    char_path=char_path,
+                    env_path=env_path,
+                    prod_set_path=prod_set_path,
+                    sb_path=sb_path,
+                    ff_path=ff_path,
+                    vid_path=vid_path,
+                    audit_grid_path=audit_grid_path,
+                )
+                results["public_urls"] = public_urls
+
+                qa_content = (
+                    f"[FLOW_VIDEO_QA_CHECK] Status Awal Gemini: {audit_status}\n"
+                    f"Video: {public_urls.get('video') or vid_path}\n"
+                    f"Grid Audit Frame (00:00-00:07): {public_urls.get('audit_frames') or audit_grid_path}\n\n"
+                    f"Hasil Audit Visual:\n{audit_report}"
+                )
+                post_to_muse_bridge(
+                    sender="FlowWorker",
+                    recipient="QA",
+                    task_id=task_id or clean_tid,
+                    event_type="FLOW_VIDEO_QA_CHECK",
+                    content=qa_content,
+                    metadata={
+                        "audit_status": audit_status,
+                        "video_path": str(vid_path),
+                        "audit_grid_path": str(audit_grid_path),
+                        "product_set_path": str(prod_set_path) if prod_set_path.exists() else "",
+                        "public_urls": public_urls,
+                        "audit_report": audit_report,
+                    },
+                )
+            else:
+                print("[!] [Video Audit] Gagal membuat 05_video_audit_frames.png (cv2/ffmpeg/browser fallback tidak menghasilkan grid).")
+
+    if "public_urls" not in results:
+        results["public_urls"] = sync_project_assets_to_storage(
+            clean_tid=clean_tid,
+            char_path=char_path,
+            env_path=env_path,
+            prod_set_path=prod_set_path,
+            sb_path=sb_path,
+            ff_path=ff_path,
+            vid_path=vid_path,
+            audit_grid_path=audit_grid_path,
+        )
 
     saved_list = [f.name for f in sorted(out_dir.iterdir()) if f.is_file()]
     summary = (
@@ -1153,7 +1971,7 @@ async def run_render_pipeline(
         task_id=task_id or clean_tid,
         event_type="FLOW_RENDER_READY",
         content=summary,
-        metadata={**results, "files": saved_list},
+        metadata={**results, "files": saved_list, "public_urls": results.get("public_urls") or {}},
     )
     return results
 
@@ -1247,6 +2065,7 @@ async def run_daemon() -> None:
                         storyboard_prompt=body.get("storyboard_prompt", ""),
                         first_frame_prompt=body.get("first_frame_prompt", ""),
                         flow_prompt=body.get("flow_prompt", ""),
+                        force_regenerate=bool(body.get("force_regenerate", False)),
                     ),
                     main_loop,
                 )
@@ -1276,35 +2095,55 @@ async def run_daemon() -> None:
     except Exception as exc:
         print(f"[!] Gagal membuka Chrome FlowStudio saat startup: {exc}")
 
-    # Poller ringan untuk sinyal darurat [STOP_SEMUA_AGENT] di Supabase
+    # Poller Supabase untuk [STOP_SEMUA_AGENT] dan auto-trigger [RUN_FLOW_RENDER: <TASK_ID>]
     if CONFIG["supabase_key"]:
         seen_ids: set[Any] = set()
+        processed_render_msgs: set[Any] = set()
         initialized = False
-        key = CONFIG["supabase_key"]
-        headers = {"Content-Type": "application/json", "apikey": key}
-        if not key.startswith("sb_secret_"):
-            headers["Authorization"] = f"Bearer {key}"
-        poll_url = f"{CONFIG['supabase_url']}/rest/v1/messages?select=id,body,created_at&order=id.desc&limit=10"
+        print("[*] Memantau antrean Supabase untuk [RUN_FLOW_RENDER: ...] dan [STOP_SEMUA_AGENT]...")
         while True:
-            try:
-                req = Request(poll_url, headers=headers, method="GET")
-                with urlopen(req, timeout=15) as resp:
-                    rows = json.loads(resp.read().decode("utf-8"))
-                if isinstance(rows, list):
-                    if not initialized:
-                        for r in rows:
+            rows = supabase_rest_get("/rest/v1/messages?select=id,sender,body,task_id,created_at&order=id.desc&limit=20")
+            if isinstance(rows, list):
+                if not initialized:
+                    for r in rows:
+                        seen_ids.add(r.get("id"))
+                    initialized = True
+                else:
+                    rows_asc = sorted(rows, key=lambda x: int(x.get("id") or 0))
+                    stop_found = False
+                    for r in rows_asc:
+                        mid = r.get("id")
+                        if mid in seen_ids:
+                            continue
+                        if "[STOP_SEMUA_AGENT]" in str(r.get("body") or ""):
+                            stop_found = True
+                    if stop_found:
+                        trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
+                        for r in rows_asc:
                             seen_ids.add(r.get("id"))
-                        initialized = True
                     else:
-                        for r in rows:
+                        for r in rows_asc:
                             mid = r.get("id")
                             if mid in seen_ids:
                                 continue
                             seen_ids.add(mid)
-                            if "[STOP_SEMUA_AGENT]" in str(r.get("body") or ""):
-                                trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
-            except Exception:
-                pass
+                            body_txt = str(r.get("body") or "")
+                            m_run = re.search(r"\[RUN_FLOW_RENDER:\s*([A-Za-z0-9._-]+)\]", body_txt, flags=re.IGNORECASE)
+                            if m_run and mid not in processed_render_msgs:
+                                processed_render_msgs.add(mid)
+                                target_tid = m_run.group(1).strip()
+                                print(f"[+] [Auto-Trigger] Terdeteksi [RUN_FLOW_RENDER: {target_tid}] (pesan #{mid}). Mencari draf Eksekusi...")
+                                draft_txt = fetch_latest_eksekusi_draft(target_tid)
+                                if not draft_txt:
+                                    print(f"[!] [Auto-Trigger] Draf Eksekusi untuk {target_tid} belum ditemukan di tabel messages.")
+                                else:
+                                    STOP_REQUESTED = False
+                                    fut = asyncio.run_coroutine_threadsafe(
+                                        run_render_pipeline(task_id=target_tid, raw_draft=draft_txt),
+                                        main_loop,
+                                    )
+                                    ACTIVE_FUTURES.add(fut)
+                                    fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
             await asyncio.sleep(6)
     else:
         await asyncio.Event().wait()

@@ -565,6 +565,83 @@ def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id:
     return None
 
 
+async def progressive_scroll_until_ready(page, target_limit: int) -> None:
+    """Progressive Scroll + Conditional Wait hingga kartu produk Shopee ter-render penuh (bukan skeleton)."""
+    await page.wait_for_selector('a[href*="-i."]', timeout=15000)
+    goal = target_limit + 4
+
+    async def inspect_dom_cards() -> dict[str, Any]:
+        return await page.evaluate(
+            """() => {
+                const links = Array.from(document.querySelectorAll('a[href*="-i."]'));
+                const seen = new Set();
+                let rendered = 0;
+                for (const a of links) {
+                    const href = a.getAttribute('href') || '';
+                    const m = href.match(/-i\\.(\\d+)\\.(\\d+)/);
+                    if (!m) continue;
+                    const itemId = m[2];
+                    if (seen.has(itemId)) continue;
+                    seen.add(itemId);
+
+                    const card = a.closest('li, [data-sqe="item"], .shopee-search-item-result__item') || a;
+                    const img = card.querySelector('img');
+                    const alt = img ? (img.getAttribute('alt') || '').trim() : '';
+                    const txt = (card.innerText || '').trim();
+                    const hasRealTitle = alt.length >= 6 || txt.length >= 15;
+                    if (hasRealTitle) rendered += 1;
+                }
+                const scrollY = window.scrollY || window.pageYOffset || 0;
+                const innerH = window.innerHeight || 800;
+                const docH = Math.max(document.body.scrollHeight || 0, document.documentElement.scrollHeight || 0);
+                const atBottom = (scrollY + innerH) >= (docH - 120);
+                return { totalUnique: seen.size, rendered, atBottom };
+            }"""
+        )
+
+    stall_at_bottom = 0
+    last_logged = -1
+    for _ in range(35):
+        state = await inspect_dom_cards()
+        rendered = int(state.get("rendered", 0))
+        if rendered != last_logged:
+            print(f"[Shopee Scout] Terdeteksi {rendered}/{target_limit} kartu produk ter-render di DOM...")
+            last_logged = rendered
+
+        if rendered >= goal:
+            break
+
+        prev_rendered = rendered
+        await page.evaluate("window.scrollBy(0, 800)")
+
+        # Conditional wait: cek tiap 0.25 detik, maks 4 detik per scroll
+        grew = False
+        for _ in range(16):
+            await page.wait_for_timeout(250)
+            cur = await inspect_dom_cards()
+            cur_rendered = int(cur.get("rendered", 0))
+            if cur_rendered > prev_rendered or cur_rendered >= goal:
+                grew = True
+                state = cur
+                break
+            state = cur
+
+        if grew:
+            stall_at_bottom = 0
+            continue
+
+        if state.get("atBottom"):
+            stall_at_bottom += 1
+            if stall_at_bottom >= 3:
+                print(f"[Shopee Scout] Mencapai dasar halaman setelah 3 upaya scroll ({state.get('rendered', 0)}/{target_limit} kartu).")
+                break
+            # Sedikit scroll-up 200px lalu scroll-down untuk memicu observer lazy-load Shopee
+            await page.evaluate("window.scrollBy(0, -200)")
+            await page.wait_for_timeout(350)
+            await page.evaluate("window.scrollBy(0, 500)")
+            await page.wait_for_timeout(600)
+
+
 # ==============================================================================
 # TAHAP 1: DISCOVER TERLARIS -> KIRIM KE AGEN QA DI MUSE CREATIVE LAB
 # ==============================================================================
@@ -602,9 +679,8 @@ async def run_stage1_discover(
             await page.wait_for_timeout(1800)
             await inspect_and_wait_human_check(page)
 
-        await page.wait_for_selector('a[href*="-i."]', timeout=20000)
-        await auto_scroll(page, steps=5, delay_ms=850)
-        dom_products = await extract_search_dom(page, limit=max_products)
+        await progressive_scroll_until_ready(page, max_products)
+        dom_products = await extract_search_dom(page, limit=max_products + 4)
 
     captured_responses: list[tuple[str, str]] = []
 
@@ -627,6 +703,7 @@ async def run_stage1_discover(
 
     dom_by_id = {p["item_id"]: p for p in dom_products}
     products: list[dict[str, Any]] = []
+    added_ids: set[int] = set()
     if api_products:
         for p in api_products:
             d = dom_by_id.get(p["item_id"])
@@ -645,10 +722,19 @@ async def run_stage1_discover(
                     p["thumbnail_url"] = d["thumbnail_url"]
                 if p["product_url"].endswith(f"/-i.{p['shop_id']}.{p['item_id']}") and d["product_url"]:
                     p["product_url"] = d["product_url"]
-            if p["name"] or p["price_idr"]:
+            if (p["name"] or p["price_idr"]) and p["item_id"] not in added_ids:
                 products.append(p)
-    if not products and dom_products:
-        products = dom_products
+                added_ids.add(p["item_id"])
+
+    # Lengkapi kekurangan dari extract_search_dom jika API mengembalikan kurang dari max_products
+    if len(products) < max_products and dom_products:
+        for d in dom_products:
+            if len(products) >= max_products:
+                break
+            if (d.get("name") or d.get("price_idr")) and d["item_id"] not in added_ids:
+                products.append(d)
+                added_ids.add(d["item_id"])
+
     products = products[:max_products]
 
     products.sort(key=lambda x: x.get("historical_sold", 0), reverse=True)

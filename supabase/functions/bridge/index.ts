@@ -9,6 +9,8 @@ const corsHeaders = {
 const EVENT_STATUS_MAP: Record<string, string> = {
   SHOPEE_CANDIDATES_READY: "candidates_ready",
   SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched_for_eksekusi",
+  FLOW_RENDER_READY: "flow_render_ready",
+  FLOW_VIDEO_QA_CHECK: "flow_video_qa_review",
 };
 
 async function sha256Hex(text: string) {
@@ -138,7 +140,13 @@ Deno.serve(async (req) => {
           : "";
     const eventType =
       typeof payload.event_type === "string" ? payload.event_type.trim() : "";
-    const metadata = payload.metadata ?? null;
+    let metadata: Record<string, unknown> | null =
+      payload.metadata && typeof payload.metadata === "object"
+        ? { ...payload.metadata }
+        : null;
+    if (payload.public_urls && typeof payload.public_urls === "object") {
+      metadata = { ...(metadata ?? {}), public_urls: payload.public_urls };
+    }
     const taskId = sanitizeTaskId(payload.task_id);
 
     if (!recipient || (!rawText.trim() && !eventType)) {
