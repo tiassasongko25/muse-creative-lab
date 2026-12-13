@@ -736,10 +736,35 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
                 description = descMatch[1].trim().slice(0, 2000);
             }
 
-            const imgs = Array.from(document.querySelectorAll('img[src*="susercontent"], picture img'))
-                .map(img => img.getAttribute('src') || '')
-                .filter(src => src.startsWith('http') && !/avatar|icon|badge|flag/i.test(src));
-            const gallery = [...new Set(imgs)].slice(0, 8);
+            const rawImgs = Array.from(document.querySelectorAll('img[src*="susercontent"], picture img'));
+            const scored = [];
+            const seenSrc = new Set();
+            for (const img of rawImgs) {
+                if (img.closest('header, nav, [role="banner"], [class*="navbar"], [class*="header"], [class*="avatar"]')) {
+                    continue;
+                }
+                const src = (img.currentSrc || img.getAttribute('src') || '').trim();
+                if (!src.startsWith('http')) continue;
+                const cleanUrl = src.split('?')[0];
+                if (/11134233-|avatar|icon|badge|flag|logo/i.test(cleanUrl)) continue;
+                if (/_tn(?:@|\\.[a-z0-9]+)?$/i.test(cleanUrl) || cleanUrl.toLowerCase().endsWith('_tn')) continue;
+                if (seenSrc.has(src)) continue;
+
+                const nw = img.naturalWidth || 0;
+                const nh = img.naturalHeight || 0;
+                const r = img.getBoundingClientRect();
+                const cw = r.width || 0;
+                const ch = r.height || 0;
+                if (nw < 250 && cw < 250) continue;
+                if (r.top < 110 && ch < 120) continue;
+
+                seenSrc.add(src);
+                const inHeroZone = r.top >= 80 && r.top <= 950 ? 1 : 0;
+                const area = Math.max(nw * nh, cw * ch);
+                scored.push({ src, inHeroZone, area });
+            }
+            scored.sort((a, b) => (b.inHeroZone - a.inHeroZone) || (b.area - a.area));
+            const gallery = scored.map(x => x.src).slice(0, 8);
 
             return {
                 title,
@@ -866,14 +891,52 @@ async def run_stage2_enrich_for_eksekusi(
 
             await asyncio.sleep(2.5)
 
+    def is_clean_product_url(u: str) -> bool:
+        if not u or not u.startswith("http"):
+            return False
+        base = u.split("?")[0].lower()
+        if "11134233-" in base or any(k in base for k in ("avatar", "icon", "badge", "flag")):
+            return False
+        if base.endswith("_tn") or re.search(r"_tn(?:@|\.[a-z0-9]+)?$", base):
+            return False
+        return True
+
+    def strip_tn_suffix(u: str) -> str:
+        if not u:
+            return ""
+        base, *rest = u.split("?", 1)
+        cleaned = re.sub(r"_tn(?=@|\.[a-z0-9]+|$)", "", base, flags=re.IGNORECASE)
+        return f"{cleaned}?{rest[0]}" if rest else cleaned
+
+    candidates_thumb_map: dict[int, str] = {}
+    cand_file = Path("shopee_candidates.json")
+    if cand_file.exists():
+        try:
+            cand_data = json.loads(cand_file.read_text(encoding="utf-8"))
+            for c in cand_data.get("candidates") or []:
+                cid = c.get("item_id")
+                turl = c.get("thumbnail_url") or ""
+                if cid and turl:
+                    candidates_thumb_map[int(cid)] = strip_tn_suffix(turl)
+        except Exception as exc:
+            print(f"[*] Gagal baca fallback thumbnail dari shopee_candidates.json: {exc}")
+
     project_folder = CONFIG["projects_root"] / sanitize_task_folder(task_id)
     raw_img_path = project_folder / "00_product_raw.jpg"
     raw_img_saved = False
     saved_product_images: list[str] = []
     for idx, prod in enumerate(enriched_products, start=1):
-        imgs = prod.get("gallery_images") or []
+        clean_gallery = [u for u in (prod.get("gallery_images") or []) if is_clean_product_url(u)]
+        prod["gallery_images"] = clean_gallery
+        chosen_url = clean_gallery[0] if clean_gallery else ""
+        if not chosen_url and prod.get("item_id"):
+            fb = candidates_thumb_map.get(int(prod["item_id"]), "")
+            if is_clean_product_url(fb):
+                chosen_url = fb
+                print(f"[*] Memakai fallback thumbnail shopee_candidates.json untuk produk #{idx}: {chosen_url}")
+
         per_prod_path = project_folder / f"00_product_{idx}_raw.jpg"
-        if imgs and download_product_raw_image(imgs[0], per_prod_path):
+        if chosen_url and download_product_raw_image(chosen_url, per_prod_path):
             saved_product_images.append(str(per_prod_path))
             if not raw_img_saved:
                 try:
@@ -933,11 +996,32 @@ async def run_stage2_enrich_for_eksekusi(
 # ==============================================================================
 # DAEMON MODE: LOCAL WEBHOOK SERVER + SUPABASE POLLING WORKER
 # ==============================================================================
+STOP_REQUESTED = False
+STOP_CUTOFF_TS = ""
+QUEUE: list[Any] = []
+ACTIVE_FUTURES: set[Any] = set()
+
+
+def trigger_emergency_stop(reason: str = "manual") -> None:
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+    QUEUE.clear()
+    RECENT_DISCOVER_JOBS.clear()
+    cancelled = 0
+    for fut in list(ACTIVE_FUTURES):
+        if not fut.done():
+            fut.cancel()
+            cancelled += 1
+    ACTIVE_FUTURES.clear()
+    print(f"[!] [EMERGENCY STOP] Shopee Scout dihentikan ({reason}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
+
+
 async def supabase_queue_poller() -> None:
     """
     Memantau pesan baru di Supabase tabel 'messages' menggunakan select=*
     dan mendeteksi nama kolom otomatis agar tidak gagal akibat perbedaan skema.
     """
+    global STOP_REQUESTED, STOP_CUTOFF_TS
     seen_message_ids: set[Any] = set()
     schema_logged = False
     print("[*] Memantau antrean perintah dari Supabase tabel 'messages' (select=*)...")
@@ -963,11 +1047,39 @@ async def supabase_queue_poller() -> None:
             id_col = DETECTED_MESSAGE_SCHEMA["id_col"]
             content_col = DETECTED_MESSAGE_SCHEMA["content_col"]
 
+            # Cek apakah ada sinyal [STOP_SEMUA_AGENT] baru terlebih dahulu
+            latest_stop_ts = ""
+            for row in rows_sorted:
+                msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
+                if msg_id in seen_message_ids:
+                    continue
+                content = str(row.get(content_col) or "")
+                if "[STOP_SEMUA_AGENT]" in content:
+                    ts = str(row.get("created_at") or row.get("timestamp") or "")
+                    if ts >= latest_stop_ts:
+                        latest_stop_ts = ts
+
+            if latest_stop_ts:
+                STOP_CUTOFF_TS = latest_stop_ts
+                trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
+                for row in rows_sorted:
+                    ts = str(row.get("created_at") or row.get("timestamp") or "")
+                    if ts <= STOP_CUTOFF_TS:
+                        msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
+                        seen_message_ids.add(msg_id)
+                STOP_REQUESTED = False
+                await asyncio.sleep(CONFIG["poll_interval_sec"])
+                continue
+
             for row in rows_sorted:
                 msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
                 if msg_id in seen_message_ids:
                     continue
                 seen_message_ids.add(msg_id)
+
+                row_ts = str(row.get("created_at") or row.get("timestamp") or "")
+                if STOP_CUTOFF_TS and row_ts and row_ts <= STOP_CUTOFF_TS:
+                    continue
 
                 content = str(row.get(content_col) or "")
                 task_id = row.get("task_id")
@@ -976,12 +1088,15 @@ async def supabase_queue_poller() -> None:
                     json_match = re.search(r"\{.*\}", content, re.DOTALL)
                     if json_match:
                         try:
+                            STOP_REQUESTED = False
                             cmd = json.loads(json_match.group(0))
                             await run_stage1_discover(
                                 keyword=cmd.get("keyword", ""),
                                 max_products=int(cmd.get("limit", 20)),
                                 task_id=cmd.get("task_id") or task_id,
                             )
+                        except asyncio.CancelledError:
+                            print("[!] RUN_SHOPEE_SCOUT dibatalkan oleh STOP_SEMUA_AGENT.")
                         except Exception as exc:
                             print(f"[!] Error eksekusi RUN_SHOPEE_SCOUT: {exc}")
 
@@ -989,6 +1104,7 @@ async def supabase_queue_poller() -> None:
                     json_match = re.search(r"\{.*\}", content, re.DOTALL)
                     if json_match:
                         try:
+                            STOP_REQUESTED = False
                             cmd = json.loads(json_match.group(0))
                             approved = cmd.get("approved_products") or []
                             if approved:
@@ -996,6 +1112,8 @@ async def supabase_queue_poller() -> None:
                                     approved_items=approved,
                                     task_id=cmd.get("task_id") or task_id,
                                 )
+                        except asyncio.CancelledError:
+                            print("[!] QA_APPROVED_PRODUCTS dibatalkan oleh STOP_SEMUA_AGENT.")
                         except Exception as exc:
                             print(f"[!] Error eksekusi QA_APPROVED_PRODUCTS: {exc}")
 
@@ -1042,8 +1160,14 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
                 return
 
             try:
-                if self.path == "/discover":
-                    asyncio.run_coroutine_threadsafe(
+                if self.path == "/stop-all":
+                    trigger_emergency_stop("HTTP POST /stop-all")
+                    self._send_json(200, {"ok": True, "stopped": True, "worker": "shopee_scout"})
+
+                elif self.path == "/discover":
+                    global STOP_REQUESTED
+                    STOP_REQUESTED = False
+                    fut = asyncio.run_coroutine_threadsafe(
                         run_stage1_discover(
                             keyword=body["keyword"],
                             max_products=int(body.get("max_products", 20)),
@@ -1051,17 +1175,22 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
                         ),
                         main_loop,
                     )
+                    ACTIVE_FUTURES.add(fut)
+                    fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                     self._send_json(202, {"ok": True, "queued": True, "keyword": body["keyword"], "task_id": body.get("task_id")})
 
                 elif self.path == "/qa-approved":
+                    STOP_REQUESTED = False
                     approved = body if isinstance(body, list) else body.get("approved_products", [])
-                    asyncio.run_coroutine_threadsafe(
+                    fut = asyncio.run_coroutine_threadsafe(
                         run_stage2_enrich_for_eksekusi(
                             approved_items=approved,
                             task_id=body.get("task_id") if isinstance(body, dict) else None,
                         ),
                         main_loop,
                     )
+                    ACTIVE_FUTURES.add(fut)
+                    fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                     self._send_json(202, {"ok": True, "queued": True, "count": len(approved)})
                 else:
                     self._send_json(404, {"error": f"Unknown route: {self.path}"})

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Menu, RefreshCw, AlertTriangle, X } from "lucide-react";
+import { Menu, RefreshCw, AlertTriangle, X, OctagonX } from "lucide-react";
 import {
   supabase,
   APP_NAME,
@@ -17,6 +17,7 @@ import {
   computeAlerts,
   fetchMessages,
   postBridgeMessage,
+  emergencyStopAllAgents,
   loadStudioConfig,
   saveStudioConfig,
 } from "./lib/bridge";
@@ -79,6 +80,7 @@ export default function App() {
     () => localStorage.getItem(SOUND_ENABLED_KEY) !== "0"
   );
   const [toasts, setToasts] = useState([]);
+  const [stopBusy, setStopBusy] = useState(false);
   const [pendingProposal, setPendingProposal] = useState(null);
   const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
 
@@ -420,6 +422,32 @@ export default function App() {
     );
   };
 
+  const handleEmergencyStop = async () => {
+    if (stopBusy) return;
+    setStopBusy(true);
+    try {
+      const res = await emergencyStopAllAgents();
+      const id = `stop-${Date.now()}`;
+      const toastMsg = res.ok
+        ? "Perintah STOP terkirim ke seluruh agent & worker lokal."
+        : `Perintah STOP lokal dikirim; bridge gagal (${res.bridge?.error || "cek token Owner"}).`;
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        { id, title: "STOP SEMUA AGENT", desc: toastMsg, projectId: null },
+      ]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 5000);
+      if (res.ok) {
+        loadAll();
+      } else if (res.bridge?.needToken) {
+        setSessionModalOpen(true);
+      }
+    } finally {
+      setStopBusy(false);
+    }
+  };
+
   const currentProjectObj = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || null,
     [projects, activeProjectId]
@@ -489,6 +517,22 @@ export default function App() {
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Global Control Strip (1-Click Emergency Stop) */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E4E1DA] bg-white px-4 py-1.5 sm:px-6">
+          <span className="truncate text-[11px] font-medium text-[#5E5A53]">
+            {APP_NAME} &bull; Kontrol Darurat Global
+          </span>
+          <button
+            type="button"
+            disabled={stopBusy}
+            onClick={handleEmergencyStop}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#DC2626] px-3 py-1 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
+          >
+            <OctagonX className="h-3.5 w-3.5" />
+            <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
+          </button>
+        </div>
+
         {/* Global Alert Banner */}
         {alerts.length > 0 && (
           <div

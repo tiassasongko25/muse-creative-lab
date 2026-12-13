@@ -905,3 +905,53 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
 
   return sections.join("\n");
 }
+
+export async function emergencyStopAllAgents() {
+  const stopBody =
+    "[DARURAT: STOP_SEMUA_AGENT] [DARI: Owner] [UNTUK: semua] Hentikan paksa semua antrean task yang sedang berjalan, pending, maupun error sekarang juga dan fokus standby untuk task selanjutnya.";
+
+  const callLocalStop = async (url) => {
+    try {
+      const res = await fetch(`${url}/stop-all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "emergency_stop_ui" }),
+        signal: AbortSignal.timeout(3000),
+      });
+      return { ok: res.ok, status: res.status };
+    } catch {
+      return { ok: false, offline: true };
+    }
+  };
+
+  const cancelPendingTasks = async () => {
+    try {
+      const { error } = await supabase
+        .from("tasks")
+        .update({
+          status: "cancelled",
+          last_event: "STOP_SEMUA_AGENT",
+          updated_at: new Date().toISOString(),
+        })
+        .not("status", "in", "(completed,cancelled)");
+      return { ok: !error, error: error?.message || null };
+    } catch (err) {
+      return { ok: false, error: err?.message || "skip" };
+    }
+  };
+
+  const [bridgeRes, tasksRes, scoutStop, flowStop] = await Promise.all([
+    postBridgeMessage("semua", stopBody, null),
+    cancelPendingTasks(),
+    callLocalStop(LOCAL_SCOUT_URL),
+    callLocalStop(LOCAL_FLOW_URL),
+  ]);
+
+  return {
+    ok: Boolean(bridgeRes?.ok),
+    bridge: bridgeRes,
+    tasks: tasksRes,
+    scout: scoutStop,
+    flow: flowStop,
+  };
+}

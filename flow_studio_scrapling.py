@@ -44,6 +44,23 @@ CONFIG = {
 }
 
 RECENT_RENDER_JOBS: dict[str, float] = {}
+STOP_REQUESTED = False
+QUEUE: list[Any] = []
+ACTIVE_FUTURES: set[Any] = set()
+
+
+def trigger_emergency_stop(reason: str = "manual") -> None:
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+    QUEUE.clear()
+    RECENT_RENDER_JOBS.clear()
+    cancelled = 0
+    for fut in list(ACTIVE_FUTURES):
+        if not fut.done():
+            fut.cancel()
+            cancelled += 1
+    ACTIVE_FUTURES.clear()
+    print(f"[!] [EMERGENCY STOP] Flow Studio dihentikan ({reason}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
 
 
 # ==============================================================================
@@ -768,6 +785,9 @@ async def generate_image_on_gemini(
     print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
     elapsed_gen = 0
     while True:
+        if STOP_REQUESTED:
+            print(f"[!] Generasi {label} dihentikan oleh STOP_SEMUA_AGENT.")
+            return False
         await page.wait_for_timeout(1000)
         elapsed_gen += 1
         cur_count = await count_generated_images_deep(page)
@@ -782,6 +802,9 @@ async def generate_image_on_gemini(
     img_info = None
     elapsed_img = 0
     while True:
+        if STOP_REQUESTED:
+            print(f"[!] Unduh {label} dihentikan oleh STOP_SEMUA_AGENT.")
+            return False
         img_info = await inspect_latest_generated_image_deep(page)
         if img_info and img_info.get("src"):
             print(
@@ -1186,17 +1209,24 @@ async def run_daemon() -> None:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
-            if self.path == "/generate-asset":
+            if self.path == "/stop-all":
+                trigger_emergency_stop("HTTP POST /stop-all")
+                self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio"})
+            elif self.path == "/generate-asset":
+                global STOP_REQUESTED
+                STOP_REQUESTED = False
                 asset_type = str(body.get("type") or "").strip().lower()
                 description = str(body.get("description") or "").strip()
                 filename = str(body.get("filename") or "").strip()
                 if asset_type not in ("character", "environment") or not description:
                     self._send_json(400, {"error": "type ('character'|'environment') dan description wajib diisi"})
                     return
-                asyncio.run_coroutine_threadsafe(
+                fut = asyncio.run_coroutine_threadsafe(
                     run_generate_asset(asset_type=asset_type, description=description, filename=filename),
                     main_loop,
                 )
+                ACTIVE_FUTURES.add(fut)
+                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                 target_dir = CONFIG["char_assets_dir"] if asset_type == "character" else CONFIG["env_assets_dir"]
                 self._send_json(
                     202,
@@ -1209,7 +1239,8 @@ async def run_daemon() -> None:
                     },
                 )
             elif self.path == "/render-pipeline":
-                asyncio.run_coroutine_threadsafe(
+                STOP_REQUESTED = False
+                fut = asyncio.run_coroutine_threadsafe(
                     run_render_pipeline(
                         task_id=body.get("task_id"),
                         raw_draft=body.get("raw_draft", ""),
@@ -1219,6 +1250,8 @@ async def run_daemon() -> None:
                     ),
                     main_loop,
                 )
+                ACTIVE_FUTURES.add(fut)
+                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                 self._send_json(
                     202,
                     {
@@ -1243,7 +1276,38 @@ async def run_daemon() -> None:
     except Exception as exc:
         print(f"[!] Gagal membuka Chrome FlowStudio saat startup: {exc}")
 
-    await asyncio.Event().wait()
+    # Poller ringan untuk sinyal darurat [STOP_SEMUA_AGENT] di Supabase
+    if CONFIG["supabase_key"]:
+        seen_ids: set[Any] = set()
+        initialized = False
+        key = CONFIG["supabase_key"]
+        headers = {"Content-Type": "application/json", "apikey": key}
+        if not key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {key}"
+        poll_url = f"{CONFIG['supabase_url']}/rest/v1/messages?select=id,body,created_at&order=id.desc&limit=10"
+        while True:
+            try:
+                req = Request(poll_url, headers=headers, method="GET")
+                with urlopen(req, timeout=15) as resp:
+                    rows = json.loads(resp.read().decode("utf-8"))
+                if isinstance(rows, list):
+                    if not initialized:
+                        for r in rows:
+                            seen_ids.add(r.get("id"))
+                        initialized = True
+                    else:
+                        for r in rows:
+                            mid = r.get("id")
+                            if mid in seen_ids:
+                                continue
+                            seen_ids.add(mid)
+                            if "[STOP_SEMUA_AGENT]" in str(r.get("body") or ""):
+                                trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
+            except Exception:
+                pass
+            await asyncio.sleep(6)
+    else:
+        await asyncio.Event().wait()
 
 
 def main() -> None:

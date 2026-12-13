@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-12 22:24 WIB
+- **Terakhir diperbarui:** 2026-12-13 14:10 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -14,7 +14,7 @@
 Dibangun dengan **React + Vite + Tailwind CSS**, terhubung ke **Supabase** (Realtime + polling cadangan 10 detik) dan worker lokal via HTTP.
 
 ### Fitur & Komponen Utama (`src/`)
-- `src/App.jsx`: Routing utama (`Home`, `#general`, ruang `#<TASK_ID>`, `Monitor Progres`, `Autopilot`), notifikasi push & suara, penghitung belum dibaca, handler reaksi/approval/usulan task.
+- `src/App.jsx`: Routing utama (`Home`, `#general`, ruang `#<TASK_ID>`, `Monitor Progres`, `Autopilot`), tombol darurat 1-klik **Stop Semua Agent** di bilah kontrol global, notifikasi push & suara, penghitung belum dibaca, handler reaksi/approval/usulan task.
 - `src/lib/bridge.js`:
   - Identitas aplikasi `Muse Creative Lab`, nama tampilan Owner: **Pak Bos Tias**.
   - Validasi `isProjectTaskId` (mengabaikan `METRICS`, `GENERAL`, `ATURAN-*`, dan format tidak valid seperti `--task-id`).
@@ -92,11 +92,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
   - `src/lib/bridge.js` & `src/components/MessageBubble.jsx` (tombol `Kirim ke Flow Studio` + badge `Render Flow Selesai`, sudah build & push ke `main` commit `ad54171`).
   - `mulai-semua-worker.bat` & `scripts/mulai-semua-worker-grid.ps1` (launcher 1-klik grid kiri-kanan).
   - `.gitignore` (mengecualikan `start-scout.ps1`, `start-flow-studio.ps1`, dan file JSON hasil scrape lokal).
-  - `shopee_scout_scrapling.py` (auto-generate `PROJECT-YYYYMMDD-HHMMSS` sejak tahap `/discover` bila `task_id` kosong, koreksi `stock_total` minimal `99` bila spesifikasi menyebut `"TERSEDIA"`, filter variasi dari teks tombol/rating UI Shopee, dan simpan foto per produk `00_product_1_raw.jpg`, `00_product_2_raw.jpg`, dst. + salin produk pertama ke `00_product_raw.jpg`).
+  - `shopee_scout_scrapling.py` (auto-generate `PROJECT-YYYYMMDD-HHMMSS` sejak tahap `/discover` bila `task_id` kosong, koreksi `stock_total` minimal `99` bila spesifikasi menyebut `"TERSEDIA"`, filter variasi dari teks tombol/rating UI Shopee, filter `extract_pdp_dom` agar mengecualikan avatar header `11134233-` & thumbnail `_tn` + prioritaskan gambar utama PDP `>= 250px` dengan fallback `thumbnail_url` dari `shopee_candidates.json`, serta simpan `00_product_1_raw.jpg`, `00_product_2_raw.jpg`, dst. + `00_product_raw.jpg`).
   - `src/lib/bridge.js` & `src/components/MessageBubble.jsx` (ekstraksi otomatis `PROJECT-...` dari `[TUGAS: PROJECT-...]` lewat `resolveTaskIdFromMessage()` bila `message.task_id` null, sehingga tombol **Kirim ke Flow Studio** selalu muncul pada draf `Eksekusi` dan mengirim `task_id` valid ke `:8766/render-pipeline`).
   - `flow_studio_scrapling.py` (generator aset Character/Environment diarahkan ke Gemini Notebook `https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93` dengan model `"Hydrogen"`, deteksi `<generated-image>` baru tiap 1 detik, ambil `<img src>` resolusi penuh `=s0` dan unduh langsung via `page.context.request.get` + fallback canvas/screenshot `<img>`, validasi ukuran `> 10 KB`).
   - `src/lib/bridge.js` & `src/components/ChatView.jsx` (tombol/panel cepat **Generator Stok Aset** memanggil `:8766/generate-asset`).
   - `src/lib/bridge.js` & `src/components/MonitorView.jsx` (fitur **Salin Snapshot Supervisor**: filter per Task ID atau Semua Aktivitas Terbaru, cek live `/health` worker `:8765` & `:8766`, status tabel `tasks` + durasi tahapan, kronologi 30 pesan terakhir + ringkasan metadata JSON, salin ke clipboard + toast konfirmasi).
+  - `src/App.jsx`, `src/lib/bridge.js`, `shopee_scout_scrapling.py`, `flow_studio_scrapling.py` (fitur 1-klik **Stop Semua Agent**: broadcast `[DARURAT: STOP_SEMUA_AGENT]` ke seluruh agen, batalkan task `public.tasks` belum selesai ke `cancelled`, panggil `POST /stop-all` pada `:8765` & `:8766`, serta deteksi `[STOP_SEMUA_AGENT]` di poller kedua worker untuk mengosongkan antrean & standby).
   - `STATUS-PROJECT.md` & `STATUS-PROJECT.pdf` (disinkronkan otomatis ke `G:\My Drive\Muse-Creative-Lab\`).
 
 ### Kendala / Catatan Operasional Terakhir
