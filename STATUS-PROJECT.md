@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-13 18:20 WIB
+- **Terakhir diperbarui:** 2026-12-13 18:33 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -102,6 +102,7 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
   - `supabase/functions/bridge/index.ts` (menambahkan `FLOW_VIDEO_QA_CHECK -> flow_video_qa_review` dan `FLOW_RENDER_READY -> flow_render_ready` pada `EVENT_STATUS_MAP` agar metadata pesan & status tabel `tasks` ikut diperbarui).
   - `flow_studio_scrapling.py` & `supabase/functions/bridge/index.ts` (upload otomatis seluruh aset render ke Supabase Storage bucket `project-assets/<TASK_ID>/` dengan `x-upsert: true` dan menyertakan `public_urls` lengkap di metadata event `FLOW_RENDER_READY` & `FLOW_VIDEO_QA_CHECK`).
   - `src/components/MessageBubble.jsx` (perombakan tampilan chat mobile-friendly: menyembunyikan blok ```` ```json ```` mentah di balik lipatan `Lihat Data JSON (Teknis)`, merapikan tag sistem ke badge header, menampilkan **Product Cards** responsif untuk `SHOPEE_CANDIDATES_READY` & `SHOPEE_ENRICHED_FOR_EKSEKUSI`, serta **Asset & Video Result Cards** dengan pratinjau gambar + pemutar `<video controls playsInline>` + tombol Download untuk `FLOW_RENDER_READY` & `FLOW_VIDEO_QA_CHECK`).
+  - `src/components/MessageBubble.jsx`, `ChatView.jsx`, `Sidebar.jsx`, & `flow_studio_scrapling.py` (auto-construct URL publik `project-assets/<TASK_ID>/<file>` bila `public_urls` kosong, download langsung via `fetch` blob, penanganan `onError` elegan *"Belum diunggah ke cloud (hanya tersimpan di Drive PC lokal)"*, log sukses/gagal upload Storage di `:8766`, serta label keyword & produk terpilih di header `ChatView` dan daftar room `Sidebar`).
   - `STATUS-PROJECT.md` & `STATUS-PROJECT.pdf` (disinkronkan otomatis ke `G:\My Drive\Muse-Creative-Lab\`).
 
 ### Kendala / Catatan Operasional Terakhir

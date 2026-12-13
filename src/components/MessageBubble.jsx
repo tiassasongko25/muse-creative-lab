@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
+  SUPABASE_URL,
   REACTION_EMOJIS,
   formatDisplayName,
   formatDateTimeWIB,
@@ -35,6 +36,25 @@ import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
 
 const LONG_MSG_LIMIT = 460;
+const STORAGE_BASE_URL = (import.meta.env.VITE_SUPABASE_URL || SUPABASE_URL || "").replace(/\/$/, "");
+
+async function downloadFileViaBlob(url, filename) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename || "download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
 
 function formatRupiah(val) {
   const num = Number(val || 0);
@@ -204,28 +224,95 @@ function ProductCardsGrid({ items, isEnriched }) {
   );
 }
 
-function RenderAssetsGrid({ meta }) {
-  if (!meta || typeof meta !== "object") return null;
-  const urls = meta.public_urls && typeof meta.public_urls === "object" ? meta.public_urls : {};
-  const imageSlots = [
-    { key: "character", label: "Character Set" },
-    { key: "environment", label: "Environment Set" },
-    { key: "product_set", label: "Product Set" },
-    { key: "storyboard", label: "Storyboard 9:16" },
-    { key: "first_frame", label: "First Frame" },
-    { key: "audit_frames", label: "Audit Frames (00:00-00:07)" },
-  ].filter((s) => typeof urls[s.key] === "string" && urls[s.key].startsWith("http"));
+function RenderAssetsGrid({ meta, taskId, rawBody }) {
+  const [brokenMap, setBrokenMap] = useState({});
+  const [dlBusy, setDlBusy] = useState("");
 
-  const videoUrl = typeof urls.video === "string" && urls.video.startsWith("http") ? urls.video : "";
-  const fallbackFiles = Array.isArray(meta.files) ? meta.files : [];
+  const safeMeta = meta && typeof meta === "object" ? meta : {};
+  const explicitUrls =
+    safeMeta.public_urls && typeof safeMeta.public_urls === "object" ? safeMeta.public_urls : {};
+
+  // Kumpulkan daftar file dari metadata.files atau hasil parsing teks body
+  const fileNames = [];
+  if (Array.isArray(safeMeta.files)) {
+    for (const f of safeMeta.files) {
+      if (typeof f === "string" && f.trim()) fileNames.push(f.trim());
+    }
+  }
+  const fileLineMatch = String(rawBody || "").match(/File tersimpan:\s*([^\n]+)/i);
+  if (fileLineMatch) {
+    for (const f of fileLineMatch[1].split(",")) {
+      const clean = f.trim();
+      if (clean && !fileNames.includes(clean)) fileNames.push(clean);
+    }
+  }
+
+  const baseName = (val) => {
+    if (!val || typeof val !== "string") return "";
+    return val.split(/[\\/]/).pop().trim();
+  };
+
+  const buildStorageUrl = (fname) => {
+    if (!STORAGE_BASE_URL || !taskId || !fname) return "";
+    return `${STORAGE_BASE_URL}/storage/v1/object/public/project-assets/${encodeURIComponent(taskId)}/${encodeURIComponent(fname)}`;
+  };
+
+  const charFile =
+    baseName(safeMeta.character_asset) ||
+    (String(rawBody || "").match(/Character=([^,\n]+)/i)?.[1] || "").trim();
+  const envFile =
+    baseName(safeMeta.environment_asset) ||
+    (String(rawBody || "").match(/Environment=([^,\n]+)/i)?.[1] || "").trim();
+
+  const resolvedUrls = { ...explicitUrls };
+  if (taskId) {
+    if (!resolvedUrls.character && charFile && charFile !== "-") {
+      resolvedUrls.character = buildStorageUrl(charFile);
+    }
+    if (!resolvedUrls.environment && envFile && envFile !== "-") {
+      resolvedUrls.environment = buildStorageUrl(envFile);
+    }
+    const knownSlots = [
+      ["product_set", "01_product_set.png"],
+      ["storyboard", "02_storyboard.png"],
+      ["first_frame", "03_first_frame.png"],
+      ["video", "04_video.mp4"],
+      ["audit_frames", "05_video_audit_frames.png"],
+    ];
+    for (const [k, fname] of knownSlots) {
+      if (!resolvedUrls[k] && fileNames.some((f) => f.toLowerCase() === fname)) {
+        resolvedUrls[k] = buildStorageUrl(fname);
+      }
+    }
+  }
+
+  const imageSlots = [
+    { key: "character", label: "Character Set", fname: charFile || "character_set.png" },
+    { key: "environment", label: "Environment Set", fname: envFile || "environment_set.png" },
+    { key: "product_set", label: "Product Set", fname: "01_product_set.png" },
+    { key: "storyboard", label: "Storyboard 9:16", fname: "02_storyboard.png" },
+    { key: "first_frame", label: "First Frame", fname: "03_first_frame.png" },
+    { key: "audit_frames", label: "Audit Frames (00:00-00:07)", fname: "05_video_audit_frames.png" },
+  ].filter((s) => typeof resolvedUrls[s.key] === "string" && resolvedUrls[s.key].startsWith("http"));
+
+  const videoUrl =
+    typeof resolvedUrls.video === "string" && resolvedUrls.video.startsWith("http")
+      ? resolvedUrls.video
+      : "";
+
+  const handleDownload = async (key, url, fname) => {
+    setDlBusy(key);
+    await downloadFileViaBlob(url, fname);
+    setDlBusy("");
+  };
 
   if (!videoUrl && imageSlots.length === 0) {
-    if (fallbackFiles.length === 0) return null;
+    if (fileNames.length === 0) return null;
     return (
       <div className="mt-3 rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-3">
-        <p className="text-[11px] font-semibold text-[#5E5A53]">File Tersimpan di Drive Proyek:</p>
+        <p className="text-[11px] font-semibold text-[#5E5A53]">File Tersimpan di Drive PC Lokal:</p>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {fallbackFiles.map((fname, i) => (
+          {fileNames.map((fname, i) => (
             <span
               key={`${fname}-${i}`}
               className="rounded-md border border-[#E4E1DA] bg-white px-2 py-0.5 font-mono text-[11px] text-[#1A1917]"
@@ -244,63 +331,83 @@ function RenderAssetsGrid({ meta }) {
         <div className="overflow-hidden rounded-xl border border-[#C3DFD2] bg-[#FAF9F6] p-2.5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#16533F]">Video Final (04_video.mp4)</span>
-            <a
-              href={videoUrl}
-              download="04_video.mp4"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-md bg-[#1E6B52] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#16533F]"
-            >
-              <Download className="h-3 w-3" />
-              <span>Download MP4</span>
-            </a>
+            {!brokenMap.video && (
+              <button
+                type="button"
+                disabled={dlBusy === "video"}
+                onClick={() => handleDownload("video", videoUrl, `${taskId || "muse"}_04_video.mp4`)}
+                className="inline-flex items-center gap-1 rounded-md bg-[#1E6B52] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#16533F] disabled:opacity-60"
+              >
+                <Download className="h-3 w-3" />
+                <span>{dlBusy === "video" ? "Mengunduh..." : "Download MP4"}</span>
+              </button>
+            )}
           </div>
-          <video
-            src={videoUrl}
-            controls
-            playsInline
-            preload="metadata"
-            className="max-h-80 w-full rounded-lg bg-black object-contain"
-          />
+          {brokenMap.video ? (
+            <p className="rounded-lg border border-dashed border-[#CFCBC2] bg-white px-3 py-4 text-center text-xs text-[#7A756C]">
+              Belum diunggah ke cloud (hanya tersimpan di Drive PC lokal)
+            </p>
+          ) : (
+            <video
+              src={videoUrl}
+              controls
+              playsInline
+              preload="metadata"
+              onError={() => setBrokenMap((prev) => ({ ...prev, video: true }))}
+              className="max-h-80 w-full rounded-lg bg-black object-contain"
+            />
+          )}
         </div>
       )}
 
       {imageSlots.length > 0 && (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-          {imageSlots.map((slot) => (
-            <div
-              key={slot.key}
-              className="flex flex-col overflow-hidden rounded-xl border border-[#E4E1DA] bg-[#FAF9F6]"
-            >
-              <a
-                href={urls[slot.key]}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="block aspect-square overflow-hidden bg-white"
-                title={`Lihat ${slot.label} ukuran penuh`}
+          {imageSlots.map((slot) => {
+            const isBroken = Boolean(brokenMap[slot.key]);
+            const url = resolvedUrls[slot.key];
+            return (
+              <div
+                key={slot.key}
+                className="flex flex-col overflow-hidden rounded-xl border border-[#E4E1DA] bg-[#FAF9F6]"
               >
-                <img
-                  src={urls[slot.key]}
-                  alt={slot.label}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform hover:scale-105"
-                />
-              </a>
-              <div className="flex items-center justify-between gap-1 border-t border-[#E4E1DA] px-2 py-1.5">
-                <span className="truncate text-[11px] font-semibold text-[#1A1917]">{slot.label}</span>
-                <a
-                  href={urls[slot.key]}
-                  download={`${slot.key}.png`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#C3DFD2] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
-                >
-                  <Download className="h-2.5 w-2.5" />
-                  <span>Download</span>
-                </a>
+                {isBroken ? (
+                  <div className="flex aspect-square items-center justify-center bg-white p-3 text-center text-[11px] leading-snug text-[#7A756C]">
+                    Belum diunggah ke cloud (hanya tersimpan di Drive PC lokal)
+                  </div>
+                ) : (
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block aspect-square overflow-hidden bg-white"
+                    title={`Lihat ${slot.label} ukuran penuh`}
+                  >
+                    <img
+                      src={url}
+                      alt={slot.label}
+                      loading="lazy"
+                      onError={() => setBrokenMap((prev) => ({ ...prev, [slot.key]: true }))}
+                      className="h-full w-full object-cover transition-transform hover:scale-105"
+                    />
+                  </a>
+                )}
+                <div className="flex items-center justify-between gap-1 border-t border-[#E4E1DA] px-2 py-1.5">
+                  <span className="truncate text-[11px] font-semibold text-[#1A1917]">{slot.label}</span>
+                  {!isBroken && (
+                    <button
+                      type="button"
+                      disabled={dlBusy === slot.key}
+                      onClick={() => handleDownload(slot.key, url, slot.fname)}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#C3DFD2] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1] disabled:opacity-60"
+                    >
+                      <Download className="h-2.5 w-2.5" />
+                      <span>{dlBusy === slot.key ? "..." : "Download"}</span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -660,7 +767,9 @@ export default function MessageBubble({
       {productItems.length > 0 && (
         <ProductCardsGrid items={productItems} isEnriched={isEnrichedReady} />
       )}
-      {showRenderAssets && <RenderAssetsGrid meta={structured.meta} />}
+      {showRenderAssets && (
+        <RenderAssetsGrid meta={structured.meta} taskId={resolvedTaskId} rawBody={m.body} />
+      )}
       {structured.rawJsonText && (
         <details className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-2.5 py-1.5">
           <summary className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#5E5A53] hover:text-[#1A1917]">

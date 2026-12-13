@@ -40,6 +40,40 @@ import {
 import { ROLE_AVATARS } from "../lib/avatars";
 import MessageBubble from "./MessageBubble";
 
+function extractProjectTopicLabel(messages = []) {
+  let keyword = "";
+  let product = "";
+
+  for (const m of messages) {
+    const body = String(m.body || "");
+    if (!keyword) {
+      if (m.metadata && typeof m.metadata === "object" && m.metadata.keyword) {
+        keyword = String(m.metadata.keyword).trim();
+      } else {
+        const kwJson = body.match(/"keyword"\s*:\s*"([^"]+)"/i);
+        const kwText = body.match(/untuk keyword\s+['"]([^'"]+)['"]/i);
+        if (kwJson) keyword = kwJson[1].trim();
+        else if (kwText) keyword = kwText[1].trim();
+      }
+    }
+    if (!product) {
+      const mProd =
+        body.match(/(?:PRODUK TERPILIH|Konsep terpilih)\s*:\s*([^\n|]+)/i) ||
+        body.match(/(?:^|\n)\s*[-*]?\s*Produk\s*:\s*([^\n]+)/i);
+      if (mProd) {
+        product = mProd[1].replace(/[*`]/g, "").trim();
+        if (product.length > 52) product = `${product.slice(0, 52).trim()}...`;
+      }
+    }
+  }
+
+  const formatTitle = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+  if (keyword && product) return `${formatTitle(keyword)} • ${product}`;
+  if (product) return product;
+  if (keyword) return formatTitle(keyword);
+  return "";
+}
+
 export default function ChatView({
   isGeneral,
   projectObj,
@@ -389,12 +423,17 @@ export default function ChatView({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
+  const projectTopicLabel = useMemo(
+    () => (isGeneral || !projectObj ? "" : extractProjectTopicLabel(projectObj.messages || [])),
+    [isGeneral, projectObj]
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Sticky Header */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E4E1DA] bg-white px-4 py-3.5 sm:px-6">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="truncate text-base font-bold text-[#1A1917]">
               {isGeneral ? "# general" : `# ${projectObj.id}`}
             </h2>
@@ -404,6 +443,11 @@ export default function ChatView({
               </span>
             )}
           </div>
+          {!isGeneral && projectTopicLabel && (
+            <p className="mt-0.5 truncate text-xs font-semibold text-[#1E6B52]">
+              {projectTopicLabel}
+            </p>
+          )}
           <p className="mt-0.5 truncate text-xs text-[#5E5A53]">
             {isGeneral
               ? "Obrolan santai dengan kru Muse. Pesan di sini tidak otomatis jadi task."

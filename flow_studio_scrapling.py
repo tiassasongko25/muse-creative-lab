@@ -215,7 +215,11 @@ def ensure_flow_chrome_running() -> str:
 def upload_file_to_supabase_storage(local_path: Path, storage_rel_path: str) -> str:
     """Unggah file lokal ke Supabase Storage bucket 'project-assets' dan kembalikan public URL."""
     key = CONFIG["supabase_key"]
-    if not key or not local_path or not local_path.exists() or local_path.stat().st_size < 1000:
+    if not key:
+        print(f"[!] [Storage] GAGAL upload {storage_rel_path}: SUPABASE_SERVICE_ROLE_KEY / key belum di-set.")
+        return ""
+    if not local_path or not local_path.exists() or local_path.stat().st_size < 1000:
+        print(f"[*] [Storage] Lewati upload {storage_rel_path}: file lokal tidak ada atau < 1 KB.")
         return ""
 
     clean_rel = storage_rel_path.lstrip("/")
@@ -225,6 +229,7 @@ def upload_file_to_supabase_storage(local_path: Path, storage_rel_path: str) -> 
         "video/mp4" if local_path.suffix.lower() == ".mp4" else "image/png"
     )
     file_bytes = local_path.read_bytes()
+    print(f"[*] [Storage] Mengunggah {local_path.name} ({len(file_bytes)} bytes) ke project-assets/{clean_rel}...")
 
     headers = {
         "apikey": key,
@@ -238,13 +243,14 @@ def upload_file_to_supabase_storage(local_path: Path, storage_rel_path: str) -> 
         req = Request(upload_url, data=file_bytes, headers=headers, method="POST")
         with urlopen(req, timeout=120) as resp:
             if 200 <= resp.status < 300:
-                print(f"[+] [Storage] Uploaded {local_path.name} -> {public_url}")
+                print(f"[+] [Storage] SUKSES upload {local_path.name} -> {public_url}")
                 return public_url
+            print(f"[!] [Storage] GAGAL upload {clean_rel}: HTTP {resp.status}")
     except HTTPError as err:
         err_txt = err.read().decode("utf-8", errors="replace")
-        print(f"[!] [Storage] HTTP {err.code} upload {clean_rel}: {err_txt[:180]}")
+        print(f"[!] [Storage] GAGAL HTTP {err.code} upload {clean_rel}: {err_txt[:180]}")
     except Exception as exc:
-        print(f"[!] [Storage] Error upload {clean_rel}: {exc}")
+        print(f"[!] [Storage] GAGAL Error upload {clean_rel}: {exc}")
     return ""
 
 

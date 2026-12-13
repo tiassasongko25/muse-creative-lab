@@ -16,6 +16,38 @@ import {
 } from "lucide-react";
 import { APP_NAME, APP_TAGLINE, OWNER_DISPLAY_NAME } from "../lib/bridge";
 
+function extractProjectTopic(messages = []) {
+  let keyword = "";
+  let product = "";
+  for (const m of messages) {
+    const body = String(m.body || "");
+    if (!keyword) {
+      if (m.metadata && typeof m.metadata === "object" && m.metadata.keyword) {
+        keyword = String(m.metadata.keyword).trim();
+      } else {
+        const kwJson = body.match(/"keyword"\s*:\s*"([^"]+)"/i);
+        const kwText = body.match(/untuk keyword\s+['"]([^'"]+)['"]/i);
+        if (kwJson) keyword = kwJson[1].trim();
+        else if (kwText) keyword = kwText[1].trim();
+      }
+    }
+    if (!product) {
+      const mProd =
+        body.match(/(?:PRODUK TERPILIH|Konsep terpilih)\s*:\s*([^\n|]+)/i) ||
+        body.match(/(?:^|\n)\s*[-*]?\s*Produk\s*:\s*([^\n]+)/i);
+      if (mProd) {
+        product = mProd[1].replace(/[*`]/g, "").trim();
+        if (product.length > 36) product = `${product.slice(0, 36).trim()}...`;
+      }
+    }
+  }
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+  if (keyword && product) return `${cap(keyword)} • ${product}`;
+  if (product) return product;
+  if (keyword) return cap(keyword);
+  return "";
+}
+
 export default function Sidebar({
   open,
   onClose,
@@ -200,6 +232,7 @@ export default function Sidebar({
                     const isAct = activeView === "project" && activeProjectId === p.id;
                     const hasAlert = alerts.some((a) => a.projectId === p.id);
                     const unread = unreadMap[p.id] || 0;
+                    const topicLabel = extractProjectTopic(p.messages || []);
 
                     if (collapsed) {
                       return (
@@ -207,7 +240,7 @@ export default function Sidebar({
                           key={p.id}
                           type="button"
                           onClick={() => onOpenProject(p.id)}
-                          title={`#${p.id} (${p.isDone ? "Lolos QA" : `${p.chatMessages.length} pesan`})`}
+                          title={`#${p.id}${topicLabel ? ` - ${topicLabel}` : ""} (${p.isDone ? "Lolos QA" : `${p.chatMessages.length} pesan`})`}
                           aria-label={`Buka project ${p.id}`}
                           className={`relative flex min-h-10 w-full items-center justify-center rounded-md px-1 py-2 font-mono text-[11px] font-bold transition-colors ${
                             isAct
@@ -243,7 +276,12 @@ export default function Sidebar({
                           <span className="font-mono text-xs text-[#7A756C]">#</span>
                           <span className="min-w-0">
                             <span className="block truncate font-mono text-[13px]">{p.id}</span>
-                            <span className="block truncate text-[11px] font-normal text-[#7A756C]">
+                            {topicLabel && (
+                              <span className="block truncate text-[11px] font-medium text-[#1E6B52]">
+                                {topicLabel}
+                              </span>
+                            )}
+                            <span className="block truncate text-[10px] font-normal text-[#7A756C]">
                               {p.isDone
                                 ? `Lolos QA • ${p.totalDurationLabel}`
                                 : `${p.chatMessages.length} pesan • ${p.totalDurationLabel}`}
