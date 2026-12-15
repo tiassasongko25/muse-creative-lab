@@ -7,7 +7,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -21,9 +21,39 @@ from scrapling.fetchers import AsyncRemoteSession
 # ==============================================================================
 # KONFIGURASI MUSE CREATIVE LAB & SUPABASE
 # ==============================================================================
+def _load_dotenv_fallback() -> dict[str, str]:
+    env_map: dict[str, str] = {}
+    env_path = Path(__file__).resolve().parent / ".env"
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                env_map[k.strip()] = v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return env_map
+
+
+_DOTENV = _load_dotenv_fallback()
+
 CONFIG = {
-    "supabase_url": os.getenv("SUPABASE_URL", "https://ixirwysinvevhhrgcida.supabase.co").rstrip("/"),
-    "supabase_key": os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY", ""),
+    "supabase_url": (
+        os.getenv("SUPABASE_URL")
+        or _DOTENV.get("SUPABASE_URL")
+        or _DOTENV.get("VITE_SUPABASE_URL")
+        or "https://ixirwysinvevhhrgcida.supabase.co"
+    ).rstrip("/"),
+    "supabase_key": (
+        os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        or os.getenv("SUPABASE_ANON_KEY")
+        or _DOTENV.get("SUPABASE_SERVICE_ROLE_KEY")
+        or _DOTENV.get("SUPABASE_ANON_KEY")
+        or _DOTENV.get("VITE_SUPABASE_ANON_KEY")
+        or ""
+    ),
     "bridge_function": os.getenv("SUPABASE_BRIDGE_PATH", "/functions/v1/bridge"),
     # Konfigurasi Chrome CDP khusus profil ShopeeScout (Windows)
     "chrome_exe": os.getenv("CHROME_EXE_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
@@ -246,9 +276,15 @@ def dispatch_to_muse_bridge(
 
     content_col = DETECTED_MESSAGE_SCHEMA["content_col"]
     sender_col = DETECTED_MESSAGE_SCHEMA["sender_col"]
+    tag_prefix = f"[{event_type}] " if event_type and f"[{event_type}]" not in summary_text else ""
+    body_fallback = f"{tag_prefix}{summary_text}".strip()
+    if structured_data:
+        body_fallback = f"{body_fallback}\n\n```json\n{json.dumps(structured_data, ensure_ascii=False)}\n```"
     message_row: dict[str, Any] = {
         sender_col: sender_agent,
-        content_col: f"@{target_agent} {summary_text}\n\n```json\n{json.dumps(structured_data, ensure_ascii=False)}\n```",
+        "recipient": target_agent,
+        content_col: body_fallback,
+        "metadata": structured_data,
     }
     if DETECTED_MESSAGE_SCHEMA["has_role"] == "true" and sender_col != "role":
         message_row["role"] = sender_agent
@@ -260,6 +296,76 @@ def dispatch_to_muse_bridge(
         method="POST",
         payload=message_row,
         extra_headers={"Prefer": "return=representation"},
+    )
+
+
+def normalize_origin_room_task_id(raw_task_id: Any, preserve_general: bool = False) -> str:
+    """Jika preserve_general=True (Mode Opsi A), task_id kosong/null/'general' dipertahankan sebagai 'general'."""
+    val = str(raw_task_id or "").strip()
+    if not val or val.lower() in ("null", "none", "general") or val.startswith("--"):
+        if preserve_general or val.lower() == "general":
+            return "general"
+        return f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    return val
+
+
+def parse_iso_utc(ts_str: str) -> datetime | None:
+    s = (ts_str or "").strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def report_scout_error_to_room(keyword: str, room_task_id: str, err_detail: str) -> None:
+    """Kirim pesan error terstruktur beserta langkah perbaikan ke ruang asal (#general atau #PROJECT-...)."""
+    low = (err_detail or "").lower()
+    if any(k in low for k in ("login", "verifikasi", "captcha", "batas waktu tunggu login")):
+        diagnosis = "Chrome ShopeeScout tertahan di halaman Login / Verifikasi CAPTCHA Shopee."
+        fix_steps = (
+            "1. Buka jendela Chrome profil C:\\ShopeeScout (port 9222).\n"
+            "2. Selesaikan login atau puzzle verifikasi Shopee secara manual sampai halaman produk terbuka.\n"
+            f"3. Kirim ulang perintah [CEK-SHOPEE: {keyword}]."
+        )
+    elif any(k in low for k in ("port 9222", "cdp", "gagal membuka chrome", "connection refused")):
+        diagnosis = "Browser Chrome ShopeeScout (CDP port 9222) belum aktif atau terkunci."
+        fix_steps = (
+            "1. Jalankan ulang mulai-semua-worker.bat dari Windows Explorer.\n"
+            "2. Pastikan jendela Chrome ShopeeScout terbuka normal.\n"
+            f"3. Kirim ulang perintah [CEK-SHOPEE: {keyword}]."
+        )
+    else:
+        diagnosis = f"Pencarian Shopee untuk '{keyword}' gagal atau tidak menemukan kartu produk ({err_detail})."
+        fix_steps = (
+            "1. Cek tab Chrome ShopeeScout (pastikan Shopee sudah login, koneksi stabil, dan halaman tidak terkena CAPTCHA).\n"
+            f"2. Ulangi perintah [CEK-SHOPEE: {keyword}] dengan kata kunci yang lebih spesifik."
+        )
+
+    msg = (
+        f"[SHOPEE_SCOUT_ERROR] Gagal memproses cek Shopee untuk keyword '{keyword}'.\n"
+        f"Penyebab: {diagnosis}\n"
+        f"Langkah Perbaikan:\n{fix_steps}"
+    )
+    dispatch_to_muse_bridge(
+        sender_agent="Scout",
+        target_agent="semua",
+        task_id=room_task_id,
+        event_type="SHOPEE_SCOUT_ERROR",
+        summary_text=msg,
+        structured_data={
+            "stage": "SCOUT_ERROR",
+            "task_id": room_task_id,
+            "keyword": keyword,
+            "error": err_detail,
+            "failed_at": datetime.now().isoformat(),
+        },
     )
 
 
@@ -309,6 +415,7 @@ def extract_ids_from_url(product_url: str) -> tuple[int | None, int | None]:
 
 
 RECENT_DISCOVER_JOBS: dict[str, float] = {}
+RECENT_KEYWORD_COOLDOWN: dict[str, float] = {}
 
 
 def parse_sold_text(text: str) -> int:
@@ -650,56 +757,71 @@ async def run_stage1_discover(
     max_products: int = 20,
     task_id: str | None = None,
     output_file: str = "shopee_candidates.json",
+    preserve_general_room: bool = False,
 ) -> dict[str, Any]:
-    if not task_id or not str(task_id).strip() or str(task_id).strip().startswith("--"):
-        task_id = f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    else:
-        task_id = str(task_id).strip()
+    clean_kw = (keyword or "").strip()
+    if not clean_kw:
+        return {"skipped": True, "reason": "empty_keyword"}
 
-    cdp_url = ensure_chrome_cdp_running()
-    target_url = f"https://shopee.co.id/search?keyword={quote_plus(keyword)}&sortBy=sales"
+    task_id = normalize_origin_room_task_id(task_id, preserve_general=preserve_general_room)
+    is_general_room = task_id.lower() == "general"
 
-    job_key = f"{keyword.strip().lower()}::{task_id}"
+    kw_norm = clean_kw.lower()
+    job_key = f"{kw_norm}::{task_id}"
     now_ts = time.time()
-    if job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60:
-        print(f"[*] Lewati duplikat discover '{keyword}' (baru saja diproses <60 detik lalu).")
-        return {"skipped": True, "reason": "duplicate_within_60s", "keyword": keyword, "task_id": task_id}
+    if (
+        (job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60)
+        or (kw_norm in RECENT_KEYWORD_COOLDOWN and (now_ts - RECENT_KEYWORD_COOLDOWN[kw_norm]) < 60)
+    ):
+        print(f"[*] Lewati duplikat discover '{clean_kw}' (cooldown 60 detik masih aktif).")
+        return {"skipped": True, "reason": "duplicate_within_60s", "keyword": clean_kw, "task_id": task_id}
     RECENT_DISCOVER_JOBS[job_key] = now_ts
+    RECENT_KEYWORD_COOLDOWN[kw_norm] = now_ts
 
-    dom_products: list[dict[str, Any]] = []
+    try:
+        cdp_url = ensure_chrome_cdp_running()
+        target_url = f"https://shopee.co.id/search?keyword={quote_plus(clean_kw)}&sortBy=sales"
 
-    async def search_action(page):
-        nonlocal dom_products
-        print(f"[RnD Scout] Mencari produk terlaris: '{keyword}'")
-        await inspect_and_wait_human_check(page)
+        dom_products: list[dict[str, Any]] = []
 
-        terlaris_btn = page.locator(f"xpath={SELECTORS['sort_terlaris']}").first
-        if await terlaris_btn.count() > 0:
-            await terlaris_btn.click()
-            await page.wait_for_timeout(1800)
+        async def search_action(page):
+            nonlocal dom_products
+            print(f"[RnD Scout] Mencari produk terlaris: '{clean_kw}' (Ruang: {task_id})")
             await inspect_and_wait_human_check(page)
 
-        await progressive_scroll_until_ready(page, max_products)
-        dom_products = await extract_search_dom(page, limit=max_products + 4)
+            terlaris_btn = page.locator(f"xpath={SELECTORS['sort_terlaris']}").first
+            if await terlaris_btn.count() > 0:
+                await terlaris_btn.click()
+                await page.wait_for_timeout(1800)
+                await inspect_and_wait_human_check(page)
 
-    captured_responses: list[tuple[str, str]] = []
+            await progressive_scroll_until_ready(page, max_products)
+            dom_products = await extract_search_dom(page, limit=max_products + 4)
 
-    async def on_response(resp):
-        try:
-            u = resp.url or ""
-            if "api/v4/search/search_items" in u:
-                txt = await resp.text()
-                if txt:
-                    captured_responses.append((u, txt))
-        except Exception:
-            pass
+        captured_responses: list[tuple[str, str]] = []
 
-    async def setup_capture(page):
-        page.on("response", lambda r: asyncio.create_task(on_response(r)))
+        async def on_response(resp):
+            try:
+                u = resp.url or ""
+                if "api/v4/search/search_items" in u:
+                    txt = await resp.text()
+                    if txt:
+                        captured_responses.append((u, txt))
+            except Exception:
+                pass
 
-    async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-        await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
-        api_products = parse_search_network(captured_responses, limit=max_products)
+        async def setup_capture(page):
+            page.on("response", lambda r: asyncio.create_task(on_response(r)))
+
+        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+            await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
+            api_products = parse_search_network(captured_responses, limit=max_products)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[!] Gagal scraping Shopee untuk '{clean_kw}' ({task_id}): {exc}")
+        report_scout_error_to_room(clean_kw, task_id, str(exc))
+        return {"ok": False, "error": str(exc), "keyword": clean_kw, "task_id": task_id}
 
     dom_by_id = {p["item_id"]: p for p in dom_products}
     products: list[dict[str, Any]] = []
@@ -736,33 +858,54 @@ async def run_stage1_discover(
                 added_ids.add(d["item_id"])
 
     products = products[:max_products]
-
     products.sort(key=lambda x: x.get("historical_sold", 0), reverse=True)
 
+    if not products:
+        report_scout_error_to_room(
+            clean_kw,
+            task_id,
+            "0 kartu produk terbaca (kemungkinan halaman Shopee meminta login ulang, CAPTCHA, atau kata kunci kosong).",
+        )
+        return {"ok": False, "error": "zero_products_extracted", "keyword": clean_kw, "task_id": task_id}
+
     result_payload = {
-        "stage": "QA_CANDIDATE_REVIEW",
+        "stage": "GENERAL_DISCUSSION_CANDIDATES" if is_general_room else "QA_CANDIDATE_REVIEW",
         "task_id": task_id,
-        "keyword": keyword,
+        "keyword": clean_kw,
         "scraped_at": datetime.now().isoformat(),
         "total_candidates": len(products),
         "candidates": products,
     }
 
     Path(output_file).write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[RnD Scout] {len(products)} kandidat tersimpan ke '{output_file}'")
+    print(f"[RnD Scout] {len(products)} kandidat tersimpan ke '{output_file}' (task_id={task_id})")
 
-    summary = (
-        f"[SHOPEE_SCOUT_CANDIDATES] Ditemukan {len(products)} produk terlaris untuk keyword '{keyword}'. "
-        f"Silakan Agen QA pilih produk yang layak affiliate (kembalikan list product_url + qa_notes)."
-    )
-    dispatch_to_muse_bridge(
-        sender_agent="RnD",
-        target_agent="QA",
-        task_id=task_id,
-        event_type="SHOPEE_CANDIDATES_READY",
-        summary_text=summary,
-        structured_data=result_payload,
-    )
+    if is_general_room:
+        summary = (
+            f"[SHOPEE_SCOUT_CANDIDATES] Ditemukan {len(products)} produk terlaris di Shopee untuk keyword '{clean_kw}'. "
+            f"Silakan bahas di #general dulu; jika sudah cocok, ajukan [USUL-TASK] atau klik Lanjut Jadikan Task untuk pindah ke ruang proyek."
+        )
+        dispatch_to_muse_bridge(
+            sender_agent="Scout",
+            target_agent="semua",
+            task_id="general",
+            event_type="SHOPEE_CANDIDATES_READY",
+            summary_text=summary,
+            structured_data=result_payload,
+        )
+    else:
+        summary = (
+            f"[SHOPEE_SCOUT_CANDIDATES] Ditemukan {len(products)} produk terlaris untuk keyword '{clean_kw}'. "
+            f"Silakan Agen QA pilih produk yang layak affiliate (kembalikan list product_url + qa_notes)."
+        )
+        dispatch_to_muse_bridge(
+            sender_agent="RnD",
+            target_agent="QA",
+            task_id=task_id,
+            event_type="SHOPEE_CANDIDATES_READY",
+            summary_text=summary,
+            structured_data=result_payload,
+        )
 
     return result_payload
 
@@ -1093,6 +1236,7 @@ def trigger_emergency_stop(reason: str = "manual") -> None:
     STOP_REQUESTED = True
     QUEUE.clear()
     RECENT_DISCOVER_JOBS.clear()
+    RECENT_KEYWORD_COOLDOWN.clear()
     cancelled = 0
     for fut in list(ACTIVE_FUTURES):
         if not fut.done():
@@ -1109,8 +1253,11 @@ async def supabase_queue_poller() -> None:
     """
     global STOP_REQUESTED, STOP_CUTOFF_TS
     seen_message_ids: set[Any] = set()
+    processed_cek_ids: set[Any] = set()
+    worker_boot_utc = datetime.now(timezone.utc)
+    startup_min_utc = worker_boot_utc - timedelta(minutes=5)
     schema_logged = False
-    print("[*] Memantau antrean perintah dari Supabase tabel 'messages' (select=*)...")
+    print("[*] Memantau antrean perintah dari Supabase tabel 'messages' ([RUN_SHOPEE_SCOUT], [CEK-SHOPEE: ...], [QA_APPROVED_PRODUCTS])...")
 
     while True:
         rows = supabase_request("/rest/v1/messages?select=*&order=id.desc&limit=25")
@@ -1176,15 +1323,53 @@ async def supabase_queue_poller() -> None:
                         try:
                             STOP_REQUESTED = False
                             cmd = json.loads(json_match.group(0))
+                            raw_tid = cmd.get("task_id") if cmd.get("task_id") is not None else task_id
+                            is_gen = (raw_tid is None) or (str(raw_tid).strip().lower() in ("", "general", "null"))
                             await run_stage1_discover(
                                 keyword=cmd.get("keyword", ""),
                                 max_products=int(cmd.get("limit", 20)),
-                                task_id=cmd.get("task_id") or task_id,
+                                task_id=raw_tid,
+                                preserve_general_room=is_gen and str(task_id or "").strip().lower() in ("", "general"),
                             )
                         except asyncio.CancelledError:
                             print("[!] RUN_SHOPEE_SCOUT dibatalkan oleh STOP_SEMUA_AGENT.")
                         except Exception as exc:
                             print(f"[!] Error eksekusi RUN_SHOPEE_SCOUT: {exc}")
+
+                elif re.search(r"\[CEK-SHOPEE:\s*([^\]]+)\]", content, flags=re.IGNORECASE):
+                    # Abaikan jika pesan merupakan notifikasi error/hasil milik Scout sendiri
+                    if any(
+                        tag in content
+                        for tag in ("[SHOPEE_SCOUT_ERROR]", "[SHOPEE_CANDIDATES_READY]", "[SHOPEE_SCOUT_CANDIDATES]", "[HASIL-SHOPEE")
+                    ):
+                        continue
+                    if msg_id in processed_cek_ids:
+                        continue
+                    processed_cek_ids.add(msg_id)
+
+                    msg_dt = parse_iso_utc(row_ts)
+                    if msg_dt and msg_dt < startup_min_utc:
+                        print(f"[*] [Startup Guard] Abaikan [CEK-SHOPEE] lama #{msg_id} (created_at={row_ts} > 5 menit sebelum worker aktif).")
+                        continue
+
+                    m_cek = re.search(r"\[CEK-SHOPEE:\s*([^\]]+)\]", content, flags=re.IGNORECASE)
+                    kw_cek = (m_cek.group(1) if m_cek else "").strip().strip('"\'`')
+                    if kw_cek:
+                        origin_room = normalize_origin_room_task_id(task_id, preserve_general=True)
+                        print(f"[+] [Auto-Scout Opsi A] Terdeteksi [CEK-SHOPEE: {kw_cek}] di ruang '{origin_room}' (pesan #{msg_id}).")
+                        try:
+                            STOP_REQUESTED = False
+                            await run_stage1_discover(
+                                keyword=kw_cek,
+                                max_products=20,
+                                task_id=origin_room,
+                                preserve_general_room=True,
+                            )
+                        except asyncio.CancelledError:
+                            print("[!] CEK-SHOPEE dibatalkan oleh STOP_SEMUA_AGENT.")
+                        except Exception as exc:
+                            print(f"[!] Error eksekusi CEK-SHOPEE: {exc}")
+                            report_scout_error_to_room(kw_cek, origin_room, str(exc))
 
                 elif "[QA_APPROVED_PRODUCTS]" in content:
                     json_match = re.search(r"\{.*\}", content, re.DOTALL)

@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-13 20:21 WIB
+- **Terakhir diperbarui:** 2026-12-15 23:33 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,8 +84,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-13)
+### Perubahan Terbaru (2026-12-15)
 - **Diubah/Dibuat:**
+  - **Opsi A Auto-Scout `#general` + Endpoint Context Packet + Validasi Skema Draf (`shopee_scout_scrapling.py`, `supabase/functions/bridge/index.ts`, `src/components/MessageBubble.jsx`):**
+    - `shopee_scout_scrapling.py`: Poller Supabase mengenali tag `[CEK-SHOPEE: <keyword>]` secara case-insensitive dengan startup guard 5 menit (mengabaikan pesan historis sebelum worker menyala), pencatatan ID pesan, dan cooldown 60 detik per keyword. Mode **Opsi A** mempertahankan `task_id = "general"` (`recipient = "semua"`) bila dipicu dari `#general` tanpa membuat `PROJECT-...` otomatis, serta mengirim laporan `SHOPEE_SCOUT_ERROR` berisi diagnosis & langkah perbaikan ke ruang asal bila terkena login/CAPTCHA/timeout.
+    - `supabase/functions/bridge/index.ts`: Menambahkan route `GET /bridge/context?task_id=<id>&role=<peran>` (mengembalikan JSON hemat token berisi `task`, `latest_product_summary` maks 3 item, `available_assets`, dan `recent_messages` maks 6 pesan bebas glondongan JSON), validasi HTTP 400 pada `POST /bridge` khusus draf akhir `Eksekusi` di `#PROJECT-...` (menolak konflik `ENVIRONMENT` ruangan vs `'clean white background'`, menolak `#affiliate`/`iPhone 18 Pro` di mode `animation`, dan mewajibkan `#affiliate` di mode `affiliate`), serta sinkronisasi otomatis `[KEPUTUSAN: PROJECT-...]` `SETUJU` dari Owner ke `tasks.status = "approved_ready_render"`.
+    - `src/components/MessageBubble.jsx`: Memastikan `SHOPEE_CANDIDATES_READY` dengan `task_id = "general"` merender **Product Cards** responsif di `#general` (default 6 teratas + tombol ekspansi 20 produk), mendukung badge `Kendala Shopee Scout` untuk `SHOPEE_SCOUT_ERROR`, dan menjaga kompatibilitas penuh tanpa ID `PROJECT-...`.
   - **Multi-Project Workspace (3 Folder Proyek + Smart `#general` Routing + UI Polish):**
     - `src/components/Sidebar.jsx` & `src/lib/bridge.js`: Daftar project dikelompokkan ke 3 folder lipat (`Video Affiliate`, `Video Short`, `Video Animation`) lengkap dengan penghitung task, badge unread per folder, pencarian cepat, toggle filter status (`Semua`/`Aktif`/`Selesai`), indikator tahap (`Riset`, `Naskah`, `Audit QA`, `Approval`, `Lolos QA`, `Rendered`), dan subjudul topik otomatis.
     - `src/App.jsx`, `src/components/MessageBubble.jsx`, `src/components/ChatView.jsx`, & `supabase/functions/bridge/index.ts`: Isolasi diskusi `#general` ke ruang `#PROJECT-YYYYMMDD-HHMMSS` baru saat klik **Lanjut Jadikan Task** pada `[USUL-TASK]` (parsing `[KATEGORI]`, `[MONETISASI]`, `[RINGKASAN-KONTEKS]`, upsert ke `public.tasks` via action `upsert_task`, kirim Brief Konteks Terkunci otomatis ke ruang baru, penanda pindah ruang di `#general`, serta dropdown pemindah folder 1-klik di header ruang).

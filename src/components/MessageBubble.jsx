@@ -96,19 +96,31 @@ function extractStructuredMessage(m) {
       }
       return "";
     })
+    .replace(/^\s*@(?:semua|owner|manager|rnd|eksekusi|qa)\s+/i, "")
     .replace(
-      /^\s*(?:\[(?:FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK|SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_SCOUT_CANDIDATES|SHOPEE_PRODUCT_ENRICHED|TUGAS:[^\]]+|DARI:[^\]]+|UNTUK:[^\]]+|STATUS:[^\]]+)\]\s*)+/i,
+      /^\s*(?:\[(?:FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK|SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_SCOUT_CANDIDATES|SHOPEE_PRODUCT_ENRICHED|SHOPEE_SCOUT_ERROR|TUGAS:[^\]]+|DARI:[^\]]+|UNTUK:[^\]]+|STATUS:[^\]]+)\]\s*)+/i,
       ""
     )
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  const metaObj =
-    m.metadata && typeof m.metadata === "object"
-      ? { ...(parsedJson && typeof parsedJson === "object" ? parsedJson : {}), ...m.metadata }
-      : parsedJson && typeof parsedJson === "object"
-        ? parsedJson
-        : null;
+  let incomingMeta = null;
+  if (m.metadata && typeof m.metadata === "object") {
+    incomingMeta = m.metadata;
+  } else if (typeof m.metadata === "string") {
+    try {
+      const pm = JSON.parse(m.metadata);
+      if (pm && typeof pm === "object") incomingMeta = pm;
+    } catch {
+      // ignore invalid string metadata
+    }
+  }
+
+  const metaObj = incomingMeta
+    ? { ...(parsedJson && typeof parsedJson === "object" ? parsedJson : {}), ...incomingMeta }
+    : parsedJson && typeof parsedJson === "object"
+      ? parsedJson
+      : null;
 
   const rawJsonText =
     jsonBlocks.length > 0
@@ -120,11 +132,18 @@ function extractStructuredMessage(m) {
   return { cleanText: textWithoutJson, meta: metaObj, rawJsonText };
 }
 
-function ProductCardsGrid({ items, isEnriched }) {
+function ProductCardsGrid({ items, isEnriched, isGeneralRoom = false }) {
+  const [showAllGeneral, setShowAllGeneral] = useState(false);
   if (!Array.isArray(items) || items.length === 0) return null;
+
+  const maxSlice = isGeneralRoom && !showAllGeneral ? 6 : 20;
+  const visibleItems = items.slice(0, maxSlice);
+  const hiddenCount = Math.min(items.length, 20) - visibleItems.length;
+
   return (
-    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-      {items.slice(0, 20).map((item, idx) => {
+    <div className="mt-3 space-y-2.5">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {visibleItems.map((item, idx) => {
         const title = item.title || item.name || `Produk #${idx + 1}`;
         const gallery = Array.isArray(item.gallery_images) ? item.gallery_images : [];
         const thumb =
@@ -226,6 +245,26 @@ function ProductCardsGrid({ items, isEnriched }) {
           </div>
         );
       })}
+      </div>
+      {isGeneralRoom && Math.min(items.length, 20) > 6 && (
+        <button
+          type="button"
+          onClick={() => setShowAllGeneral((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-md border border-[#C3DFD2] bg-white px-3 py-1 text-xs font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+        >
+          {showAllGeneral ? (
+            <>
+              <ChevronUp className="h-3.5 w-3.5" />
+              <span>Ringkas ke 6 Produk Teratas</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="h-3.5 w-3.5" />
+              <span>Lihat {hiddenCount} Produk Terlaris Lainnya (Total {Math.min(items.length, 20)})</span>
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -259,7 +298,7 @@ function RenderAssetsGrid({ meta, taskId, rawBody, onPreviewImage }) {
   };
 
   const buildStorageUrl = (fname) => {
-    if (!STORAGE_BASE_URL || !taskId || !fname) return "";
+    if (!STORAGE_BASE_URL || !taskId || String(taskId).toLowerCase() === "general" || !fname) return "";
     return `${STORAGE_BASE_URL}/storage/v1/object/public/project-assets/${encodeURIComponent(taskId)}/${encodeURIComponent(fname)}`;
   };
 
@@ -863,15 +902,24 @@ export default function MessageBubble({
   const isDone = isDoneMessage(m);
   const isUgc = isUgcDraftMessage(m);
   const rawTrimmed = (m.body || "").trim();
+  const structured = extractStructuredMessage(m);
+  const isGeneralTask = !m.task_id || String(m.task_id).trim().toLowerCase() === "general";
   const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test(rawTrimmed);
-  const isCandidatesReady = /SHOPEE_CANDIDATES_READY/i.test(rawTrimmed);
-  const isEnrichedReady = /SHOPEE_ENRICHED_FOR_EKSEKUSI/i.test(rawTrimmed);
+  const isScoutError = /SHOPEE_SCOUT_ERROR/i.test(rawTrimmed) || structured.meta?.stage === "SCOUT_ERROR";
+  const isCandidatesReady =
+    /SHOPEE_CANDIDATES_READY|SHOPEE_SCOUT_CANDIDATES/i.test(rawTrimmed) ||
+    Array.isArray(structured.meta?.candidates);
+  const isEnrichedReady =
+    /SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(rawTrimmed) ||
+    Array.isArray(structured.meta?.products);
   const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
   const isFlowVideoQa = /FLOW_VIDEO_QA_CHECK/i.test(rawTrimmed);
   const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3/i.test(rawTrimmed);
   const showUgcBar = isUgc || (m.sender === "Eksekusi" && hasFlowPrompts);
   const resolvedTaskId = resolveTaskIdFromMessage(m.task_id, m.body);
-  const isScoutTrigger = /^\[(RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i.test(rawTrimmed);
+  const isScoutTrigger =
+    /\[CEK-SHOPEE:\s*[^\]]+\]/i.test(rawTrimmed) ||
+    /^\[(RUN_SHOPEE_SCOUT|QA_APPROVED_PRODUCTS)\]/i.test(rawTrimmed);
 
   async function handleSendToFlow() {
     setFlowState({ busy: true, note: "", err: "" });
@@ -886,14 +934,14 @@ export default function MessageBubble({
       setFlowState({ busy: false, note: "", err: res.error || "Gagal memicu Flow Studio." });
     }
   }
-  const structured = extractStructuredMessage(m);
   const parsed = parseAttachments(cleanBody(structured.cleanText));
   const isLong = parsed.text.length > LONG_MSG_LIMIT;
   const shownText = isLong && !expanded ? `${parsed.text.slice(0, LONG_MSG_LIMIT)}...` : parsed.text;
-  const productItems =
+  const rawProductList =
     isCandidatesReady || isEnrichedReady
       ? structured.meta?.products || structured.meta?.candidates || []
       : [];
+  const productItems = Array.isArray(rawProductList) ? rawProductList : [];
   const showRenderAssets = isFlowRenderReady || isFlowVideoQa;
   const agentAvatar = ROLE_AVATARS[m.sender];
   const showApproval = isOwnerApprovalRequest(m);
@@ -926,7 +974,11 @@ export default function MessageBubble({
       )}
       {parsed.attachments.length > 0 && <AttachmentList items={parsed.attachments} />}
       {productItems.length > 0 && (
-        <ProductCardsGrid items={productItems} isEnriched={isEnrichedReady} />
+        <ProductCardsGrid
+          items={productItems}
+          isEnriched={isEnrichedReady}
+          isGeneralRoom={isGeneralTask}
+        />
       )}
       {showRenderAssets && (
         <RenderAssetsGrid
@@ -995,7 +1047,11 @@ export default function MessageBubble({
     <div className="flex items-start justify-end gap-3">
       <article
         className={`max-w-[85%] rounded-2xl rounded-tr-xs border px-4 py-3.5 sm:max-w-[74%] ${
-          isAlert ? "border-[#D97706] bg-[#FFFDF7]" : "border-[#E4E1DA] bg-white"
+          isScoutError
+            ? "border-[#D97706] bg-[#FFFBEB]"
+            : isAlert
+              ? "border-[#D97706] bg-[#FFFDF7]"
+              : "border-[#E4E1DA] bg-white"
         }`}
       >
         {showUgcBar && (
@@ -1049,9 +1105,14 @@ export default function MessageBubble({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
+            {isScoutError && (
+              <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                Kendala Shopee Scout
+              </span>
+            )}
             {isCandidatesReady && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
-                Kandidat Shopee Siap
+                {isGeneralTask ? "Riset Shopee (#general)" : "Kandidat Shopee Siap"}
               </span>
             )}
             {isEnrichedReady && (
