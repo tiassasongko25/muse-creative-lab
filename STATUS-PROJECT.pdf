@@ -4,7 +4,7 @@
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R] /Count 5 >>
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
 endobj
 3 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
@@ -16,7 +16,7 @@ endobj
 << /Length 5245 >>
 stream
 BT /F2 15 Tf 1 0 0 1 48 790 Tm (STATUS-PROJECT - Muse Creative Lab) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 760 Tm (- Terakhir diperbarui: 2026-12-15 23:33 WIB) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 760 Tm (- Terakhir diperbarui: 2026-12-17 09:14 WIB) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 747 Tm (- Direktori proyek: C:\\Users\\Tias\\.gemini\\antigravity\\scratch\\bridge-tim-muse-react) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 734 Tm (- Salinan otomatis Google Drive: G:\\My Drive\\Muse-Creative-Lab\\STATUS-PROJECT.md dan) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 721 Tm (  G:\\My Drive\\Muse-Creative-Lab\\STATUS-PROJECT.pdf) Tj ET
@@ -64,7 +64,7 @@ BT /F1 9.5 Tf 1 0 0 1 54 110 Tm (- Tabel aktif: public.members, public.messages 
 BT /F1 9.5 Tf 1 0 0 1 54 97 Tm (  serta tabel opsional public.tasks \(RLS aktif, anon hanya SELECT\).) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 84 Tm (- Edge Function bridge: supabase/functions/bridge/index.ts) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 62 71 Tm (- Mendukung route /members, /check, /post, dan root /bridge.) Tj ET
-BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 1/5) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 1/6) Tj ET
 endstream
 endobj
 6 0 obj
@@ -123,14 +123,14 @@ BT /F2 10 Tf 1 0 0 1 48 138 Tm (Skrip Lama / Cadangan) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 123 Tm (- shopee-scout.mjs \(Node.js + playwright-core\) dan rnd-scout.py + scripts/mulai-rnd-) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 110 Tm (  scout.bat: Versi scout awal sebelum pipeline penuh shopee_scout_scrapling.py.) Tj ET
 BT /F1 9 Tf 1 0 0 1 48 89 Tm (--------------------------------------------------------------------------------------) Tj ET
-BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 2/5) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 2/6) Tj ET
 endstream
 endobj
 8 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
 endobj
 9 0 obj
-<< /Length 5612 >>
+<< /Length 5560 >>
 stream
 BT /F2 12 Tf 1 0 0 1 48 790 Tm (4. Aturan 4 Agen Muse \(RULES.md\) Saat Ini) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 48 764 Tm (Semua agen \(Manager, RnD, Eksekusi, QA\) berjalan dengan penjaga bridge.sh check tiap 1) Tj ET
@@ -165,180 +165,199 @@ BT /F1 9.5 Tf 1 0 0 1 62 400 Tm (  hilang dan mengirim ringkasan akhir 3 baris +
 BT /F1 9.5 Tf 1 0 0 1 62 387 Tm (  QA lolos.) Tj ET
 BT /F1 9 Tf 1 0 0 1 48 366 Tm (--------------------------------------------------------------------------------------) Tj ET
 BT /F2 12 Tf 1 0 0 1 48 340 Tm (5. Catatan Perubahan Terbaru & Kendala Terakhir) Tj ET
-BT /F2 10 Tf 1 0 0 1 48 314 Tm (Perubahan Terbaru \(2026-12-15\)) Tj ET
+BT /F2 10 Tf 1 0 0 1 48 314 Tm (Perubahan Terbaru \(2026-12-17\)) Tj ET
 BT /F1 9.5 Tf 1 0 0 1 54 299 Tm (- Diubah/Dibuat:) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 286 Tm (- Opsi A Auto-Scout #general + Endpoint Context Packet + Validasi Skema Draf) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 273 Tm (  \(shopee_scout_scrapling.py, supabase/functions/bridge/index.ts,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 260 Tm (  src/components/MessageBubble.jsx\):) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 247 Tm (- shopee_scout_scrapling.py: Poller Supabase mengenali tag [CEK-SHOPEE: <keyword>]) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 234 Tm (  secara case-insensitive dengan startup guard 5 menit \(mengabaikan pesan historis) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 221 Tm (  sebelum worker menyala\), pencatatan ID pesan, dan cooldown 60 detik per keyword.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 208 Tm (  Mode Opsi A mempertahankan task_id = "general" \(recipient = "semua"\) bila dipicu) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 195 Tm (  dari #general tanpa membuat PROJECT-... otomatis, serta mengirim laporan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 182 Tm (  SHOPEE_SCOUT_ERROR berisi diagnosis & langkah perbaikan ke ruang asal bila) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 169 Tm (  terkena login/CAPTCHA/timeout.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 156 Tm (- supabase/functions/bridge/index.ts: Menambahkan route GET) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 143 Tm (  /bridge/context?task_id=<id>&role=<peran> \(mengembalikan JSON hemat token berisi) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 130 Tm (  task, latest_product_summary maks 3 item, available_assets, dan recent_messages) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 117 Tm (  maks 6 pesan bebas glondongan JSON\), validasi HTTP 400 pada POST /bridge khusus) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 104 Tm (  draf akhir Eksekusi di #PROJECT-... \(menolak konflik ENVIRONMENT ruangan vs) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 91 Tm (  'clean white background', menolak #affiliate/iPhone 18 Pro di mode animation, dan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 78 Tm (  mewajibkan #affiliate di mode affiliate\), serta sinkronisasi otomatis [KEPUTUSAN:) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 65 Tm (  PROJECT-...] SETUJU dari Owner ke tasks.status = "approved_ready_render".) Tj ET
-BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 3/5) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 286 Tm (- src/lib/bridge.js: Penyempurnaan parser telemetri agen \(formatBillionTokens,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 273 Tm (  isTelemetryMessage, extractSkillsFromTelemetryBody, extractAgentTelemetry\) agar) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 260 Tm (  mendukung laporan limit mingguan, sisa token \(31B, 31.5 B, 31M, angka penuh) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 247 Tm (  31000000000, atau null bila belum terpakai\), serta daftar skill \([SKILLS: ...]) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 234 Tm (  maupun fallback bahasa natural SKILL-... / snake_case / kebab-case\) dari semua) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 221 Tm (  task_id termasuk #general, mengabaikan obrolan biasa ber-% tanpa konteks limit,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 208 Tm (  dan menjaga urutan kronologis terlama ke terbaru tanpa menimpa metrik valid) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 195 Tm (  sebelumnya.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 182 Tm (- Opsi A Auto-Scout #general + Endpoint Context Packet + Validasi Skema Draf) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 169 Tm (  \(shopee_scout_scrapling.py, supabase/functions/bridge/index.ts,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 156 Tm (  src/components/MessageBubble.jsx\):) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 143 Tm (- shopee_scout_scrapling.py: Poller Supabase mengenali tag [CEK-SHOPEE: <keyword>]) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 130 Tm (  secara case-insensitive dengan startup guard 5 menit \(mengabaikan pesan historis) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 117 Tm (  sebelum worker menyala\), pencatatan ID pesan, dan cooldown 60 detik per keyword.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 104 Tm (  Mode Opsi A mempertahankan task_id = "general" \(recipient = "semua"\) bila dipicu) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 91 Tm (  dari #general tanpa membuat PROJECT-... otomatis, serta mengirim laporan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 78 Tm (  SHOPEE_SCOUT_ERROR berisi diagnosis & langkah perbaikan ke ruang asal bila) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 65 Tm (  terkena login/CAPTCHA/timeout.) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 3/6) Tj ET
 endstream
 endobj
 10 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>
 endobj
 11 0 obj
-<< /Length 6377 >>
+<< /Length 6473 >>
 stream
-BT /F1 9.5 Tf 1 0 0 1 62 790 Tm (- src/components/MessageBubble.jsx: Memastikan SHOPEE_CANDIDATES_READY dengan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 777 Tm (  task_id = "general" merender Product Cards responsif di #general \(default 6) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 764 Tm (  teratas + tombol ekspansi 20 produk\), mendukung badge Kendala Shopee Scout untuk) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 751 Tm (  SHOPEE_SCOUT_ERROR, dan menjaga kompatibilitas penuh tanpa ID PROJECT-....) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 738 Tm (- Multi-Project Workspace \(3 Folder Proyek + Smart #general Routing + UI Polish\):) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 725 Tm (- src/components/Sidebar.jsx & src/lib/bridge.js: Daftar project dikelompokkan ke 3) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 712 Tm (  folder lipat \(Video Affiliate, Video Short, Video Animation\) lengkap dengan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 699 Tm (  penghitung task, badge unread per folder, pencarian cepat, toggle filter status) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 686 Tm (  \(Semua/Aktif/Selesai\), indikator tahap \(Riset, Naskah, Audit QA, Approval, Lolos) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 673 Tm (  QA, Rendered\), dan subjudul topik otomatis.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 660 Tm (- src/App.jsx, src/components/MessageBubble.jsx, src/components/ChatView.jsx, &) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 647 Tm (  supabase/functions/bridge/index.ts: Isolasi diskusi #general ke ruang #PROJECT-) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 634 Tm (  YYYYMMDD-HHMMSS baru saat klik Lanjut Jadikan Task pada [USUL-TASK] \(parsing) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 621 Tm (  [KATEGORI], [MONETISASI], [RINGKASAN-KONTEKS], upsert ke public.tasks via action) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 608 Tm (  upsert_task, kirim Brief Konteks Terkunci otomatis ke ruang baru, penanda pindah) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 595 Tm (  ruang di #general, serta dropdown pemindah folder 1-klik di header ruang\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 582 Tm (- src/components/ChatView.jsx, src/components/MessageBubble.jsx,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 569 Tm (  src/components/HomeView.jsx, & src/components/Modals.jsx: Bar sticky Brief) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 556 Tm (  Konteks Terkunci, aksi cepat kontekstual per mode \(#general starter brief,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 543 Tm (  affiliate Shopee Scout, short generator Cast Keluarga/Set Rumah/brief endorse,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 530 Tm (  animation generator Karakter 3D/Dunia 3D/Render Flow\), tombol 1-klik Salin Prompt) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 517 Tm (  di tiap blok prompt Storyboard/Flow, modal Image Lightbox \(zoom & download\), dan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 504 Tm (  3 kartu ringkasan pilar konten di beranda.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 491 Tm (- flow_studio_scrapling.py: Dukungan multi-mode project_type \(affiliate | short |) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 478 Tm (  animation\) pada /render-pipeline, /generate-asset, dan poller [RUN_FLOW_RENDER:) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 465 Tm (  ...]: affiliate menjaga pipeline penuh 01_product_set.png + raw iPhone 18 Pro;) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 452 Tm (  short melewati 01_product_set.png kecuali ada foto endorse serta mendukung multi-) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 439 Tm (  karakter sekaligus \(CHARACTER: ayah.png, ibu.png, bayi.png\); animation melewati) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 426 Tm (  01_product_set.png dan membungkus prompt gambar/video dengan gaya 3D stylized CGI) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 413 Tm (  animation, Pixar/Illumination inspired 3D character render, expressive animation,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 400 Tm (  cinematic global illumination, 60fps.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 387 Tm (- supabase/functions/bridge/index.ts &) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 374 Tm (  supabase/migrations/20261210_bridge_scout_metadata_tasks.sql \(dukungan route) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 361 Tm (  /bridge, auth server, metadata JSON, dan tabel tasks\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 348 Tm (- shopee_scout_scrapling.py \(pindah ke AsyncRemoteSession, ekstraktor DOM search &) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 335 Tm (  PDP, respons 202 anti-duplikat\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 322 Tm (- flow_studio_scrapling.py & start-flow-studio.ps1 \(worker Opsi A: Gemini Web untuk) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 309 Tm (  gambar + Google Flow untuk video\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 296 Tm (- src/lib/bridge.js & src/components/MessageBubble.jsx \(tombol Kirim ke Flow Studio) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 283 Tm (  + badge Render Flow Selesai, sudah build & push ke main commit ad54171\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 270 Tm (- mulai-semua-worker.bat & scripts/mulai-semua-worker-grid.ps1 \(launcher 1-klik) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 257 Tm (  grid kiri-kanan\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 244 Tm (- .gitignore \(mengecualikan start-scout.ps1, start-flow-studio.ps1, dan file JSON) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 231 Tm (  hasil scrape lokal\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 218 Tm (- shopee_scout_scrapling.py \(Progressive Scroll + Conditional Element Wait pada) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 205 Tm (  /discover hingga limit + 4 kartu non-skeleton ter-render dengan log progres) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 192 Tm (  [Shopee Scout] Terdeteksi X/20... & nudge scroll-up/down di dasar halaman, plus) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 179 Tm (  auto top-up dari extract_search_dom bila API mengembalikan kurang dari limit;) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 166 Tm (  alur /qa-approved & extract_pdp_dom tetap utuh\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 153 Tm (- src/lib/bridge.js & src/components/MessageBubble.jsx \(ekstraksi otomatis) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 140 Tm (  PROJECT-... dari [TUGAS: PROJECT-...] lewat resolveTaskIdFromMessage\(\) bila) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 127 Tm (  message.task_id null, sehingga tombol Kirim ke Flow Studio selalu muncul pada) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 114 Tm (  draf Eksekusi dan mengirim task_id valid ke :8766/render-pipeline\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 101 Tm (- flow_studio_scrapling.py \(generator aset Character/Environment diarahkan ke) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 88 Tm (  Gemini Notebook) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 75 Tm (  https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93 dengan) Tj ET
-BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 4/5) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 790 Tm (- supabase/functions/bridge/index.ts: Menambahkan route GET) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 777 Tm (  /bridge/context?task_id=<id>&role=<peran> \(mengembalikan JSON hemat token berisi) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 764 Tm (  task, latest_product_summary maks 3 item, available_assets, dan recent_messages) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 751 Tm (  maks 6 pesan bebas glondongan JSON\), validasi HTTP 400 pada POST /bridge khusus) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 738 Tm (  draf akhir Eksekusi di #PROJECT-... \(menolak konflik ENVIRONMENT ruangan vs) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 725 Tm (  'clean white background', menolak #affiliate/iPhone 18 Pro di mode animation, dan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 712 Tm (  mewajibkan #affiliate di mode affiliate\), serta sinkronisasi otomatis [KEPUTUSAN:) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 699 Tm (  PROJECT-...] SETUJU dari Owner ke tasks.status = "approved_ready_render".) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 686 Tm (- src/components/MessageBubble.jsx: Memastikan SHOPEE_CANDIDATES_READY dengan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 673 Tm (  task_id = "general" merender Product Cards responsif di #general \(default 6) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 660 Tm (  teratas + tombol ekspansi 20 produk\), mendukung badge Kendala Shopee Scout untuk) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 647 Tm (  SHOPEE_SCOUT_ERROR, dan menjaga kompatibilitas penuh tanpa ID PROJECT-....) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 634 Tm (- Multi-Project Workspace \(3 Folder Proyek + Smart #general Routing + UI Polish\):) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 621 Tm (- src/components/Sidebar.jsx & src/lib/bridge.js: Daftar project dikelompokkan ke 3) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 608 Tm (  folder lipat \(Video Affiliate, Video Short, Video Animation\) lengkap dengan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 595 Tm (  penghitung task, badge unread per folder, pencarian cepat, toggle filter status) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 582 Tm (  \(Semua/Aktif/Selesai\), indikator tahap \(Riset, Naskah, Audit QA, Approval, Lolos) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 569 Tm (  QA, Rendered\), dan subjudul topik otomatis.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 556 Tm (- src/App.jsx, src/components/MessageBubble.jsx, src/components/ChatView.jsx, &) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 543 Tm (  supabase/functions/bridge/index.ts: Isolasi diskusi #general ke ruang #PROJECT-) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 530 Tm (  YYYYMMDD-HHMMSS baru saat klik Lanjut Jadikan Task pada [USUL-TASK] \(parsing) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 517 Tm (  [KATEGORI], [MONETISASI], [RINGKASAN-KONTEKS], upsert ke public.tasks via action) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 504 Tm (  upsert_task, kirim Brief Konteks Terkunci otomatis ke ruang baru, penanda pindah) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 491 Tm (  ruang di #general, serta dropdown pemindah folder 1-klik di header ruang\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 478 Tm (- src/components/ChatView.jsx, src/components/MessageBubble.jsx,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 465 Tm (  src/components/HomeView.jsx, & src/components/Modals.jsx: Bar sticky Brief) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 452 Tm (  Konteks Terkunci, aksi cepat kontekstual per mode \(#general starter brief,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 439 Tm (  affiliate Shopee Scout, short generator Cast Keluarga/Set Rumah/brief endorse,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 426 Tm (  animation generator Karakter 3D/Dunia 3D/Render Flow\), tombol 1-klik Salin Prompt) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 413 Tm (  di tiap blok prompt Storyboard/Flow, modal Image Lightbox \(zoom & download\), dan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 400 Tm (  3 kartu ringkasan pilar konten di beranda.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 387 Tm (- flow_studio_scrapling.py: Dukungan multi-mode project_type \(affiliate | short |) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 374 Tm (  animation\) pada /render-pipeline, /generate-asset, dan poller [RUN_FLOW_RENDER:) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 361 Tm (  ...]: affiliate menjaga pipeline penuh 01_product_set.png + raw iPhone 18 Pro;) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 348 Tm (  short melewati 01_product_set.png kecuali ada foto endorse serta mendukung multi-) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 335 Tm (  karakter sekaligus \(CHARACTER: ayah.png, ibu.png, bayi.png\); animation melewati) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 322 Tm (  01_product_set.png dan membungkus prompt gambar/video dengan gaya 3D stylized CGI) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 309 Tm (  animation, Pixar/Illumination inspired 3D character render, expressive animation,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 296 Tm (  cinematic global illumination, 60fps.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 283 Tm (- supabase/functions/bridge/index.ts &) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 270 Tm (  supabase/migrations/20261210_bridge_scout_metadata_tasks.sql \(dukungan route) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 257 Tm (  /bridge, auth server, metadata JSON, dan tabel tasks\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 244 Tm (- shopee_scout_scrapling.py \(pindah ke AsyncRemoteSession, ekstraktor DOM search &) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 231 Tm (  PDP, respons 202 anti-duplikat\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 218 Tm (- flow_studio_scrapling.py & start-flow-studio.ps1 \(worker Opsi A: Gemini Web untuk) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 205 Tm (  gambar + Google Flow untuk video\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 192 Tm (- src/lib/bridge.js & src/components/MessageBubble.jsx \(tombol Kirim ke Flow Studio) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 179 Tm (  + badge Render Flow Selesai, sudah build & push ke main commit ad54171\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 166 Tm (- mulai-semua-worker.bat & scripts/mulai-semua-worker-grid.ps1 \(launcher 1-klik) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 153 Tm (  grid kiri-kanan\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 140 Tm (- .gitignore \(mengecualikan start-scout.ps1, start-flow-studio.ps1, dan file JSON) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 127 Tm (  hasil scrape lokal\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 114 Tm (- shopee_scout_scrapling.py \(Progressive Scroll + Conditional Element Wait pada) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 101 Tm (  /discover hingga limit + 4 kartu non-skeleton ter-render dengan log progres) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 88 Tm (  [Shopee Scout] Terdeteksi X/20... & nudge scroll-up/down di dasar halaman, plus) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 75 Tm (  auto top-up dari extract_search_dom bila API mengembalikan kurang dari limit;) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 4/6) Tj ET
 endstream
 endobj
 12 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 11 0 R >>
 endobj
 13 0 obj
-<< /Length 6237 >>
+<< /Length 6368 >>
 stream
-BT /F1 9.5 Tf 1 0 0 1 62 790 Tm (  model "Hydrogen", deteksi <generated-image> baru tiap 1 detik, ambil <img src>) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 777 Tm (  resolusi penuh =s0 dan unduh langsung via page.context.request.get + fallback) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 764 Tm (  canvas/screenshot <img>, validasi ukuran > 10 KB\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 751 Tm (- src/lib/bridge.js & src/components/ChatView.jsx \(tombol/panel cepat Generator) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 738 Tm (  Stok Aset memanggil :8766/generate-asset\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 725 Tm (- src/lib/bridge.js & src/components/MonitorView.jsx \(fitur Salin Snapshot) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 712 Tm (  Supervisor: filter per Task ID atau Semua Aktivitas Terbaru, cek live /health) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 699 Tm (  worker :8765 & :8766, status tabel tasks + durasi tahapan, kronologi 30 pesan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 686 Tm (  terakhir + ringkasan metadata JSON, salin ke clipboard + toast konfirmasi\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 673 Tm (- src/App.jsx, src/lib/bridge.js, shopee_scout_scrapling.py,) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 660 Tm (  flow_studio_scrapling.py \(fitur 1-klik Stop Semua Agent: broadcast [DARURAT:) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 647 Tm (  STOP_SEMUA_AGENT] ke seluruh agen, batalkan task public.tasks belum selesai ke) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 634 Tm (  cancelled, panggil POST /stop-all pada :8765 & :8766, serta deteksi) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 621 Tm (  [STOP_SEMUA_AGENT] di poller kedua worker untuk mengosongkan antrean & standby\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 608 Tm (- flow_studio_scrapling.py \(dukungan otomatis video 15 detik Mode EXTEND 2 Tahap di) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 595 Tm (  Google Flow lewat split_flow_prompt_mode\(\): bila draf memuat CLIP PART 1 & CLIP) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 582 Tm (  PART 2 EXTEND, render klip 1 dulu -> klik Extend/Add to scene pada klip 1 ->) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 569 Tm (  kirim CLIP PART 2 EXTEND -> unduh video ~15 detik final sebagai 04_video.mp4;) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 556 Tm (  bila tidak ada Part 2 tetap jalan mode 8 detik ONE-SHOT standar; fungsi Gemini) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 543 Tm (  Web & auto-audit frame tidak diubah\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 530 Tm (- supabase/functions/bridge/index.ts \(menambahkan FLOW_VIDEO_QA_CHECK ->) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 517 Tm (  flow_video_qa_review dan FLOW_RENDER_READY -> flow_render_ready pada) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 504 Tm (  EVENT_STATUS_MAP agar metadata pesan & status tabel tasks ikut diperbarui\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 491 Tm (- flow_studio_scrapling.py & supabase/functions/bridge/index.ts \(upload otomatis) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 478 Tm (  seluruh aset render ke Supabase Storage bucket project-assets/<TASK_ID>/ dengan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 465 Tm (  x-upsert: true dan menyertakan public_urls lengkap di metadata event) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 452 Tm (  FLOW_RENDER_READY & FLOW_VIDEO_QA_CHECK\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 439 Tm (- src/components/MessageBubble.jsx \(perombakan tampilan chat mobile-friendly:) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 426 Tm (  menyembunyikan blok ``` `json `` mentah di balik lipatan Lihat Data JSON) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 413 Tm (  \(Teknis\), merapikan tag sistem ke badge header, menampilkan Product Cards) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 400 Tm (  responsif untuk SHOPEE_CANDIDATES_READY & SHOPEE_ENRICHED_FOR_EKSEKUSI, serta) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 387 Tm (  Asset & Video Result Cards dengan pratinjau gambar + pemutar <video controls) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 374 Tm (  playsInline> + tombol Download untuk FLOW_RENDER_READY & FLOW_VIDEO_QA_CHECK`\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 361 Tm (- src/components/MessageBubble.jsx, ChatView.jsx, Sidebar.jsx, &) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 348 Tm (  flow_studio_scrapling.py \(auto-construct URL publik project-) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 335 Tm (  assets/<TASK_ID>/<file> bila public_urls kosong, download langsung via fetch) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 322 Tm (  blob, penanganan onError elegan "Belum diunggah ke cloud \(hanya tersimpan di) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 309 Tm (  Drive PC lokal\)", log sukses/gagal upload Storage di :8766, serta label keyword &) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 296 Tm (  produk terpilih di header ChatView dan daftar room Sidebar\).) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 283 Tm (- STATUS-PROJECT.md & STATUS-PROJECT.pdf \(disinkronkan otomatis ke G:\\My) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 62 270 Tm (  Drive\\Muse-Creative-Lab\\\).) Tj ET
-BT /F2 10 Tf 1 0 0 1 48 249 Tm (Kendala / Catatan Operasional Terakhir) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 234 Tm (- Terminal Antigravity vs Windows PowerShell: Worker yang membuka jendela Chrome) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 221 Tm (  \(start-scout.ps1, start-flow-studio.ps1, mulai-semua-worker.bat\) harus dijalankan) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 208 Tm (  dari Windows PowerShell bawaan / File Explorer, bukan terminal terisolasi) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 195 Tm (  Antigravity, agar jendela Chrome tampil di layar utama.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 182 Tm (- Belum diuji penuh di lapangan: flow_studio_scrapling.py \(tombol Kirim ke Flow) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 169 Tm (  Studio ke Gemini Web & Google Flow\) baru selesai dibangun dan belum melewati uji) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 156 Tm (  klik pertama; selector UI Gemini Web/Flow mungkin perlu penyesuaian kecil saat tes) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 143 Tm (  pertama.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 130 Tm (- Google Drive Sync: Folder G:\\My Drive\\Muse-Creative-Lab\\ aktif penuh untuk STATUS-) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 117 Tm (  PROJECT.md, STATUS-PROJECT.pdf, stok Assets\\Character-Set\\, Assets\\Environment-) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 104 Tm (  Set\\, dan output proyek Projects\\<TASK_ID>\\.) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 91 Tm (- Akun Muse tidak bisa generate video \(batasan regional\): Video tetap di-render lewat) Tj ET
-BT /F1 9.5 Tf 1 0 0 1 54 78 Tm (  Google Flow \(akun Google AI Pro\).) Tj ET
-BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 5/5) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 790 Tm (  alur /qa-approved & extract_pdp_dom tetap utuh\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 777 Tm (- src/lib/bridge.js & src/components/MessageBubble.jsx \(ekstraksi otomatis) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 764 Tm (  PROJECT-... dari [TUGAS: PROJECT-...] lewat resolveTaskIdFromMessage\(\) bila) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 751 Tm (  message.task_id null, sehingga tombol Kirim ke Flow Studio selalu muncul pada) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 738 Tm (  draf Eksekusi dan mengirim task_id valid ke :8766/render-pipeline\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 725 Tm (- flow_studio_scrapling.py \(generator aset Character/Environment diarahkan ke) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 712 Tm (  Gemini Notebook) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 699 Tm (  https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93 dengan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 686 Tm (  model "Hydrogen", deteksi <generated-image> baru tiap 1 detik, ambil <img src>) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 673 Tm (  resolusi penuh =s0 dan unduh langsung via page.context.request.get + fallback) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 660 Tm (  canvas/screenshot <img>, validasi ukuran > 10 KB\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 647 Tm (- src/lib/bridge.js & src/components/ChatView.jsx \(tombol/panel cepat Generator) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 634 Tm (  Stok Aset memanggil :8766/generate-asset\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 621 Tm (- src/lib/bridge.js & src/components/MonitorView.jsx \(fitur Salin Snapshot) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 608 Tm (  Supervisor: filter per Task ID atau Semua Aktivitas Terbaru, cek live /health) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 595 Tm (  worker :8765 & :8766, status tabel tasks + durasi tahapan, kronologi 30 pesan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 582 Tm (  terakhir + ringkasan metadata JSON, salin ke clipboard + toast konfirmasi\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 569 Tm (- src/App.jsx, src/lib/bridge.js, shopee_scout_scrapling.py,) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 556 Tm (  flow_studio_scrapling.py \(fitur 1-klik Stop Semua Agent: broadcast [DARURAT:) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 543 Tm (  STOP_SEMUA_AGENT] ke seluruh agen, batalkan task public.tasks belum selesai ke) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 530 Tm (  cancelled, panggil POST /stop-all pada :8765 & :8766, serta deteksi) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 517 Tm (  [STOP_SEMUA_AGENT] di poller kedua worker untuk mengosongkan antrean & standby\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 504 Tm (- flow_studio_scrapling.py \(dukungan otomatis video 15 detik Mode EXTEND 2 Tahap di) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 491 Tm (  Google Flow lewat split_flow_prompt_mode\(\): bila draf memuat CLIP PART 1 & CLIP) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 478 Tm (  PART 2 EXTEND, render klip 1 dulu -> klik Extend/Add to scene pada klip 1 ->) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 465 Tm (  kirim CLIP PART 2 EXTEND -> unduh video ~15 detik final sebagai 04_video.mp4;) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 452 Tm (  bila tidak ada Part 2 tetap jalan mode 8 detik ONE-SHOT standar; fungsi Gemini) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 439 Tm (  Web & auto-audit frame tidak diubah\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 426 Tm (- supabase/functions/bridge/index.ts \(menambahkan FLOW_VIDEO_QA_CHECK ->) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 413 Tm (  flow_video_qa_review dan FLOW_RENDER_READY -> flow_render_ready pada) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 400 Tm (  EVENT_STATUS_MAP agar metadata pesan & status tabel tasks ikut diperbarui\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 387 Tm (- flow_studio_scrapling.py & supabase/functions/bridge/index.ts \(upload otomatis) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 374 Tm (  seluruh aset render ke Supabase Storage bucket project-assets/<TASK_ID>/ dengan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 361 Tm (  x-upsert: true dan menyertakan public_urls lengkap di metadata event) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 348 Tm (  FLOW_RENDER_READY & FLOW_VIDEO_QA_CHECK\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 335 Tm (- src/components/MessageBubble.jsx \(perombakan tampilan chat mobile-friendly:) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 322 Tm (  menyembunyikan blok ``` `json `` mentah di balik lipatan Lihat Data JSON) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 309 Tm (  \(Teknis\), merapikan tag sistem ke badge header, menampilkan Product Cards) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 296 Tm (  responsif untuk SHOPEE_CANDIDATES_READY & SHOPEE_ENRICHED_FOR_EKSEKUSI, serta) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 283 Tm (  Asset & Video Result Cards dengan pratinjau gambar + pemutar <video controls) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 270 Tm (  playsInline> + tombol Download untuk FLOW_RENDER_READY & FLOW_VIDEO_QA_CHECK`\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 257 Tm (- src/components/MessageBubble.jsx, ChatView.jsx, Sidebar.jsx, &) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 244 Tm (  flow_studio_scrapling.py \(auto-construct URL publik project-) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 231 Tm (  assets/<TASK_ID>/<file> bila public_urls kosong, download langsung via fetch) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 218 Tm (  blob, penanganan onError elegan "Belum diunggah ke cloud \(hanya tersimpan di) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 205 Tm (  Drive PC lokal\)", log sukses/gagal upload Storage di :8766, serta label keyword &) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 192 Tm (  produk terpilih di header ChatView dan daftar room Sidebar\).) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 179 Tm (- STATUS-PROJECT.md & STATUS-PROJECT.pdf \(disinkronkan otomatis ke G:\\My) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 62 166 Tm (  Drive\\Muse-Creative-Lab\\\).) Tj ET
+BT /F2 10 Tf 1 0 0 1 48 145 Tm (Kendala / Catatan Operasional Terakhir) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 130 Tm (- Terminal Antigravity vs Windows PowerShell: Worker yang membuka jendela Chrome) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 117 Tm (  \(start-scout.ps1, start-flow-studio.ps1, mulai-semua-worker.bat\) harus dijalankan) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 104 Tm (  dari Windows PowerShell bawaan / File Explorer, bukan terminal terisolasi) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 91 Tm (  Antigravity, agar jendela Chrome tampil di layar utama.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 78 Tm (- Belum diuji penuh di lapangan: flow_studio_scrapling.py \(tombol Kirim ke Flow) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 65 Tm (  Studio ke Gemini Web & Google Flow\) baru selesai dibangun dan belum melewati uji) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 5/6) Tj ET
 endstream
 endobj
 14 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 13 0 R >>
 endobj
+15 0 obj
+<< /Length 810 >>
+stream
+BT /F1 9.5 Tf 1 0 0 1 54 790 Tm (  klik pertama; selector UI Gemini Web/Flow mungkin perlu penyesuaian kecil saat tes) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 777 Tm (  pertama.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 764 Tm (- Google Drive Sync: Folder G:\\My Drive\\Muse-Creative-Lab\\ aktif penuh untuk STATUS-) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 751 Tm (  PROJECT.md, STATUS-PROJECT.pdf, stok Assets\\Character-Set\\, Assets\\Environment-) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 738 Tm (  Set\\, dan output proyek Projects\\<TASK_ID>\\.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 725 Tm (- Akun Muse tidak bisa generate video \(batasan regional\): Video tetap di-render lewat) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54 712 Tm (  Google Flow \(akun Google AI Pro\).) Tj ET
+BT /F1 8 Tf 1 0 0 1 48 26 Tm (Muse Creative Lab - STATUS-PROJECT | Halaman 6/6) Tj ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 15 0 R >>
+endobj
 xref
-0 15
+0 17
 0000000000 65535 f 
 0000000015 00000 n 
 0000000064 00000 n 
-0000000148 00000 n 
-0000000245 00000 n 
-0000000347 00000 n 
-0000005644 00000 n 
-0000005780 00000 n 
-0000011312 00000 n 
-0000011448 00000 n 
-0000017112 00000 n 
-0000017249 00000 n 
-0000023679 00000 n 
-0000023817 00000 n 
-0000030107 00000 n 
+0000000155 00000 n 
+0000000252 00000 n 
+0000000354 00000 n 
+0000005651 00000 n 
+0000005787 00000 n 
+0000011319 00000 n 
+0000011455 00000 n 
+0000017067 00000 n 
+0000017204 00000 n 
+0000023730 00000 n 
+0000023868 00000 n 
+0000030289 00000 n 
+0000030427 00000 n 
+0000031289 00000 n 
 trailer
-<< /Size 15 /Root 1 0 R >>
+<< /Size 17 /Root 1 0 R >>
 startxref
-30245
+31427
 %%EOF

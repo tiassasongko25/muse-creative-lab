@@ -278,13 +278,28 @@ export function parseMentionRecipient(text, fallback = "semua") {
 export function formatBillionTokens(rawVal) {
   if (rawVal === null || rawVal === undefined) return { label: "-", numericB: null };
   const str = String(rawVal).trim();
-  if (!str || str === "-") return { label: "-", numericB: null };
+  if (
+    !str ||
+    str === "-" ||
+    /^(belum\s+terpakai|tidak\s+ada|kosong|none|null|n\/a|0)$/i.test(str)
+  ) {
+    return { label: "-", numericB: null };
+  }
 
-  // Already has B suffix like "31B"
+  // Already has B suffix like "31B" or "31.5 B"
   const matchB = str.match(/^(\d+(?:[.,]\d+)?)\s*b\b/i);
   if (matchB) {
     const num = parseFloat(matchB[1].replace(",", "."));
-    return { label: `${num}B Token`, numericB: num };
+    const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
+    return { label: `${formatted}B Token`, numericB: num };
+  }
+
+  // Already has M suffix like "31M" or "31.5 M"
+  const matchM = str.match(/^(\d+(?:[.,]\d+)?)\s*m\b/i);
+  if (matchM) {
+    const num = parseFloat(matchM[1].replace(",", "."));
+    const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
+    return { label: `${formatted}M Token`, numericB: num / 1000 };
   }
 
   // Raw large number like 31000000000 -> 31B
@@ -297,17 +312,18 @@ export function formatBillionTokens(rawVal) {
       return { label: `${formatted}B Token`, numericB: bVal };
     }
     if (num >= 1_000_000) {
-      const mVal = (num / 1_000_000).toFixed(1);
-      return { label: `${mVal}M Token`, numericB: num / 1_000_000_000 };
+      const mVal = num / 1_000_000;
+      const formatted = Number.isInteger(mVal) ? String(mVal) : mVal.toFixed(1);
+      return { label: `${formatted}M Token`, numericB: num / 1_000_000_000 };
     }
     return { label: `${num} Token`, numericB: num / 1_000_000_000 };
   }
 
-  return { label: str, numericB: null };
+  return { label: "-", numericB: null };
 }
 
 function parsePercentNumber(rawVal) {
-  if (!rawVal || rawVal === "-") return null;
+  if (rawVal === null || rawVal === undefined || rawVal === "-") return null;
   const str = String(rawVal).trim();
   const m = str.match(/(\d+(?:[.,]\d+)?)/);
   if (!m) return null;
@@ -316,65 +332,161 @@ function parsePercentNumber(rawVal) {
   return Math.max(0, Math.min(100, val));
 }
 
-export function extractAgentTelemetry(messages, agentName) {
-  const fromAgent = messages.filter((m) => m.sender === agentName);
-  let skills = null;
-  let rawUsed = null;
-  let rawTokenLeft = null;
-  let rawLimitLeft = null;
-  let resetNote = "";
+const SKILL_BLACKLIST_RE =
+  /^(RULES\.md|BAGIAN|AFFILIATE|SHORT|ANIMATION|STATUS|METRICS|METRIKS|OWNER|MANAGER|RND|EKSEKUSI|QA|GENERAL|ATURAN-[A-Z0-9_-]+|PROJECT-[A-Z0-9_-]+|TEST-[A-Z0-9_-]+)$/i;
 
-  for (let i = fromAgent.length - 1; i >= 0; i -= 1) {
-    const body = fromAgent[i].body || "";
-    if (!skills) {
-      const mSkill = body.match(/\[SKILLS:\s*([^\]]+)\]/i);
-      if (mSkill) {
-        const list = mSkill[1]
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s) => s && s !== "-");
-        if (list.length > 0) skills = list;
-      }
+function isTelemetryMessage(body) {
+  const txt = String(body || "");
+  if (/\[STATUS:\s*METRI[CK]S\]/i.test(txt)) return true;
+  if (/\b(?:token[_ ]?terpakai|sisa[_ ]?limit|sisa[_ ]?token)\s*[:=]/i.test(txt)) return true;
+  if (/\blimit\s+mingguan\b/i.test(txt)) return true;
+  if (/\blimit\s*:\s*pemakaian\b/i.test(txt)) return true;
+  if (/\bpemakaian(?:\s+saat\s+ini)?\s*[:=]?\s*\d+(?:[.,]\d+)?\s*%/i.test(txt)) return true;
+  if (/\blimit\b[^.\n]{0,40}\b(?:terpakai|sisa)\s+\d+(?:[.,]\d+)?\s*%/i.test(txt)) return true;
+  return false;
+}
+
+function extractSkillsFromTelemetryBody(body) {
+  const txt = String(body || "");
+  const out = [];
+  const seen = new Set();
+
+  const pushSkill = (raw) => {
+    const cleaned = String(raw || "")
+      .trim()
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(/^[`"'*•\-\s]+|[`"'.,;:\s]+$/g, "");
+    if (!cleaned || cleaned === "-" || cleaned.length < 3) return;
+    if (SKILL_BLACKLIST_RE.test(cleaned)) return;
+    if (/\.md$/i.test(cleaned)) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
     }
-    if (!rawUsed || !rawTokenLeft || !rawLimitLeft) {
-      const mUsed = body.match(/token[_ ]?terpakai\s*[:=]\s*([^,;\n\]]+)/i);
-      const mLeft = body.match(/sisa[_ ]?token\s*[:=]\s*([^,;\n\]]+)/i);
-      const mLim = body.match(/sisa[_ ]?limit\s*[:=]\s*([^,;\n\]]+)/i);
-      if (mUsed && !rawUsed) rawUsed = mUsed[1].trim();
-      if (mLeft && !rawTokenLeft) rawTokenLeft = mLeft[1].trim();
-      if (mLim && !rawLimitLeft) {
-        rawLimitLeft = mLim[1].trim();
-        const resetMatch = rawLimitLeft.match(/\(([^)]+)\)/);
-        if (resetMatch) resetNote = resetMatch[1];
-      }
+  };
+
+  // Prioritas 1: blok eksplisit [SKILLS: ...]
+  const mSkillBlock = txt.match(/\[SKILLS:\s*([^\]]+)\]/i);
+  if (mSkillBlock) {
+    mSkillBlock[1].split(",").forEach(pushSkill);
+    if (out.length > 0) return out;
+  }
+
+  // Prioritas 2: fallback bahasa natural setelah frasa daftar skill aktif/terbaru
+  const secMatch = txt.match(
+    /(?:skill(?:\s+[a-z0-9_-]+){0,6}\s+(?:aktif|terverifikasi(?:\s+aktif)?)|daftar\s+skill(?:\s+aktif)?)\s*:?\s*([\s\S]+)$/i
+  );
+  if (secMatch) {
+    const section = secMatch[1];
+    const upperSkills = section.match(/\bSKILL-[A-Z0-9][A-Z0-9_-]*\b/g) || [];
+    upperSkills.forEach(pushSkill);
+
+    const slugSkills = section.match(/\b[a-z0-9]+(?:[-_][a-z0-9]+)+\b/g) || [];
+    slugSkills.forEach((tok) => {
+      // Abaikan angka jam/tanggal seperti 12-05 atau token murni angka
+      if (/^\d+(?:[-_]\d+)+$/.test(tok)) return;
+      pushSkill(tok);
+    });
+  }
+
+  return out;
+}
+
+export function extractAgentTelemetry(messages, agentName) {
+  if (!agentName || agentName === "Owner") {
+    return {
+      hasTelemetry: false,
+      usedPct: null,
+      leftPct: null,
+      resetNote: "",
+      tokenLeftLabel: "-",
+      tokenNumericB: null,
+      skills: [],
+      messageCount: 0,
+    };
+  }
+
+  const fromAgent = (messages || [])
+    .filter((m) => m && m.sender === agentName)
+    .slice()
+    .sort((a, b) => {
+      const idA = Number(a.id || 0);
+      const idB = Number(b.id || 0);
+      if (idA && idB && idA !== idB) return idA - idB;
+      return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+    });
+
+  let usedPct = null;
+  let leftPct = null;
+  let tokenInfo = { label: "-", numericB: null };
+  let resetNote = "";
+  let skills = [];
+
+  for (const msg of fromAgent) {
+    const body = String(msg.body || "");
+    const hasSkillBlock = /\[SKILLS:\s*[^\]]+\]/i.test(body);
+    const isTel = isTelemetryMessage(body);
+
+    if (!isTel && !hasSkillBlock) continue;
+
+    const extractedSkills = extractSkillsFromTelemetryBody(body);
+    if (extractedSkills.length > 0) {
+      skills = extractedSkills;
+    }
+
+    if (!isTel) continue;
+
+    // Ekstrak token_terpakai (terstruktur & natural)
+    const mUsedStruct = body.match(/token[_ ]?terpakai\s*[:=]\s*([^,;\n\]]+)/i);
+    const mUsedNat = body.match(/(?:pemakaian(?:\s+saat\s+ini)?|terpakai)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%?/i);
+    const msgUsed = parsePercentNumber(mUsedStruct ? mUsedStruct[1] : mUsedNat ? mUsedNat[1] : null);
+
+    // Ekstrak sisa_limit (terstruktur & natural)
+    const mLimStruct = body.match(/sisa[_ ]?limit\s*[:=]\s*([^,;\n\]]+)/i);
+    const mLimNat = body.match(/\bsisa(?:\s+limit)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%/i);
+    const msgLeft = parsePercentNumber(mLimStruct ? mLimStruct[1] : mLimNat ? mLimNat[1] : null);
+
+    if (msgUsed !== null || msgLeft !== null) {
+      const nextUsed =
+        msgUsed !== null
+          ? msgUsed
+          : Math.max(0, Math.min(100, Number((100 - msgLeft).toFixed(1))));
+      const nextLeft =
+        msgLeft !== null
+          ? msgLeft
+          : Math.max(0, Math.min(100, Number((100 - nextUsed).toFixed(1))));
+      usedPct = nextUsed;
+      leftPct = nextLeft;
+    }
+
+    // Ekstrak sisa_token (jangan karang jika "belum terpakai" / tidak disebut)
+    const mTokenStruct = body.match(/sisa[_ ]?token\s*[:=]\s*([^,;\n\]]+)/i);
+    if (mTokenStruct) {
+      tokenInfo = formatBillionTokens(mTokenStruct[1]);
+    } else if (/token(?:\s+tambahan)?\s+belum\s+terpakai/i.test(body)) {
+      tokenInfo = { label: "-", numericB: null };
+    }
+
+    // Ekstrak catatan reset
+    if (mLimStruct) {
+      const parenReset = mLimStruct[1].match(/\(([^)]+)\)/);
+      if (parenReset) resetNote = parenReset[1].trim();
+    }
+    const natReset = body.match(/\b(reset\s+[^,\n]+?(?:WIB|WITA|WIT))/i);
+    if (natReset) {
+      resetNote = natReset[1].replace(/[.,;\s]+$/, "").trim();
     }
   }
 
-  const usedPct = parsePercentNumber(rawUsed);
-  const leftPctFromRaw = parsePercentNumber(rawLimitLeft);
-  const computedUsedPct =
-    usedPct !== null
-      ? usedPct
-      : leftPctFromRaw !== null
-        ? Math.max(0, 100 - leftPctFromRaw)
-        : null;
-  const computedLeftPct =
-    leftPctFromRaw !== null
-      ? leftPctFromRaw
-      : computedUsedPct !== null
-        ? Math.max(0, 100 - computedUsedPct)
-        : null;
-
-  const tokenInfo = formatBillionTokens(rawTokenLeft);
-
   return {
-    hasTelemetry: computedUsedPct !== null || tokenInfo.label !== "-",
-    usedPct: computedUsedPct,
-    leftPct: computedLeftPct,
+    hasTelemetry: usedPct !== null || tokenInfo.label !== "-",
+    usedPct,
+    leftPct,
     resetNote,
     tokenLeftLabel: tokenInfo.label,
     tokenNumericB: tokenInfo.numericB,
-    skills: skills || [],
+    skills,
     messageCount: fromAgent.length,
   };
 }
