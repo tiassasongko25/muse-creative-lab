@@ -416,6 +416,7 @@ def extract_ids_from_url(product_url: str) -> tuple[int | None, int | None]:
 
 RECENT_DISCOVER_JOBS: dict[str, float] = {}
 RECENT_KEYWORD_COOLDOWN: dict[str, float] = {}
+IN_FLIGHT_KEYWORDS: set[str] = set()
 
 
 def parse_sold_text(text: str) -> int:
@@ -766,9 +767,12 @@ async def run_stage1_discover(
     task_id = normalize_origin_room_task_id(task_id, preserve_general=preserve_general_room)
     is_general_room = task_id.lower() == "general"
 
-    kw_norm = clean_kw.lower()
+    kw_norm = re.sub(r"\s+", " ", clean_kw.lower())
     job_key = f"{kw_norm}::{task_id}"
     now_ts = time.time()
+    if kw_norm in IN_FLIGHT_KEYWORDS:
+        print(f"[*] Lewati duplikat discover '{clean_kw}' (scraping untuk keyword ini sedang berjalan).")
+        return {"skipped": True, "reason": "in_flight_duplicate", "keyword": clean_kw, "task_id": task_id}
     if (
         (job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60)
         or (kw_norm in RECENT_KEYWORD_COOLDOWN and (now_ts - RECENT_KEYWORD_COOLDOWN[kw_norm]) < 60)
@@ -777,6 +781,7 @@ async def run_stage1_discover(
         return {"skipped": True, "reason": "duplicate_within_60s", "keyword": clean_kw, "task_id": task_id}
     RECENT_DISCOVER_JOBS[job_key] = now_ts
     RECENT_KEYWORD_COOLDOWN[kw_norm] = now_ts
+    IN_FLIGHT_KEYWORDS.add(kw_norm)
 
     try:
         cdp_url = ensure_chrome_cdp_running()
@@ -822,6 +827,8 @@ async def run_stage1_discover(
         print(f"[!] Gagal scraping Shopee untuk '{clean_kw}' ({task_id}): {exc}")
         report_scout_error_to_room(clean_kw, task_id, str(exc))
         return {"ok": False, "error": str(exc), "keyword": clean_kw, "task_id": task_id}
+    finally:
+        IN_FLIGHT_KEYWORDS.discard(kw_norm)
 
     dom_by_id = {p["item_id"]: p for p in dom_products}
     products: list[dict[str, Any]] = []
@@ -1237,6 +1244,7 @@ def trigger_emergency_stop(reason: str = "manual") -> None:
     QUEUE.clear()
     RECENT_DISCOVER_JOBS.clear()
     RECENT_KEYWORD_COOLDOWN.clear()
+    IN_FLIGHT_KEYWORDS.clear()
     cancelled = 0
     for fut in list(ACTIVE_FUTURES):
         if not fut.done():

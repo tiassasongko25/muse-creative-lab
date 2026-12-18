@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-17 09:14 WIB
+- **Terakhir diperbarui:** 2026-12-18 22:02 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,8 +84,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-17)
+### Perubahan Terbaru (2026-12-18)
 - **Diubah/Dibuat:**
+  - `supabase/functions/bridge/index.ts`: Penyempurnaan fondasi Custom Connector / MCP:
+    - `GET /bridge/context?task_id=<id>&role=<Manager|RnD|Eksekusi|QA>`: validasi parameter `task_id` wajib, mengembalikan `task`, `selected_product` (ringkasan 1 produk terpilih Manager beserta variasi & catatan QA), `latest_product_summary`, `available_assets` (beserta catatan stok), `recent_messages` (maks 6 pesan terakhir lengkap dengan `event_type` tanpa blok JSON raksasa), dan `role_guidance` sesuai peran & `project_type`.
+    - `POST /bridge`: normalisasi trigger `[CEK-SHOPEE: <keyword>]` & `[RUN_SHOPEE_SCOUT]`, penolakan HTTP 400 bila draf produksi `Eksekusi` dikirim tanpa `task_id` `#PROJECT-...` atau konflik `ENVIRONMENT` ruangan vs `'clean white background'`, serta state machine tegas `public.tasks.status` (`drafting` -> `enriched` -> `qa_review` -> `awaiting_owner_approval` -> `rendering` -> `completed` / `cancelled`).
+  - `shopee_scout_scrapling.py`: Penambahan lock `IN_FLIGHT_KEYWORDS` + normalisasi spasi cooldown 60 detik agar `[RUN_SHOPEE_SCOUT]`, `[CEK-SHOPEE: <keyword>]`, dan `POST /discover` tidak pernah melakukan double scrape.
   - `src/lib/bridge.js`: Penyempurnaan parser telemetri agen (`formatBillionTokens`, `isTelemetryMessage`, `extractSkillsFromTelemetryBody`, `extractAgentTelemetry`) agar mendukung laporan limit mingguan, sisa token (`31B`, `31.5 B`, `31M`, angka penuh `31000000000`, atau `null` bila `belum terpakai`), serta daftar skill (`[SKILLS: ...]` maupun fallback bahasa natural `SKILL-...` / `snake_case` / `kebab-case`) dari semua `task_id` termasuk `#general`, mengabaikan obrolan biasa ber-% tanpa konteks limit, dan menjaga urutan kronologis terlama ke terbaru tanpa menimpa metrik valid sebelumnya.
   - **Opsi A Auto-Scout `#general` + Endpoint Context Packet + Validasi Skema Draf (`shopee_scout_scrapling.py`, `supabase/functions/bridge/index.ts`, `src/components/MessageBubble.jsx`):**
     - `shopee_scout_scrapling.py`: Poller Supabase mengenali tag `[CEK-SHOPEE: <keyword>]` secara case-insensitive dengan startup guard 5 menit (mengabaikan pesan historis sebelum worker menyala), pencatatan ID pesan, dan cooldown 60 detik per keyword. Mode **Opsi A** mempertahankan `task_id = "general"` (`recipient = "semua"`) bila dipicu dari `#general` tanpa membuat `PROJECT-...` otomatis, serta mengirim laporan `SHOPEE_SCOUT_ERROR` berisi diagnosis & langkah perbaikan ke ruang asal bila terkena login/CAPTCHA/timeout.

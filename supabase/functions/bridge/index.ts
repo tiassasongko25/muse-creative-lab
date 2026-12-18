@@ -7,11 +7,99 @@ const corsHeaders = {
 };
 
 const EVENT_STATUS_MAP: Record<string, string> = {
-  SHOPEE_CANDIDATES_READY: "candidates_ready",
-  SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched_for_eksekusi",
-  FLOW_RENDER_READY: "flow_render_ready",
-  FLOW_VIDEO_QA_CHECK: "flow_video_qa_review",
+  SHOPEE_CANDIDATES_READY: "drafting",
+  SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched",
+  FLOW_VIDEO_QA_CHECK: "qa_review",
+  FLOW_RENDER_READY: "completed",
 };
+
+function buildRoleGuidance(role: string, projectType: string): string {
+  const r = (role || "").trim().toLowerCase();
+  const pt = (projectType || "affiliate").trim().toLowerCase();
+
+  if (pt === "general") {
+    return "Mode brainstorming #general: jawab singkat sesuai jobdesc, jangan otomatis membuat task; ajukan [USUL-TASK] bila ide siap diproduksi.";
+  }
+
+  const modeHint =
+    pt === "animation"
+      ? "Mode ANIMATION (3D Pixar/CGI, 60fps, tanpa #affiliate dan tanpa gaya iPhone/vlog)."
+      : pt === "short"
+        ? "Mode SHORT (drama komedi keluarga 9:16 raw iPhone 18 Pro, dukung multi-cast, produk opsional jika endorse)."
+        : "Mode AFFILIATE (UGC 9:16 raw iPhone 18 Pro, wajib #affiliate, klaim wajib sesuai data Shopee).";
+
+  if (r === "manager") {
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.`;
+  }
+  if (r === "rnd") {
+    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>] atau [RUN_SHOPEE_SCOUT], susun angle & 3 hook berbasis fakta.`;
+  }
+  if (r === "eksekusi") {
+    return `${modeHint} Eksekusi: susun naskah VO + Storyboard 9:16 + Prompt Google Flow langsung di chat (jangan pakai 'clean white background' jika ENVIRONMENT berupa ruangan stok), kirim ke QA.`;
+  }
+  if (r === "qa") {
+    return `${modeHint} QA: audit kelayakan produk, retensi 3 detik pertama, konsistensi aset, dan kepatuhan klaim/hashtag sebelum mengembalikan ke Manager.`;
+  }
+  return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.`;
+}
+
+function extractMessageEventType(row: Record<string, unknown>, meta: Record<string, unknown> | null): string | null {
+  if (meta && typeof meta.event_type === "string" && meta.event_type.trim()) {
+    return meta.event_type.trim();
+  }
+  const body = String(row.body || "").trim();
+  const m = body.match(/^\[([A-Z0-9_-]{3,40})\]/);
+  return m ? m[1] : null;
+}
+
+function normalizeTriggerMessage(rawText: string): {
+  text: string;
+  scoutTrigger: { type: string; keyword: string } | null;
+} {
+  let text = rawText;
+  let scoutTrigger: { type: string; keyword: string } | null = null;
+
+  const cekMatch = text.match(/\[CEK-SHOPEE:\s*([^\]]+)\]/i);
+  if (cekMatch) {
+    const cleanKw = cekMatch[1].replace(/\s+/g, " ").trim();
+    if (cleanKw) {
+      text = text.replace(/\[CEK-SHOPEE:\s*[^\]]+\]/i, `[CEK-SHOPEE: ${cleanKw}]`);
+      scoutTrigger = { type: "CEK-SHOPEE", keyword: cleanKw };
+    }
+  }
+
+  if (/\[RUN_SHOPEE_SCOUT\]/i.test(text)) {
+    text = text.replace(/\[RUN_SHOPEE_SCOUT\]/i, "[RUN_SHOPEE_SCOUT]");
+    const kwMatch = text.match(/"keyword"\s*:\s*"([^"]+)"/i);
+    scoutTrigger = {
+      type: "RUN_SHOPEE_SCOUT",
+      keyword: kwMatch ? kwMatch[1].replace(/\s+/g, " ").trim() : "",
+    };
+  }
+
+  return { text, scoutTrigger };
+}
+
+function isProductionDraftPayload(
+  sender: string,
+  eventType: string,
+  rawText: string,
+): boolean {
+  if (sender.trim().toLowerCase() !== "eksekusi") return false;
+  if (eventType) return false;
+  const trimmed = (rawText || "").trim();
+  if (!trimmed) return false;
+  if (/^\[(?:STATUS|REACT|OBROLAN|USUL-TASK|APPROVAL)\b/i.test(trimmed)) {
+    return false;
+  }
+  return (
+    /PROMPT\s+GEMINI|PROMPT\s+GOOGLE\s+FLOW|FLOW\s+MODE\s*:|BAGIAN\s*[123]\b|STORYBOARD\s*9:16/i.test(
+      trimmed,
+    ) ||
+    (trimmed.includes("```") &&
+      /(?:^|\n)\s*[-*]?\s*(?:CHARACTER|ENVIRONMENT)\s*:/i.test(trimmed))
+  );
+}
 
 async function sha256Hex(text: string) {
   const data = await crypto.subtle.digest(
@@ -163,18 +251,33 @@ Deno.serve(async (req) => {
   const path = urlObj.pathname.replace(/\/+$/, "");
 
   if (req.method === "GET" && path.endsWith("/context")) {
-    const rawTid = urlObj.searchParams.get("task_id") ?? "general";
-    const queryTaskId = sanitizeTaskId(rawTid) ?? "general";
+    const rawTidParam = urlObj.searchParams.get("task_id");
+    if (!rawTidParam || !rawTidParam.trim()) {
+      return json(
+        {
+          ok: false,
+          error: "Query parameter task_id wajib diisi (mis. PROJECT-... atau general).",
+        },
+        400,
+      );
+    }
+    const queryTaskId = sanitizeTaskId(rawTidParam);
+    if (!queryTaskId) {
+      return json(
+        { ok: false, error: "Format query parameter task_id tidak valid." },
+        400,
+      );
+    }
     const isGeneral = queryTaskId.toLowerCase() === "general";
     const roleParam = (urlObj.searchParams.get("role") ?? member?.name ?? "").trim();
 
     let taskInfo = {
       task_id: isGeneral ? "general" : queryTaskId,
       project_type: isGeneral ? "general" : "affiliate",
-      monetization_model: "",
-      status: isGeneral ? "discussion" : "active",
+      monetization_model: isGeneral ? "Brainstorming / Eksplorasi" : "",
+      status: isGeneral ? "discussion" : "drafting",
       context_summary: isGeneral
-        ? "Ruang diskusi bebas #general (belum dijadikan ruang proyek)."
+        ? "Mode brainstorming #general. Belum menjadi ruang proyek; gunakan [USUL-TASK] bila ide siap diproduksi."
         : "",
     };
 
@@ -198,7 +301,7 @@ Deno.serve(async (req) => {
           monetization_model: String(
             taskRow.monetization_model || tMeta.monetization_model || "",
           ),
-          status: String(taskRow.status || "active"),
+          status: String(taskRow.status || "drafting"),
           context_summary: String(
             taskRow.context_summary || tMeta.context_summary || "",
           ),
@@ -264,11 +367,29 @@ Deno.serve(async (req) => {
       }
     }
 
-    // Ekstrak latest_product_summary (maks 3 item ringkas) & available_assets
+    // Cari judul produk terpilih dari pesan Manager bila ada
+    let managerChosenHint = "";
+    for (const r of roomRows) {
+      if (String(r.sender || "").toLowerCase() !== "manager") continue;
+      const b = String(r.body || "");
+      const mSel = b.match(/(?:PRODUK TERPILIH|Konsep terpilih)\s*:\s*([^\n|]+)/i);
+      if (mSel) {
+        managerChosenHint = mSel[1].replace(/[*`]/g, "").trim().toLowerCase();
+        break;
+      }
+    }
+
+    // Ekstrak latest_product_summary (maks 3 item), selected_product (1 item), & available_assets
     const latestProductSummary: Array<Record<string, unknown>> = [];
-    let availableAssets: { character_set: string[]; environment_set: string[] } = {
+    let selectedProduct: Record<string, unknown> | null = null;
+    let availableAssets: {
+      character_set: string[];
+      environment_set: string[];
+      note: string;
+    } = {
       character_set: [],
       environment_set: [],
+      note: "Gunakan nama file stok yang tersedia atau prefix NEW: <deskripsi> bila belum ada.",
     };
     let foundProductSource = false;
     let foundAssets = false;
@@ -282,7 +403,11 @@ Deno.serve(async (req) => {
         const cs = Array.isArray(aa.character_set) ? aa.character_set.map(String) : [];
         const es = Array.isArray(aa.environment_set) ? aa.environment_set.map(String) : [];
         if (cs.length > 0 || es.length > 0) {
-          availableAssets = { character_set: cs, environment_set: es };
+          availableAssets = {
+            character_set: cs,
+            environment_set: es,
+            note: `Tersedia ${cs.length} stok Character-Set dan ${es.length} stok Environment-Set dari Google Drive lokal.`,
+          };
           foundAssets = true;
         }
       }
@@ -300,9 +425,23 @@ Deno.serve(async (req) => {
             : "";
 
         if (rawProducts && rawProducts.length > 0) {
-          for (const item of rawProducts.slice(0, 3)) {
+          const compactAll: Array<Record<string, unknown>> = [];
+          for (const item of rawProducts.slice(0, 10)) {
             if (!item || typeof item !== "object") continue;
             const p = item as Record<string, unknown>;
+            const rawVars = Array.isArray(p.variations) ? p.variations : [];
+            const compactVars = rawVars.slice(0, 3).map((v) => {
+              if (!v || typeof v !== "object") return String(v);
+              const vo = v as Record<string, unknown>;
+              const opts = Array.isArray(vo.options)
+                ? vo.options.slice(0, 5).map((o) =>
+                    typeof o === "object" && o && "label" in o
+                      ? String((o as Record<string, unknown>).label)
+                      : String(o),
+                  )
+                : [];
+              return `${String(vo.name || vo.group_name || "Varian")}: ${opts.join(", ")}`;
+            });
             const entry: Record<string, unknown> = {
               name: String(p.title || p.name || "").trim(),
               price_idr: Number(p.price_idr || 0),
@@ -311,8 +450,22 @@ Deno.serve(async (req) => {
               product_url: String(p.product_url || "").trim(),
               source: sourceType,
             };
+            if (compactVars.length > 0) entry.variations = compactVars;
             if (p.qa_notes) entry.qa_notes = String(p.qa_notes).trim();
-            latestProductSummary.push(entry);
+            compactAll.push(entry);
+          }
+
+          for (const e of compactAll.slice(0, 3)) {
+            latestProductSummary.push(e);
+          }
+
+          if (compactAll.length > 0) {
+            const matched = managerChosenHint
+              ? compactAll.find((c) =>
+                  String(c.name || "").toLowerCase().includes(managerChosenHint.slice(0, 20)),
+                )
+              : null;
+            selectedProduct = matched ?? compactAll[0];
           }
           foundProductSource = true;
         }
@@ -326,9 +479,12 @@ Deno.serve(async (req) => {
             .split(",")
             .map((s) => s.trim())
             .filter((s) => s && !s.startsWith("(kosong"));
+        const cs = parseStockLine(cm?.[1]);
+        const es = parseStockLine(em?.[1]);
         availableAssets = {
-          character_set: parseStockLine(cm?.[1]),
-          environment_set: parseStockLine(em?.[1]),
+          character_set: cs,
+          environment_set: es,
+          note: `Tersedia ${cs.length} stok Character-Set dan ${es.length} stok Environment-Set.`,
         };
         foundAssets = true;
       }
@@ -347,21 +503,29 @@ Deno.serve(async (req) => {
       })
       .slice(0, 6)
       .reverse()
-      .map((r) => ({
-        id: r.id,
-        sender: r.sender,
-        recipient: r.recipient,
-        created_at: r.created_at,
-        body: cleanRecentMessageBody(String(r.body || "")),
-      }));
+      .map((r) => {
+        const meta = extractMetaFromRow(r);
+        return {
+          id: r.id,
+          sender: r.sender,
+          recipient: r.recipient,
+          created_at: r.created_at,
+          event_type: extractMessageEventType(r, meta),
+          body: cleanRecentMessageBody(String(r.body || "")),
+        };
+      });
+
+    const effectiveRole = roleParam || (member ? member.name : "service");
 
     return json({
       ok: true,
-      role: roleParam || (member ? member.name : "service"),
+      role: effectiveRole,
       task: taskInfo,
+      selected_product: selectedProduct,
       latest_product_summary: latestProductSummary,
       available_assets: availableAssets,
       recent_messages: filteredMsgs,
+      role_guidance: buildRoleGuidance(effectiveRole, taskInfo.project_type),
     });
   }
 
@@ -459,12 +623,13 @@ Deno.serve(async (req) => {
 
     const recipient =
       typeof payload.recipient === "string" ? payload.recipient.trim() : "";
-    const rawText =
+    const rawTextOriginal =
       typeof payload.body === "string"
         ? payload.body
         : typeof payload.content === "string"
           ? payload.content
           : "";
+    const { text: rawText, scoutTrigger } = normalizeTriggerMessage(rawTextOriginal);
     const eventType =
       typeof payload.event_type === "string" ? payload.event_type.trim() : "";
     let metadata: Record<string, unknown> | null =
@@ -473,6 +638,9 @@ Deno.serve(async (req) => {
         : null;
     if (payload.public_urls && typeof payload.public_urls === "object") {
       metadata = { ...(metadata ?? {}), public_urls: payload.public_urls };
+    }
+    if (scoutTrigger) {
+      metadata = { ...(metadata ?? {}), scout_trigger: scoutTrigger };
     }
     const taskId = sanitizeTaskId(payload.task_id);
 
@@ -486,8 +654,26 @@ Deno.serve(async (req) => {
         ? payload.sender.trim()
         : "Scout";
 
+    // Tolak pesan produksi akhir Eksekusi apabila task_id kosong atau dikirim di #general
+    if (
+      isProductionDraftPayload(sender, eventType, rawText) &&
+      (!taskId || !/^PROJECT-/i.test(taskId))
+    ) {
+      return json(
+        {
+          ok: false,
+          error:
+            "Pesan draf produksi akhir wajib menyertakan task_id ruang proyek (#PROJECT-...) yang valid.",
+          resolution:
+            "Kirim ulang draf produksi ke task_id ruang proyek aktif (mis. PROJECT-YYYYMMDD-HHMMSS), bukan tanpa task_id atau di #general.",
+        },
+        400,
+      );
+    }
+
     // Validasi skema ringan KHUSUS draf produksi akhir Eksekusi di dalam ruang #PROJECT-...
-    if (isFinalEksekusiProductionDraft(sender, taskId, eventType, rawText)) {
+    const isProdDraft = isFinalEksekusiProductionDraft(sender, taskId, eventType, rawText);
+    if (isProdDraft) {
       let resolvedProjectType = detectCategoryFromText(rawText) ?? "";
       if (!resolvedProjectType && taskId) {
         const { data: tRow } = await supabase
@@ -634,44 +820,55 @@ Deno.serve(async (req) => {
       insertedId = normalTry.data.id;
     }
 
+    // State Machine public.tasks: drafting -> enriched -> qa_review -> awaiting_owner_approval -> rendering -> completed / cancelled
     let taskUpdated = false;
-    if (
-      taskId &&
-      taskId.toLowerCase() !== "general" &&
-      eventType &&
-      EVENT_STATUS_MAP[eventType]
+    let nextTaskStatus = "";
+    let nextTaskEvent = eventType || "";
+    let targetStateTid: string | null =
+      taskId && taskId.toLowerCase() !== "general" && /^PROJECT-/i.test(taskId)
+        ? taskId
+        : null;
+
+    if (targetStateTid && eventType && EVENT_STATUS_MAP[eventType]) {
+      nextTaskStatus = EVENT_STATUS_MAP[eventType];
+    } else if (targetStateTid && isProdDraft && recipient.toLowerCase() === "qa") {
+      nextTaskStatus = "qa_review";
+      nextTaskEvent = "EKSEKUSI_DRAFT_TO_QA";
+    } else if (
+      targetStateTid &&
+      sender !== "Owner" &&
+      recipient === "Owner" &&
+      /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(finalBody)
     ) {
-      const { error: taskErr } = await supabase.from("tasks").upsert(
-        {
-          task_id: taskId,
-          status: EVENT_STATUS_MAP[eventType],
-          last_event: eventType,
-          metadata,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "task_id" },
-      );
-      if (!taskErr) {
-        taskUpdated = true;
-      }
+      nextTaskStatus = "awaiting_owner_approval";
+      nextTaskEvent = "AWAITING_OWNER_APPROVAL";
+    } else if (/\[RUN_FLOW_RENDER:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i.test(finalBody)) {
+      const mRun = finalBody.match(/\[RUN_FLOW_RENDER:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i);
+      if (mRun) targetStateTid = mRun[1].trim();
+      nextTaskStatus = "rendering";
+      nextTaskEvent = "RUN_FLOW_RENDER";
+    } else if (
+      targetStateTid &&
+      sender === "Manager" &&
+      /(lolos\s+qa|selesai\s+sampai\s+tahap\s+qa|project\s+selesai)/i.test(finalBody)
+    ) {
+      nextTaskStatus = "completed";
+      nextTaskEvent = "MANAGER_COMPLETED";
+    } else if (targetStateTid && /\[STOP_SEMUA_AGENT\]/i.test(finalBody)) {
+      nextTaskStatus = "cancelled";
+      nextTaskEvent = "EMERGENCY_STOP";
     }
 
-    // Sinkronisasi keputusan Owner: [KEPUTUSAN: PROJECT-...] + SETUJU (bukan TIDAK SETUJU) -> approved_ready_render
-    if (
-      sender === "Owner" &&
-      /\[KEPUTUSAN:/i.test(finalBody) &&
-      /\bSETUJU\b/i.test(finalBody) &&
-      !/TIDAK\s+SETUJU/i.test(finalBody) &&
-      !/PERLU\s+PENYESUAIAN/i.test(finalBody)
-    ) {
-      let approvedTid: string | null = null;
+    // Sinkronisasi keputusan Owner: [KEPUTUSAN: PROJECT-...] -> rendering (SETUJU) / cancelled (TIDAK SETUJU)
+    if (sender === "Owner" && /\[KEPUTUSAN:/i.test(finalBody)) {
+      let decisionTid: string | null = null;
       const directTidMatch = finalBody.match(
         /\[KEPUTUSAN:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i,
       );
       if (directTidMatch) {
-        approvedTid = directTidMatch[1].trim();
-      } else if (taskId && /^PROJECT-/i.test(taskId)) {
-        approvedTid = taskId;
+        decisionTid = directTidMatch[1].trim();
+      } else if (targetStateTid) {
+        decisionTid = targetStateTid;
       } else {
         const refMsgMatch = finalBody.match(/\[KEPUTUSAN:\s*#(\d+)\]/i);
         if (refMsgMatch) {
@@ -681,24 +878,42 @@ Deno.serve(async (req) => {
             .eq("id", Number(refMsgMatch[1]))
             .maybeSingle();
           if (refRow?.task_id && /^PROJECT-/i.test(String(refRow.task_id))) {
-            approvedTid = String(refRow.task_id).trim();
+            decisionTid = String(refRow.task_id).trim();
           }
         }
       }
 
-      if (approvedTid) {
-        const { error: appErr } = await supabase.from("tasks").upsert(
-          {
-            task_id: approvedTid,
-            status: "approved_ready_render",
-            last_event: "OWNER_APPROVED",
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "task_id" },
-        );
-        if (!appErr) {
-          taskUpdated = true;
+      if (decisionTid) {
+        if (/TIDAK\s+SETUJU/i.test(finalBody)) {
+          targetStateTid = decisionTid;
+          nextTaskStatus = "cancelled";
+          nextTaskEvent = "OWNER_REJECTED";
+        } else if (
+          /\bSETUJU\b/i.test(finalBody) &&
+          !/PERLU\s+PENYESUAIAN/i.test(finalBody)
+        ) {
+          targetStateTid = decisionTid;
+          nextTaskStatus = "rendering";
+          nextTaskEvent = "OWNER_APPROVED";
         }
+      }
+    }
+
+    if (targetStateTid && nextTaskStatus) {
+      const taskUpsertPayload: Record<string, unknown> = {
+        task_id: targetStateTid,
+        status: nextTaskStatus,
+        last_event: nextTaskEvent || nextTaskStatus.toUpperCase(),
+        updated_at: new Date().toISOString(),
+      };
+      if (metadata !== null) {
+        taskUpsertPayload.metadata = metadata;
+      }
+      const { error: taskErr } = await supabase
+        .from("tasks")
+        .upsert(taskUpsertPayload, { onConflict: "task_id" });
+      if (!taskErr) {
+        taskUpdated = true;
       }
     }
 
@@ -706,6 +921,7 @@ Deno.serve(async (req) => {
       ok: true,
       id: insertedId,
       event_type: eventType || null,
+      task_status: nextTaskStatus || null,
       metadata_saved: metadataSaved,
       task_updated: taskUpdated,
     });
