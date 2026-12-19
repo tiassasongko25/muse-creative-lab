@@ -673,6 +673,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         doneTimeIso: null,
         isDone: false,
         isRendered: false,
+        hasVisualBoard: false,
         hasEnriched: false,
         isOwnerApproved: false,
         hasPendingApproval: false,
@@ -690,6 +691,9 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
     const rawBody = m.body || "";
     if (/FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
       p.isRendered = true;
+    }
+    if (/FLOW_VISUAL_ASSETS_READY/i.test(rawBody)) {
+      p.hasVisualBoard = true;
     }
     if (/SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(rawBody)) {
       p.hasEnriched = true;
@@ -797,6 +801,9 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       } else if (p.isRendered || dbStatus === "completed" || dbStatus === "flow_render_ready") {
         stageKey = "rendered";
         stageLabel = "Rendered";
+      } else if (p.hasVisualBoard || dbLastEvent === "FLOW_VISUAL_ASSETS_READY") {
+        stageKey = "rendering";
+        stageLabel = "Visual Board Siap • Rendering";
       } else if (isRenderingStage) {
         stageKey = "rendering";
         stageLabel = "Siap Render / Rendering";

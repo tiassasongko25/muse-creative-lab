@@ -98,7 +98,7 @@ function extractStructuredMessage(m) {
     })
     .replace(/^\s*@(?:semua|owner|manager|rnd|eksekusi|qa)\s+/i, "")
     .replace(
-      /^\s*(?:\[(?:FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK|SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_SCOUT_CANDIDATES|SHOPEE_PRODUCT_ENRICHED|SHOPEE_SCOUT_ERROR|TUGAS:[^\]]+|DARI:[^\]]+|UNTUK:[^\]]+|STATUS:[^\]]+)\]\s*)+/i,
+      /^\s*(?:\[(?:FLOW_VISUAL_ASSETS_READY|FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK|SHOPEE_CANDIDATES_READY|SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_SCOUT_CANDIDATES|SHOPEE_PRODUCT_ENRICHED|SHOPEE_SCOUT_ERROR|TUGAS:[^\]]+|DARI:[^\]]+|UNTUK:[^\]]+|STATUS:[^\]]+)\]\s*)+/i,
       ""
     )
     .replace(/\n{3,}/g, "\n\n")
@@ -393,14 +393,16 @@ function RenderAssetsGrid({ meta, taskId, rawBody, onPreviewImage }) {
               Belum diunggah ke cloud (hanya tersimpan di Drive PC lokal)
             </p>
           ) : (
-            <video
-              src={videoUrl}
-              controls
-              playsInline
-              preload="metadata"
-              onError={() => setBrokenMap((prev) => ({ ...prev, video: true }))}
-              className="max-h-80 w-full rounded-lg bg-black object-contain"
-            />
+            <div className="flex justify-center">
+              <video
+                src={videoUrl}
+                controls
+                playsInline
+                preload="metadata"
+                onError={() => setBrokenMap((prev) => ({ ...prev, video: true }))}
+                className="mx-auto max-h-[460px] w-auto max-w-[300px] rounded-lg bg-black object-contain shadow-xs"
+              />
+            </div>
           )}
         </div>
       )}
@@ -913,6 +915,7 @@ export default function MessageBubble({
     /SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(rawTrimmed) ||
     Array.isArray(structured.meta?.products);
   const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
+  const isFlowVisualReady = /FLOW_VISUAL_ASSETS_READY/i.test(rawTrimmed) || structured.meta?.stage === "visual_board_ready";
   const isFlowVideoQa = /FLOW_VIDEO_QA_CHECK/i.test(rawTrimmed);
   const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3/i.test(rawTrimmed);
   const showUgcBar = isUgc || (m.sender === "Eksekusi" && hasFlowPrompts);
@@ -942,7 +945,7 @@ export default function MessageBubble({
       ? structured.meta?.products || structured.meta?.candidates || []
       : [];
   const productItems = Array.isArray(rawProductList) ? rawProductList : [];
-  const showRenderAssets = isFlowRenderReady || isFlowVideoQa;
+  const showRenderAssets = isFlowRenderReady || isFlowVisualReady || isFlowVideoQa;
   const agentAvatar = ROLE_AVATARS[m.sender];
   const showApproval = isOwnerApprovalRequest(m);
   const showProposal = isProposalMessage(m);
@@ -1118,6 +1121,11 @@ export default function MessageBubble({
             {isEnrichedReady && (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 Detail Siap Eksekusi
+              </span>
+            )}
+            {isFlowVisualReady && (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Visual Board &amp; Aset Siap
               </span>
             )}
             {isFlowRenderReady && (

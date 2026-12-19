@@ -9,6 +9,7 @@ const corsHeaders = {
 const EVENT_STATUS_MAP: Record<string, string> = {
   SHOPEE_CANDIDATES_READY: "drafting",
   SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched",
+  FLOW_VISUAL_ASSETS_READY: "rendering",
   FLOW_VIDEO_QA_CHECK: "qa_review",
   FLOW_RENDER_READY: "completed",
 };

@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-19 21:43 WIB
+- **Terakhir diperbarui:** 2026-12-19 23:01 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,13 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-19)
 - **Diubah/Dibuat:**
+  - **Optimasi Unduh Video, Ekstraksi Audit Frame Lokal, Checkpoint Visual Board, & Pemutar Video 9:16 (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/components/MessageBubble.jsx`):**
+    - `flow_studio_scrapling.py`: Membalik urutan unduh video Google Flow menjadi `request.get` sebagai metode utama (timeout 60 dtk + validasi `Content-Type`/header MP4 `ftyp` + log `[5a]`-`[5c]`) dan klik tombol Download `:visible` sebagai fallback timeout 8 dtk (menghilangkan hang 12 menit). Memasang `opencv-python-headless` di `.venv` dan memverifikasi ekstraksi `05_video_audit_frames.png` langsung dari `04_video.mp4` lokal (`1.718.456 bytes`, bebas CORS). Merapikan Step 2/5 dengan cek cepat `is_visible()` saat `settings-trigger-button` beratribut `hidden=""` di UI baru Flow dan Step 3/5 khusus unggah `03_first_frame.png` (1/1 exact First Frame agar bebas grid storyboard). Menambahkan checkpoint upload Storage + event `FLOW_VISUAL_ASSETS_READY` segera setelah aset visual siap sebelum Google Flow dimulai.
+    - `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, & `src/components/MessageBubble.jsx`: Mendaftarkan `FLOW_VISUAL_ASSETS_READY` ke `EVENT_STATUS_MAP` (`rendering`), memetakan tahap UI ke `"Visual Board Siap • Rendering"`, merender kartu gambar + tombol Download dengan badge `"Visual Board & Aset Siap"`, dan memoles pemutar `<video>` menjadi vertikal 9:16 proporsional (`max-w-[300px] max-h-[460px] mx-auto`).
+  - **Auto-Inspector Google Flow & Fix Hang Langkah 2/5 (`inspect_flow_scrapling.py`, `flow_studio_scrapling.py`):**
+    - `inspect_flow_scrapling.py`: Utilitas inspeksi 4 state DOM Google Flow pada tab project aktif di port `9223` (`debug_flow_ui_tree.json` + screenshot Settings & Upload) tanpa memicu Generate.
+    - `flow_studio_scrapling.py`: Memperbaiki hang pada Langkah 2/5 Google Flow lewat fungsi `configure_flow_step2_settings` dengan logging rinci `[2a]`-`[2e]` dan timeout eksplisit 8-10 detik (selector semantik `button[role="radio"]` untuk `Video`, `Frames` First Frame, `9:16`, serta `x1` hemat kredit + auto-dump `save_ui_tree_snapshot` bila gagal), serta menyelaraskan Langkah 3/5 ke `button.upload-button[aria-label="Upload media"]` dan tombol `Close` overlay aset.
+  - `flow_studio_scrapling.py`: Perbaikan pipeline `03_first_frame.png`: builder `build_clean_first_frame_prompt` menghapus slicing 850 karakter yang memotong kalimat dan membersihkan frasa storyboard (`Create a ... storyboard sheet`, `in every frame`, `NARASI:`, gerak kamera `Camera: slow push-in...`), membuka sesi chat baru di `GEMINI_NOTEBOOK_URL` setelah `02_storyboard.png` sebelum `03_first_frame.png`, mendeteksi balasan `"image generation tool limit was reached"` dengan 1x auto-retry di turn baru, serta memperjelas label log `[Storyboard 9:16]` vs `[First Frame Scene 1]`.
   - `src/lib/bridge.js`: Menambahkan dukungan kata natural `tersisa` pada parser telemetri `sisa_token` & `isTelemetryMessage` (menangkap pola seperti `"Token tambahan masih 0% terpakai, tersisa 31B token."` menjadi `31B Token`).
   - **Auto-Inspector UI Scrapling & Fix Notebook + Model Helium High (`inspect_ui_scrapling.py`, `flow_studio_scrapling.py`):**
     - `inspect_ui_scrapling.py`: Utilitas auto-inspector terhubung ke Chrome FlowStudio CDP port `9223` (`AsyncRemoteSession`) untuk memanen elemen interaktif bersih ke `debug_ui_tree.json` tanpa DevTools manual.

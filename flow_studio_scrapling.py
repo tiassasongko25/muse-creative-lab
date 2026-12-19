@@ -44,6 +44,14 @@ def _load_dotenv_fallback() -> dict[str, str]:
 
 _DOTENV = _load_dotenv_fallback()
 
+# Konstanta terpusat Gemini Web Notebook & Model (hasil inspeksi DOM nyata)
+GEMINI_NOTEBOOK_URL = os.getenv(
+    "GEMINI_NOTEBOOK_URL",
+    "https://gemini.google.com/u/0/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93",
+)
+GEMINI_TARGET_MODEL = os.getenv("GEMINI_TARGET_MODEL", "Helium")
+GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "High")
+
 CONFIG = {
     "supabase_url": (
         os.getenv("SUPABASE_URL")
@@ -70,8 +78,8 @@ CONFIG = {
     "char_assets_dir": DRIVE_ROOT / "Assets" / "Character-Set",
     "env_assets_dir": DRIVE_ROOT / "Assets" / "Environment-Set",
     "browser_downloads": Path.home() / "Downloads",
-    "gemini_url": "https://gemini.google.com/app",
-    "asset_notebook_url": "https://gemini.google.com/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93",
+    "gemini_url": GEMINI_NOTEBOOK_URL,
+    "asset_notebook_url": GEMINI_NOTEBOOK_URL,
     "flow_url": "https://flow.google.com/",
 }
 
@@ -427,6 +435,97 @@ def list_asset_stocks() -> dict[str, list[str]]:
     return out
 
 
+def _clean_text_for_still_first_frame(raw_text: str) -> str:
+    """Bersihkan instruksi storyboard, narasi teks, dan pergerakan kamera agar murni untuk 1 foto diam Scene 1."""
+    txt = (raw_text or "").strip()
+    if not txt:
+        return ""
+    # Hapus kalimat pembuka pembuat storyboard sheet / grid
+    txt = re.sub(
+        r"(?i)create\s+a[^.\n]*?storyboard(?:\s+sheet|\s+grid)?[^.\n]*\.?",
+        "",
+        txt,
+    )
+    # Ganti frasa multi-frame menjadi single still
+    txt = re.sub(r"(?i)\bmain\s+subject\s+in\s+every\s+frame\s*:", "Main subject:", txt)
+    txt = re.sub(r"(?i)\bproduct\s+in\s+every\s+frame\s*:", "Product:", txt)
+    txt = re.sub(r"(?i)\benvironment\s+in\s+every\s+frame\s*:", "Environment:", txt)
+    txt = re.sub(r"(?i)\bin\s+every\s+frame\b", "in this single frame", txt)
+    # Hapus baris/klausa NARASI, VO, teks layar, dan split-layout textbox
+    txt = re.sub(r'(?im)(?:^|\s|\|)\s*(?:NARASI|VO|VOICE[- ]?OVER|TEKS\s+LAYAR|ON[- ]SCREEN\s+TEXT)\s*:\s*"[^"]*"', "", txt)
+    txt = re.sub(r"(?im)^\s*(?:NARASI|VO|VOICE[- ]?OVER|TEKS\s+LAYAR|ON[- ]SCREEN\s+TEXT)\s*:[^\n]*$", "", txt)
+    txt = re.sub(r"(?i)\b(?:75%\s*/\s*25%|split[- ]?layout|narration\s+textbox|timestamp\s+badge|clean\s+white\s+narration\s+box)\b[^.\n]*\.?", "", txt)
+    # Hapus instruksi gerak kamera (Camera: slow push-in, pan, tilt, zoom, dolly, tracking)
+    txt = re.sub(
+        r"(?i)\bcamera\s*:\s*[^.\n;]*(?:push[- ]?in|pull[- ]?back|pan(?:s|ning)?|tilt(?:s|ing)?|zoom(?:s|ing)?|track(?:s|ing)?|dolly|orbit|crane|handheld\s+move)[^.\n;]*[.;]?",
+        "",
+        txt,
+    )
+    txt = re.sub(
+        r"(?i)\b(?:slow|smooth|subtle|gentle|dynamic)\s+(?:push[- ]?in|pull[- ]?back|zoom[- ]?in|zoom[- ]?out|pan|tilt|tracking\s+shot|camera\s+movement)\b",
+        "static framed shot",
+        txt,
+    )
+    txt = re.sub(r"[ \t]{2,}", " ", txt)
+    txt = re.sub(r"\n{3,}", "\n\n", txt)
+    return txt.strip()
+
+
+def build_clean_first_frame_prompt(storyboard_prompt: str, mode: str) -> str:
+    """Susun prompt bersih tanpa terpotong khusus 1 foto diam vertikal 9:16 untuk Scene 1."""
+    sb = (storyboard_prompt or "").strip()
+    if not sb:
+        return ""
+
+    # Ambil deskripsi header sebelum daftar adegan bernomor (1. [00:00...]) tanpa slicing tengah kalimat
+    first_scene_pos = re.search(r"(?:^|\n)\s*(?:1\.|panel\s*1|frame\s*1|scene\s*1)\b", sb, flags=re.IGNORECASE)
+    header_raw = sb[: first_scene_pos.start()].strip() if first_scene_pos else ""
+    header_clean = _clean_text_for_still_first_frame(header_raw)
+
+    # Ambil blok Scene 1 utuh (sampai sebelum Scene 2 / Panel 2 / Frame 2)
+    scene1_block = ""
+    if first_scene_pos:
+        rest = sb[first_scene_pos.start() :].strip()
+        next_scene = re.search(r"\n\s*(?:2\.|panel\s*2|frame\s*2|scene\s*2)\b", rest, flags=re.IGNORECASE)
+        scene1_raw = rest[: next_scene.start()].strip() if next_scene else rest.splitlines()[0].strip()
+        scene1_block = _clean_text_for_still_first_frame(scene1_raw)
+    if not scene1_block:
+        scene1_block = (
+            f"Opening hook still frame, {ANIMATION_STYLE_PROMPT}."
+            if mode == "animation"
+            else "Opening hook still frame, natural vertical 9:16 candid shot."
+        )
+
+    details_part = f"\nVisual Subject & Setting Details:\n{header_clean}" if header_clean else ""
+
+    if mode == "animation":
+        return (
+            "Using the attached 11-panel reference sheets strictly (exact same 3D character(s) and exact same 3D world/lighting), "
+            f"generate ONE SINGLE vertical 9:16 still frame in {ANIMATION_STYLE_PROMPT}. "
+            "Strict output constraints: SINGLE full-bleed 9:16 photograph only, NOT a grid, NOT a storyboard, NOT a collage, "
+            "NO text overlay, NO captions, NO narration box, NO borders, NO split screen.\n"
+            f"Scene 1 Still Composition: {adapt_prompt_for_project_type(scene1_block, 'animation')}"
+            f"{adapt_prompt_for_project_type(details_part, 'animation')}"
+        )
+    if mode == "short":
+        return (
+            "Using the attached 11-panel reference sheets strictly (exact same cast members and exact same home room/lighting), "
+            "generate ONE SINGLE vertical 9:16 hyper-realistic raw iPhone 18 Pro still photograph. "
+            "Strict output constraints: SINGLE full-bleed 9:16 photograph only, NOT a grid, NOT a storyboard, NOT a collage, "
+            "NO text overlay, NO captions, NO narration box, NO borders, NO split screen.\n"
+            f"Scene 1 Still Composition: {scene1_block}"
+            f"{details_part}"
+        )
+    return (
+        "Using the 3 attached 11-panel reference sheets strictly (exact same person from Character-Set, exact same room/lighting from Environment-Set, "
+        "exact same product shape/color/details from Product-Set), generate ONE SINGLE vertical 9:16 hyper-realistic raw iPhone 18 Pro UGC still photograph. "
+        "Strict output constraints: SINGLE full-bleed 9:16 photograph only, NOT a grid, NOT a storyboard, NOT a collage, "
+        "NO text overlay, NO captions, NO narration box, NO borders, NO split screen.\n"
+        f"Scene 1 Still Composition: {scene1_block}"
+        f"{details_part}"
+    )
+
+
 def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") -> dict[str, str]:
     text = raw_draft or ""
     mode = normalize_project_type(project_type, text)
@@ -452,36 +551,7 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
     env_match = re.search(r"(?:^|\n)\s*[-*]?\s*ENVIRONMENT\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
     prod_match = re.search(r"(?:^|\n)\s*[-*]?\s*(?:Produk|Endorse)\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
 
-    first_frame_prompt = ""
-    if storyboard_prompt:
-        scene1_match = re.search(r"1\.\s*\[00:00[^\n]+", storyboard_prompt)
-        if mode == "animation":
-            scene1_line = scene1_match.group(0) if scene1_match else f"Opening hook shot, {ANIMATION_STYLE_PROMPT}."
-            first_frame_prompt = (
-                "Using the attached 11-panel reference sheets strictly (exact same 3D character(s) and exact same 3D world/lighting), "
-                f"generate a SINGLE clean vertical 9:16 {ANIMATION_STYLE_PROMPT} opening movie still "
-                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
-                f"Scene 1: {adapt_prompt_for_project_type(scene1_line, 'animation')}\n"
-                f"Context: {adapt_prompt_for_project_type(storyboard_prompt[:850], 'animation')}"
-            )
-        elif mode == "short":
-            scene1_line = scene1_match.group(0) if scene1_match else "Opening hook shot, candid family comedy short on raw iPhone 18 Pro."
-            first_frame_prompt = (
-                "Using the attached 11-panel reference sheets strictly (exact same cast members and exact same home room/lighting), "
-                "generate a SINGLE clean vertical 9:16 hyper-realistic raw iPhone 18 Pro photograph "
-                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
-                f"Scene 1: {scene1_line}\n"
-                f"Context: {storyboard_prompt[:850]}"
-            )
-        else:
-            scene1_line = scene1_match.group(0) if scene1_match else "Opening hook shot, natural raw iPhone 18 Pro UGC still."
-            first_frame_prompt = (
-                "Using the 3 attached 11-panel reference sheets strictly (exact same person, exact same room/lighting, "
-                "exact same product), generate a SINGLE clean vertical 9:16 hyper-realistic raw iPhone 18 Pro UGC photograph "
-                "(NOT a grid, NOT a storyboard, NO text overlay, NO borders, NO collage). "
-                f"Scene 1: {scene1_line}\n"
-                f"Context: {storyboard_prompt[:850]}"
-            )
+    first_frame_prompt = build_clean_first_frame_prompt(storyboard_prompt, mode) if storyboard_prompt else ""
 
     return {
         "storyboard_prompt": storyboard_prompt,
@@ -769,99 +839,182 @@ async def try_download_via_button_deep(page, img_info: dict[str, Any], out_path:
         return False
 
 
-async def select_gemini_model_hydrogen(page) -> bool:
-    """Memilih model 'Hydrogen' dari dropdown pemilih model di area input chat Gemini Web."""
-    try:
-        await page.wait_for_timeout(1500)
-        # Cek apakah model saat ini sudah Hydrogen
-        already = await page.evaluate(
-            """() => {
-                function queryAllDeep(root, sel, out = []) {
-                    if (!root) return out;
-                    for (const el of root.querySelectorAll(sel)) out.push(el);
-                    for (const el of root.querySelectorAll('*')) {
-                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
-                    }
-                    return out;
-                }
-                const switcher = queryAllDeep(document, 'bard-mode-switcher, [data-test-id*="bard-mode"], button.input-area-switch');
-                return switcher.some((el) => /hydrogen/i.test((el.innerText || '').trim()));
-            }"""
-        )
-        if already:
-            print("[Gemini Web] Model aktif sudah 'Hydrogen'.")
-            return True
+_UI_TREE_HARVEST_JS = """() => {
+    const INTERACTIVE = 'button, a, [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [role="combobox"], [role="listbox"], [role="switch"], [contenteditable="true"], textarea, input, gem-menu-item';
+    function isVisible(el) {
+        if (!el || !el.getBoundingClientRect) return false;
+        const st = window.getComputedStyle(el);
+        if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+    }
+    function collectDeep(node, out = []) {
+        if (!node) return out;
+        if (node.querySelectorAll) {
+            for (const el of node.querySelectorAll(INTERACTIVE)) out.push(el);
+            for (const el of node.querySelectorAll('*')) {
+                if (el.shadowRoot) collectDeep(el.shadowRoot, out);
+            }
+        }
+        return out;
+    }
+    const seen = new Set();
+    const items = [];
+    for (const el of collectDeep(document.body)) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (!isVisible(el)) continue;
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'style' || tag === 'script') continue;
+        const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
+        const ariaLabel = (el.getAttribute('aria-label') || '').trim();
+        const role = (el.getAttribute('role') || '').trim();
+        const dataTestId = (el.getAttribute('data-test-id') || el.getAttribute('data-testid') || '').trim();
+        const href = (el.getAttribute('href') || '').trim();
+        if (!text && !ariaLabel && !dataTestId && !href && tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) continue;
+        const r = el.getBoundingClientRect();
+        items.push({
+            tag, text, aria_label: ariaLabel, role, data_test_id: dataTestId, href,
+            x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+        });
+    }
+    return items.slice(0, 180);
+}"""
 
-        # Klik tombol dropdown pemilih model di area input chat
-        trigger_pos = await page.evaluate(
-            """() => {
-                function queryAllDeep(root, sel, out = []) {
-                    if (!root) return out;
-                    for (const el of root.querySelectorAll(sel)) out.push(el);
-                    for (const el of root.querySelectorAll('*')) {
-                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
-                    }
-                    return out;
-                }
-                const selectors = [
-                    'bard-mode-switcher button',
-                    'button[data-test-id*="bard-mode"]',
-                    'button.input-area-switch',
-                    'button[aria-label*="mode" i]',
-                    'button[aria-label*="model" i]',
-                    'input-area-v2 button[aria-haspopup="menu"]',
-                ];
-                for (const sel of selectors) {
-                    const btns = queryAllDeep(document, sel).filter((b) => {
-                        const r = b.getBoundingClientRect();
-                        return r.width > 0 && r.height > 0;
-                    });
-                    if (btns.length) {
-                        const r = btns[btns.length - 1].getBoundingClientRect();
-                        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-                    }
-                }
-                return null;
-            }"""
-        )
-        if not trigger_pos:
-            print("[*] Tombol dropdown model Gemini Web tidak ditemukan, lanjut dengan model aktif.")
+
+async def save_ui_tree_snapshot(page, step_name: str) -> None:
+    """Auto-dump struktur DOM interaktif bersih (debug_ui_tree.json) + screenshot saat terjadi kegagalan/timeout."""
+    safe_step = sanitize_name(step_name, fallback="unknown")
+    base_dir = Path(__file__).resolve().parent
+    tree_path = base_dir / "debug_ui_tree.json"
+    shot_path = base_dir / f"debug_ui_{safe_step}.png"
+    try:
+        elems = await page.evaluate(_UI_TREE_HARVEST_JS)
+        payload = {
+            "captured_at": datetime.now().isoformat(),
+            "step_name": step_name,
+            "url": page.url,
+            "title": await page.title(),
+            "interactive_elements": elems,
+        }
+        tree_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        await page.screenshot(path=str(shot_path), full_page=False)
+        print(f"[!] [Auto-Dump UI] Snapshot gagal '{step_name}' tersimpan ke {tree_path.name} & {shot_path.name}")
+    except Exception as exc:
+        print(f"[*] Gagal menyimpan auto-dump UI tree ({step_name}): {exc}")
+
+
+async def select_gemini_model_helium_high(page) -> bool:
+    """Memilih model GEMINI_TARGET_MODEL ('Helium') dan Thinking level GEMINI_THINKING_LEVEL ('High') di Notebook Gemini."""
+    target_model = GEMINI_TARGET_MODEL.strip()
+    target_thinking = GEMINI_THINKING_LEVEL.strip()
+    picker_selector = (
+        'button[aria-label*="Open mode picker" i], '
+        'button[aria-label*="mode picker" i], '
+        'bard-mode-switcher button, '
+        'button[data-test-id*="bard-mode"], '
+        'button.input-area-switch'
+    )
+    try:
+        try:
+            await page.wait_for_selector(picker_selector, timeout=15000)
+        except Exception:
+            await save_ui_tree_snapshot(page, "gemini_mode_picker_missing")
+            print("[*] Tombol mode picker Gemini tidak muncul dalam 15 detik, lanjut dengan model aktif.")
             return False
 
-        await page.mouse.click(trigger_pos["x"], trigger_pos["y"])
+        await page.wait_for_timeout(600)
+        picker_btn = page.locator(picker_selector).first
 
-        # Tunggu daftar menu muncul, cari .sublabel yang mengandung "Hydrogen" (case-insensitive)
-        for _ in range(10):
-            await page.wait_for_timeout(400)
-            clicked = await page.evaluate(
-                """() => {
-                    function queryAllDeep(root, sel, out = []) {
-                        if (!root) return out;
-                        for (const el of root.querySelectorAll(sel)) out.push(el);
-                        for (const el of root.querySelectorAll('*')) {
-                            if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
-                        }
-                        return out;
-                    }
-                    const labels = queryAllDeep(document, '.sublabel');
-                    const target = labels.find((el) => /hydrogen/i.test((el.textContent || '').trim()));
-                    if (!target) return false;
-                    const clickable =
-                        target.closest('button, [role="menuitem"], [role="option"], mat-option, a, li') || target;
-                    clickable.click();
-                    return true;
-                }"""
-            )
-            if clicked:
-                await page.wait_for_timeout(600)
-                print("[+] [Gemini Web] Model 'Hydrogen' berhasil dipilih.")
-                return True
+        # 1) Pastikan model aktif adalah GEMINI_TARGET_MODEL ("Helium")
+        cur_aria = (await picker_btn.get_attribute("aria-label") or "").strip()
+        cur_txt = (await picker_btn.inner_text() or "").replace("\n", " ").strip()
+        model_ok = bool(re.search(re.escape(target_model), f"{cur_aria} {cur_txt}", flags=re.IGNORECASE))
 
-        print("[*] Opsi .sublabel 'Hydrogen' tidak ditemukan di menu dropdown, menutup menu dan lanjut.")
-        await page.keyboard.press("Escape")
+        if not model_ok:
+            await picker_btn.click()
+            await page.wait_for_timeout(900)
+            model_opt = page.locator(
+                'button, [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], gem-menu-item'
+            ).filter(has_text=re.compile(re.escape(target_model), re.IGNORECASE)).first
+
+            if await model_opt.count() > 0:
+                await model_opt.hover()
+                await page.wait_for_timeout(300)
+                await model_opt.click()
+                await page.wait_for_timeout(900)
+                model_ok = True
+                print(f"[+] [Gemini Web] Model '{target_model}' berhasil dipilih.")
+            else:
+                # Fallback JS deep untuk .sublabel
+                js_ok = await page.evaluate(
+                    """(wanted) => {
+                        const nodes = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="option"], .sublabel, gem-menu-item'));
+                        const found = nodes.find(el => new RegExp(wanted, 'i').test((el.textContent || '').trim()));
+                        if (!found) return false;
+                        (found.closest('button, [role="menuitem"], [role="option"], gem-menu-item') || found).click();
+                        return true;
+                    }""",
+                    target_model,
+                )
+                if js_ok:
+                    await page.wait_for_timeout(900)
+                    model_ok = True
+                    print(f"[+] [Gemini Web] Model '{target_model}' berhasil dipilih (fallback).")
+                else:
+                    await save_ui_tree_snapshot(page, f"gemini_model_{target_model}_not_found")
+                    await page.keyboard.press("Escape")
+                    print(f"[*] Opsi model '{target_model}' tidak ditemukan di menu picker.")
+                    return False
+        else:
+            print(f"[Gemini Web] Model aktif sudah '{target_model}'.")
+
+        # 2) Atur Thinking level ke GEMINI_THINKING_LEVEL ("High") melalui submenu gem-menu-item "Thinking level"
+        thinking_ok = False
+        try:
+            think_menu = page.locator('gem-menu-item[role="menuitem"], [role="menuitem"], button').filter(
+                has_text=re.compile(r"thinking\s+level", re.IGNORECASE)
+            ).first
+            if await think_menu.count() == 0:
+                await picker_btn.click()
+                await page.wait_for_timeout(900)
+
+            if await think_menu.count() > 0:
+                await think_menu.hover()
+                await page.wait_for_timeout(500)
+                await think_menu.click()
+                await page.wait_for_timeout(700)
+
+                level_re = re.compile(rf"\b{re.escape(target_thinking)}\b", re.IGNORECASE)
+                level_opt = page.locator(
+                    '[role="menuitemradio"], [role="menuitem"], [role="option"], [role="radio"], button, gem-menu-item'
+                ).filter(has_text=level_re).first
+                if await level_opt.count() > 0:
+                    await level_opt.click()
+                    await page.wait_for_timeout(600)
+                    thinking_ok = True
+                    print(f"[+] [Gemini Web] Thinking level '{target_thinking}' berhasil dipilih.")
+                else:
+                    await save_ui_tree_snapshot(page, f"gemini_thinking_{target_thinking}_not_found")
+                    await page.keyboard.press("Escape")
+                    print(f"[*] Opsi Thinking level '{target_thinking}' tidak ditemukan, lanjut dengan default.")
+            else:
+                await page.keyboard.press("Escape")
+                print("[*] Submenu 'Thinking level' tidak tampil untuk model saat ini, lanjut.")
+        except Exception as exc_think:
+            await save_ui_tree_snapshot(page, "gemini_thinking_level_error")
+            await page.keyboard.press("Escape")
+            print(f"[*] Pengaturan Thinking level dilewati ({exc_think}).")
+
+        return model_ok or thinking_ok
     except Exception as exc:
-        print(f"[*] Gagal memilih model 'Hydrogen' ({exc}), lanjut dengan model aktif.")
-    return False
+        await save_ui_tree_snapshot(page, "gemini_model_selection_error")
+        print(f"[*] Gagal memilih model '{target_model}' ({exc}), lanjut dengan model aktif.")
+        return False
+
+
+# Alias kompatibilitas mundur
+select_gemini_model_hydrogen = select_gemini_model_helium_high
 
 
 async def count_generated_images_deep(page) -> int:
@@ -971,14 +1124,24 @@ async def download_image_direct(page, img_info: dict[str, Any], out_path: Path) 
     return False
 
 
+async def open_fresh_gemini_notebook_turn(page, reason: str) -> None:
+    """Buka sesi/chat baru di dalam GEMINI_NOTEBOOK_URL (bukan All chats) agar batas tool gambar per turn ter-reset."""
+    print(f"[Gemini Web] Membuka sesi chat baru di Notebook ({reason})...")
+    await page.goto(GEMINI_NOTEBOOK_URL, wait_until="domcontentloaded", timeout=60000)
+    await wait_if_google_login(page, "Gemini Notebook")
+    await page.wait_for_timeout(2500)
+    await select_gemini_model_helium_high(page)
+
+
 async def generate_image_on_gemini(
     page,
     prompt_text: str,
     out_path: Path,
     label: str,
     attach_files: list[Path] | None = None,
+    _retry_attempt: int = 0,
 ) -> bool:
-    print(f"[Gemini Web] Menyiapkan prompt {label}...")
+    print(f"[Gemini Web] Menyiapkan prompt {label} (percobaan {_retry_attempt + 1}/2)...")
     if attach_files:
         await upload_files_to_gemini(page, attach_files)
 
@@ -1001,10 +1164,12 @@ async def generate_image_on_gemini(
 
     if editor is None:
         print(f"[!] Kotak input Gemini tidak ditemukan untuk {label}.")
+        await save_ui_tree_snapshot(page, f"gemini_no_editor_{label}")
         return False
 
-    # Catat jumlah <generated-image> sebelum prompt dikirim
+    # Catat jumlah <generated-image> & balasan teks sebelum prompt dikirim
     before_gen_count = await count_generated_images_deep(page)
+    before_resp_count = await page.locator("model-response, message-content").count()
 
     await editor.click()
     await page.wait_for_timeout(300)
@@ -1019,9 +1184,10 @@ async def generate_image_on_gemini(
     else:
         await page.keyboard.press("Enter")
 
-    # Pantau tiap 1 detik sampai jumlah <generated-image> bertambah
+    # Pantau tiap 1 detik sampai jumlah <generated-image> bertambah ATAU terdeteksi error tool limit
     print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
     elapsed_gen = 0
+    tool_limit_hit = False
     while True:
         if STOP_REQUESTED:
             print(f"[!] Generasi {label} dihentikan oleh STOP_SEMUA_AGENT.")
@@ -1030,10 +1196,52 @@ async def generate_image_on_gemini(
         elapsed_gen += 1
         cur_count = await count_generated_images_deep(page)
         if cur_count > before_gen_count:
-            print(f"[+] <generated-image> baru terdeteksi setelah {elapsed_gen} detik.")
+            print(f"[+] <generated-image> baru terdeteksi untuk {label} setelah {elapsed_gen} detik.")
             break
+
+        # Deteksi balasan teks error "image generation tool limit was reached" ketika generasi berhenti tanpa gambar
+        if elapsed_gen >= 6 and elapsed_gen % 2 == 0:
+            generating = await is_stop_active_deep(page)
+            if not generating:
+                resps = page.locator("model-response, message-content")
+                rcount = await resps.count()
+                if rcount > before_resp_count:
+                    try:
+                        last_txt = (await resps.nth(rcount - 1).inner_text()).strip()
+                    except Exception:
+                        last_txt = ""
+                    if re.search(
+                        r"image\s+generation\s+tool\s+limit\s+was\s+reached|send\s+the\s+prompt\s+again\s+in\s+a\s+new\s+turn",
+                        last_txt,
+                        flags=re.IGNORECASE,
+                    ):
+                        tool_limit_hit = True
+                        print(f"[!] [Gemini Web] Terdeteksi batas tool generate gambar untuk {label}: '{last_txt[:140]}'")
+                        break
+
         if elapsed_gen % 15 == 0:
-            print(f"[*] Masih menunggu <generated-image> ({elapsed_gen} detik)...")
+            print(f"[*] Masih menunggu <generated-image> untuk {label} ({elapsed_gen} detik)...")
+        if elapsed_gen >= 240:
+            print(f"[!] Timeout 240 detik menunggu <generated-image> untuk {label}.")
+            await save_ui_tree_snapshot(page, f"gemini_timeout_{label}")
+            return False
+
+    if tool_limit_hit:
+        if _retry_attempt == 0:
+            print(f"[*] [Auto-Retry 1/1] Membuka chat/turn baru di Notebook setelah jeda 4 detik untuk {label}...")
+            await page.wait_for_timeout(4000)
+            await open_fresh_gemini_notebook_turn(page, f"retry tool-limit {label}")
+            return await generate_image_on_gemini(
+                page,
+                prompt_text=prompt_text,
+                out_path=out_path,
+                label=label,
+                attach_files=attach_files,
+                _retry_attempt=1,
+            )
+        print(f"[!] Retry 1x di turn baru tetap terkena batas tool generate gambar untuk {label}.")
+        await save_ui_tree_snapshot(page, f"gemini_tool_limit_{label}")
+        return False
 
     # Tunggu <img> valid (complete === true & naturalWidth >= 300) di dalam <generated-image> terbaru
     print(f"[Gemini Web] Menunggu <img src> resolusi penuh di dalam <generated-image> terbaru...")
@@ -1063,6 +1271,7 @@ async def generate_image_on_gemini(
     debug_shot = Path(__file__).resolve().parent / "debug_gemini_asset.png"
     try:
         await page.screenshot(path=str(debug_shot), full_page=False)
+        await save_ui_tree_snapshot(page, f"gemini_img_failed_{label}")
         print(f"[!] Gagal menyimpan gambar {label}. Screenshot disimpan ke: {debug_shot}")
     except Exception as exc:
         print(f"[!] Gagal menyimpan gambar {label} (gagal simpan screenshot: {exc}).")
@@ -1198,80 +1407,104 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
     return None
 
 
+def _is_valid_mp4_bytes(data: bytes) -> bool:
+    if not data or len(data) <= 50_000:
+        return False
+    head = data[:64]
+    return (b"ftyp" in head) or (b"moov" in head) or (b"mdat" in head)
+
+
 async def _download_flow_video(
     page,
     vid_info: dict[str, Any],
     out_video_path: Path,
     existing_mp4s: set[str],
 ) -> bool:
-    vsrc = str(vid_info.get("src") or "")
+    t0 = time.time()
+    vsrc = str(vid_info.get("src") or "").strip()
     out_video_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[Google Flow] [5a] Cek URL video ({vsrc[:90]}...)")
 
-    # 1. Coba hover kartu video lalu klik tombol Download
+    # [5b-1] METODE UTAMA: page.context.request.get langsung (cepat, bebas hang tombol hidden 12 menit)
+    if vsrc.startswith("http://") or vsrc.startswith("https://"):
+        print("[Google Flow] [5b] Mengunduh video langsung via request.get (timeout 60 detik)...")
+        try:
+            resp = await page.context.request.get(vsrc, timeout=60000)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if resp.ok:
+                raw_vid = await resp.body()
+                is_mp4 = _is_valid_mp4_bytes(raw_vid)
+                if raw_vid and len(raw_vid) > 50_000 and ("video/" in ctype or is_mp4):
+                    out_video_path.write_bytes(raw_vid)
+                    elapsed = round(time.time() - t0, 1)
+                    print(
+                        f"[+] [Google Flow] [5c] Validasi MP4 OK ({len(raw_vid)} bytes, "
+                        f"Content-Type='{ctype or 'binary'}', ftyp={is_mp4}, {elapsed} dtk) -> {out_video_path}"
+                    )
+                    return True
+                print(f"[*] [5b] Respons request.get bukan video valid (len={len(raw_vid)}, ctype='{ctype}').")
+            else:
+                print(f"[*] [5b] request.get HTTP {resp.status}, lanjut fallback...")
+        except Exception as exc:
+            print(f"[*] [5b] request.get gagal ({exc}), lanjut fallback fetch blob...")
+
+    # [5b-2] Fallback fetch blob di dalam browser (berguna untuk blob: URL)
+    if vsrc:
+        try:
+            b64_vid = await page.evaluate(
+                """async (url) => {
+                    try {
+                        const res = await fetch(url, { credentials: 'include' });
+                        if (!res.ok) return null;
+                        const blob = await res.blob();
+                        return await new Promise((resolve) => {
+                            const r = new FileReader();
+                            r.onloadend = () => resolve(String(r.result || ''));
+                            r.readAsDataURL(blob);
+                        });
+                    } catch {
+                        return null;
+                    }
+                }""",
+                vsrc,
+            )
+            if b64_vid and "," in b64_vid:
+                raw_bytes = base64.b64decode(b64_vid.split(",", 1)[1])
+                if _is_valid_mp4_bytes(raw_bytes) or len(raw_bytes) > 50_000:
+                    out_video_path.write_bytes(raw_bytes)
+                    elapsed = round(time.time() - t0, 1)
+                    print(f"[+] [Google Flow] [5c] Validasi MP4 via fetch blob OK ({len(raw_bytes)} bytes, {elapsed} dtk) -> {out_video_path}")
+                    return True
+        except Exception as exc:
+            print(f"[*] [5b] Fallback fetch blob gagal ({exc}), lanjut fallback tombol Download (:visible, 8 dtk)...")
+
+    # [5b-3] Fallback tombol Download (HANYA elemen :visible + timeout pendek 8 detik agar tidak pernah hang 720 dtk)
     try:
         if vid_info.get("cx", 0) > 0 and vid_info.get("cy", 0) > 0:
             await page.mouse.move(vid_info["cx"], vid_info["cy"])
-            await page.wait_for_timeout(700)
+            await page.wait_for_timeout(600)
         dl_btn = page.locator(
-            'button[aria-label*="Download" i], button[aria-label*="Unduh" i], '
-            '.cdk-overlay-container button:has-text("Download"), '
-            'button:has(mat-icon:has-text("download"))'
+            'button[aria-label*="Download" i]:visible, button[aria-label*="Unduh" i]:visible, '
+            '.cdk-overlay-container button:has-text("Download"):visible'
         ).last
-        if await dl_btn.count() > 0:
-            async with page.expect_download(timeout=30000) as dl_info:
-                await dl_btn.click()
+        if await dl_btn.count() > 0 and await dl_btn.is_visible():
+            async with page.expect_download(timeout=8000) as dl_info:
+                await dl_btn.click(timeout=8000)
             dl = await dl_info.value
             await dl.save_as(str(out_video_path))
             if out_video_path.exists() and out_video_path.stat().st_size > 50_000:
-                print(f"[+] [Google Flow] Video tersimpan via tombol Download ke: {out_video_path}")
+                elapsed = round(time.time() - t0, 1)
+                print(f"[+] [Google Flow] [5c] Validasi MP4 via tombol Download OK ({out_video_path.stat().st_size} bytes, {elapsed} dtk).")
                 return True
     except Exception as exc:
-        print(f"[*] Unduh via tombol kartu tidak tertangkap ({exc}), beralih ke direct request/fetch...")
+        print(f"[*] [5b] Fallback tombol Download tidak tertangkap dalam 8 dtk ({exc}).")
 
-    # 2. Coba page.context.request.get(vsrc)
-    if vsrc.startswith("http://") or vsrc.startswith("https://"):
-        try:
-            resp = await page.context.request.get(vsrc, timeout=60000)
-            if resp.ok:
-                raw_vid = await resp.body()
-                if raw_vid and len(raw_vid) > 50_000:
-                    out_video_path.write_bytes(raw_vid)
-                    print(f"[+] [Google Flow] Video tersimpan via request.get ke: {out_video_path}")
-                    return True
-        except Exception as exc:
-            print(f"[*] request.get video gagal ({exc}), mencoba fetch blob browser...")
-
-    # 3. Fallback fetch blob di dalam browser
-    b64_vid = await page.evaluate(
-        """async (url) => {
-            try {
-                const res = await fetch(url, { credentials: 'include' });
-                if (!res.ok) return null;
-                const blob = await res.blob();
-                return await new Promise((resolve) => {
-                    const r = new FileReader();
-                    r.onloadend = () => resolve(String(r.result || ''));
-                    r.readAsDataURL(blob);
-                });
-            } catch {
-                return null;
-            }
-        }""",
-        vsrc,
-    )
-    if b64_vid and "," in b64_vid:
-        raw_bytes = base64.b64decode(b64_vid.split(",", 1)[1])
-        if len(raw_bytes) > 50_000:
-            out_video_path.write_bytes(raw_bytes)
-            print(f"[+] [Google Flow] Video tersimpan via fetch blob ke: {out_video_path}")
-            return True
-
-    # 4. Fallback cek file .mp4 baru di Downloads
+    # [5b-4] Fallback cek file .mp4 baru di Downloads
     for mp4 in CONFIG["browser_downloads"].glob("*.mp4"):
         if mp4.name not in existing_mp4s and mp4.stat().st_size > 50_000:
             await page.wait_for_timeout(1500)
             shutil.move(str(mp4), str(out_video_path))
-            print(f"[+] [Google Flow] Video dipindahkan dari Downloads ke: {out_video_path}")
+            print(f"[+] [Google Flow] [5c] Video dipindahkan dari Downloads ke: {out_video_path}")
             return True
 
     return False
@@ -1281,9 +1514,83 @@ async def save_flow_debug(page, step_msg: str) -> None:
     debug_path = Path(__file__).resolve().parent / "debug_google_flow.png"
     try:
         await page.screenshot(path=str(debug_path), full_page=False)
+        await save_ui_tree_snapshot(page, f"google_flow_{step_msg[:30]}")
         print(f"[!] [Google Flow] {step_msg} | Screenshot disimpan ke: {debug_path}")
     except Exception as exc:
         print(f"[!] [Google Flow] {step_msg} (gagal simpan debug_google_flow.png: {exc})")
+
+
+async def configure_flow_step2_settings(page, prefer_frames: bool = True) -> bool:
+    """Langkah 2/5 Google Flow: Cek cepat visibilitas Settings trigger; bila hidden di UI baru, skip bersih tanpa debug dump."""
+    print("[Google Flow] Langkah 2/5: Mengatur mode Video (Veo/Omni) & rasio 9:16...")
+    settings_selector = (
+        'button.settings-trigger-button[aria-label="Settings trigger"], '
+        'button.settings-trigger-button, '
+        'button[aria-label*="Settings trigger" i]'
+    )
+    overlay = page.locator(".cdk-overlay-container")
+    try:
+        settings_btn = page.locator(settings_selector).first
+        if await settings_btn.count() == 0 or not await settings_btn.is_visible():
+            print("[Google Flow] [2a] Settings trigger lama tersembunyi di UI baru, lanjut dengan prompt rasio 9:16 eksplisit.")
+            return False
+
+        print("[Google Flow] [2a] Mencari & klik Settings trigger...")
+        await settings_btn.click(timeout=10000)
+
+        print("[Google Flow] [2b] Menunggu overlay settings terbuka...")
+        await overlay.locator('button[role="radio"]').first.wait_for(state="visible", timeout=8000)
+        await page.wait_for_timeout(400)
+
+        print("[Google Flow] [2c] Memilih mode Video & tipe input First Frame (Frames)...")
+        video_radio = overlay.locator('button[role="radio"]:has-text("Video"), button:has-text("Video")').first
+        if await video_radio.count() > 0:
+            await video_radio.click(timeout=8000)
+            await page.wait_for_timeout(400)
+
+        if prefer_frames:
+            frames_radio = overlay.locator('button[role="radio"]:has-text("Frames"), button:has-text("Frames")').first
+            if await frames_radio.count() > 0:
+                await frames_radio.click(timeout=8000)
+                await page.wait_for_timeout(400)
+                print("[+] [Google Flow] Mode input 'Frames' (First Frame) dipilih.")
+
+        print("[Google Flow] [2d] Memilih rasio 9:16 & jumlah output hemat (x1)...")
+        ratio_radio = overlay.locator(
+            'button[role="radio"]:has-text("9:16"), button:has-text("9:16"), '
+            'button[role="radio"]:has-text("crop_9_16"), button:has-text("Portrait")'
+        ).first
+        if await ratio_radio.count() > 0:
+            await ratio_radio.click(timeout=8000)
+            await page.wait_for_timeout(400)
+            print("[+] [Google Flow] Rasio 9:16 dipilih.")
+
+        x1_radio = overlay.locator('button[role="radio"]:has-text("x1")').first
+        if await x1_radio.count() > 0:
+            try:
+                await x1_radio.click(timeout=5000)
+                await page.wait_for_timeout(300)
+                print("[+] [Google Flow] Output count x1 dipilih (hemat Flow Credits).")
+            except Exception:
+                pass
+
+        print("[Google Flow] [2e] Menutup overlay settings...")
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(500)
+        if await overlay.locator('button[role="radio"]').count() > 0:
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(400)
+        print("[+] [Google Flow] Langkah 2/5 selesai.")
+        return True
+    except Exception as exc:
+        print(f"[!] [Google Flow] Langkah 2/5 gagal/timeout ({exc}). Menyimpan snapshot debug...")
+        await save_ui_tree_snapshot(page, "flow_step2_settings")
+        await save_flow_debug(page, f"Langkah 2/5 gagal/timeout: {exc}")
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return False
 
 
 async def generate_video_on_flow(
@@ -1347,109 +1654,77 @@ async def generate_video_on_flow(
         await save_flow_debug(page, f"Langkah 1 gagal: Editor ProseMirror tidak muncul dalam 30 detik ({exc}).")
         return False
 
-    # Langkah 2/5: Atur Mode Video (Veo) & Rasio 9:16
-    print("[Google Flow] Langkah 2/5: Mengatur mode Video (Veo) & rasio 9:16...")
-    settings_btn = page.locator('button.settings-trigger-button[aria-label="Settings trigger"]').first
-    if await settings_btn.count() > 0:
-        try:
-            await settings_btn.click()
-            await page.wait_for_timeout(1000)
-            overlay = page.locator(".cdk-overlay-container")
+    # Langkah 2/5: Atur Mode Video, Frames (First Frame), Rasio 9:16, & x1 (skip cepat jika hidden di UI baru)
+    step2_configured = await configure_flow_step2_settings(page, prefer_frames=bool(first_frame_path and first_frame_path.exists()))
 
-            # Pilih mode/model Video / Veo jika tersedia
-            veo_opt = overlay.locator(
-                'button:has-text("Veo"), [role="menuitem"]:has-text("Veo"), [role="option"]:has-text("Veo"), '
-                'button:has-text("Video"), [role="tab"]:has-text("Video"), mat-option:has-text("Veo")'
-            ).first
-            if await veo_opt.count() > 0:
-                await veo_opt.click()
-                await page.wait_for_timeout(700)
-                print("[+] [Google Flow] Mode Video/Veo dipilih.")
-
-            # Ubah rasio ke 9:16 / Portrait / crop_9_16
-            ratio_opt = overlay.locator(
-                'button:has-text("9:16"), button:has-text("Portrait"), [role="menuitem"]:has-text("9:16"), '
-                '[role="option"]:has-text("9:16"), button:has(mat-icon:has-text("crop_9_16")), '
-                'button:has-text("crop_9_16"), [aria-label*="9:16" i], [aria-label*="Portrait" i]'
-            ).first
-            if await ratio_opt.count() > 0:
-                await ratio_opt.click()
-                await page.wait_for_timeout(600)
-                print("[+] [Google Flow] Rasio 9:16 / Portrait dipilih.")
-
-            # Tutup popover jika masih terbuka
-            if await overlay.locator('[role="menu"], [role="listbox"], .mat-mdc-menu-panel').count() > 0:
-                await page.keyboard.press("Escape")
-                await page.wait_for_timeout(400)
-        except Exception as exc:
-            print(f"[*] Pengaturan Video/9:16 parsial ({exc}), lanjut ke upload First Frame.")
-            await page.keyboard.press("Escape")
-    else:
-        print("[*] Tombol Settings trigger tidak ditemukan, lanjut dengan pengaturan aktif.")
-
-    # Langkah 3/5: Unggah First Frame (03_first_frame.png) & ingredients tambahan jika didukung
-    files_to_upload: list[str] = []
-    if first_frame_path and first_frame_path.exists():
-        files_to_upload.append(str(first_frame_path))
-    for p in extra_ingredients or []:
-        if p and p.exists() and str(p) not in files_to_upload:
-            files_to_upload.append(str(p))
-
-    if files_to_upload:
-        print(f"[Google Flow] Langkah 3/5: Mengunggah First Frame / ingredients ({len(files_to_upload)} file)...")
+    # Langkah 3/5: Unggah 03_first_frame.png secara bersih (UI chat/Frames Flow hanya menerima 1 exact First Frame agar bebas grid storyboard)
+    target_first_frame = first_frame_path if (first_frame_path and first_frame_path.exists()) else None
+    if target_first_frame:
+        print(f"[Google Flow] Langkah 3/5: Mengunggah exact First Frame (1/1): {target_first_frame.name}...")
         add_btn = page.locator(
             'flow-add-menu button.add-menu-trigger[aria-label="Add ingredients to the prompt box"], '
-            'button.add-menu-trigger[aria-label="Add ingredients to the prompt box"]'
+            'button.add-menu-trigger[aria-label*="Add" i], '
+            'button[aria-label*="Start frame" i], button[aria-label*="Add frame" i]'
         ).first
         uploaded = False
         try:
-            if await add_btn.count() > 0:
-                await add_btn.click()
-                await page.wait_for_timeout(900)
+            if await add_btn.count() > 0 and await add_btn.is_visible():
+                await add_btn.click(timeout=10000)
+                await page.wait_for_timeout(1000)
 
                 upload_menu_btn = page.locator(
-                    '.cdk-overlay-container button:has-text("Upload"), '
+                    '.cdk-overlay-container button.upload-button[aria-label="Upload media"], '
+                    '.cdk-overlay-container button[aria-label*="Upload" i], '
+                    '.cdk-overlay-container button:has-text("upload"), '
                     '.cdk-overlay-container [role="menuitem"]:has-text("Upload"), '
-                    '.cdk-overlay-container button:has-text("Unggah"), '
-                    '.cdk-overlay-container button:has-text("Add"), '
-                    '.cdk-overlay-container button:has-text("Frame")'
+                    '.cdk-overlay-container button:has-text("Unggah")'
                 ).first
 
-                if await upload_menu_btn.count() > 0:
+                if await upload_menu_btn.count() > 0 and await upload_menu_btn.is_visible():
                     try:
-                        async with page.expect_file_chooser(timeout=8000) as fc_info:
-                            await upload_menu_btn.click()
+                        async with page.expect_file_chooser(timeout=15000) as fc_info:
+                            await upload_menu_btn.click(timeout=8000)
                         chooser = await fc_info.value
-                        if chooser.is_multiple() and len(files_to_upload) > 1:
-                            await chooser.set_files(files_to_upload)
-                        else:
-                            await chooser.set_files(files_to_upload[0])
+                        await chooser.set_files(str(target_first_frame))
                         uploaded = True
-                    except Exception:
-                        pass
+                    except Exception as exc_fc:
+                        print(f"[*] File chooser via tombol Upload media tidak tertangkap ({exc_fc}), cek input[type=file]...")
 
             if not uploaded:
                 file_inputs = page.locator('input[type="file"]')
                 if await file_inputs.count() > 0:
                     inp = file_inputs.last
-                    is_multi = await inp.get_attribute("multiple")
-                    if is_multi is not None and len(files_to_upload) > 1:
-                        await inp.set_input_files(files_to_upload)
-                    else:
-                        await inp.set_input_files(files_to_upload[0])
+                    await inp.set_input_files(str(target_first_frame))
                     uploaded = True
 
             if uploaded:
-                print("[+] [Google Flow] Lampiran dikirim, menunggu thumbnail di .leading-items (4 detik)...")
+                print(f"[+] [Google Flow] [3a] Terlampir 1/1 ({target_first_frame.name}), menunggu thumbnail & menutup modal aset (4 detik)...")
                 await page.wait_for_timeout(4000)
+                close_overlay_btn = page.locator('.cdk-overlay-container button.close-button[aria-label="Close"]').first
+                if await close_overlay_btn.count() > 0 and await close_overlay_btn.is_visible():
+                    try:
+                        await close_overlay_btn.click(timeout=4000)
+                    except Exception:
+                        await page.keyboard.press("Escape")
             else:
-                print("[*] Input file Google Flow tidak tertangkap otomatis, lanjut mengisi prompt.")
+                await save_ui_tree_snapshot(page, "flow_step3_upload_failed")
+                print("[*] Input file Google Flow tidak tertangkap otomatis, menutup overlay dan lanjut mengisi prompt.")
+                await page.keyboard.press("Escape")
         except Exception as exc:
+            await save_ui_tree_snapshot(page, "flow_step3_upload_error")
             print(f"[*] Upload First Frame gagal ({exc}), lanjut mengisi prompt.")
+            try:
+                await page.keyboard.press("Escape")
+            except Exception:
+                pass
 
     # Langkah 4/5: Deteksi mode ONE-SHOT (8 dtk) vs EXTEND (15 dtk 2 tahap) & kirim prompt tahap 1
     flow_plan = split_flow_prompt_mode(flow_prompt)
     part1_prompt = flow_plan["part1"]
+    if not step2_configured and "9:16" not in part1_prompt:
+        part1_prompt = f"Vertical 9:16 portrait video. Use the attached image strictly as the exact opening First Frame (00:00), no grid or storyboard overlay.\n{part1_prompt}"
+    elif target_first_frame and "exact opening first frame" not in part1_prompt.lower():
+        part1_prompt = f"Use the attached image strictly as the exact opening First Frame (00:00). Do not render any storyboard grid or text box.\n{part1_prompt}"
     part2_prompt = flow_plan["part2"]
     is_extend_mode = flow_plan["mode"] == "extend" and bool(part2_prompt)
 
@@ -2039,9 +2314,12 @@ async def run_render_pipeline(
                         page,
                         prompt_text=build_11panel_product_prompt(product_hint),
                         out_path=prod_set_path,
-                        label="11-Panel Product Set",
+                        label="[11-Panel Product Set]",
                         attach_files=[raw_prod_path],
                     )
+                    if need_sb or need_ff:
+                        await page.wait_for_timeout(2000)
+                        await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
 
                 prod_ref = (prod_set_path if prod_set_path.exists() else raw_prod_path) if use_product_ref else None
                 ref_sheets = [
@@ -2058,21 +2336,61 @@ async def run_render_pipeline(
                             has_product=bool(prod_ref and prod_ref.exists()),
                         ),
                         out_path=sb_path,
-                        label=f"Storyboard 9:16 [{mode}] (75/25 Split)",
+                        label=f"[Storyboard 9:16] [{mode}] (75/25 Split)",
                         attach_files=ref_sheets,
                     )
+                    if need_ff:
+                        await page.wait_for_timeout(2500)
+                        await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (reset tool-limit)")
                 if need_ff:
                     results["first_frame_saved"] = await generate_image_on_gemini(
                         page,
                         prompt_text=ff_prompt,
                         out_path=ff_path,
-                        label=f"First Frame 9:16 [{mode}]",
+                        label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Still)",
                         attach_files=ref_sheets,
                     )
 
             await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
         else:
             print("[SKIP] Semua gambar proyek sudah lengkap, langsung lompat ke Google Flow.")
+
+        # (c-post) CHECKPOINT VISUAL BOARD -> Unggah & kirim FLOW_VISUAL_ASSETS_READY ke ruang obrolan SEBELUM Google Flow mulai
+        pre_public_urls = sync_project_assets_to_storage(
+            clean_tid=clean_tid,
+            char_path=char_path,
+            env_path=env_path,
+            prod_set_path=prod_set_path if use_product_ref else None,
+            sb_path=sb_path,
+            ff_path=ff_path,
+            vid_path=None,
+            audit_grid_path=None,
+            extra_char_paths=char_paths[1:] if len(char_paths) > 1 else None,
+        )
+        if pre_public_urls:
+            pre_files = [f.name for f in sorted(out_dir.iterdir()) if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+            pre_summary = (
+                f"Visual Board & Aset 11-Panel untuk {clean_tid} sudah siap (Mode: {mode.upper()}). "
+                f"Melanjutkan render video ke Google Flow...\n"
+                f"Aset Dipakai: Character={', '.join(p.name for p in char_paths) if char_paths else '-'}, "
+                f"Environment={Path(results['environment_asset']).name if results['environment_asset'] else '-'}\n"
+                f"File tersimpan: {', '.join(pre_files) if pre_files else '-'}"
+            )
+            post_to_muse_bridge(
+                sender="Eksekusi",
+                recipient="Manager",
+                task_id=task_id or clean_tid,
+                event_type="FLOW_VISUAL_ASSETS_READY",
+                content=pre_summary,
+                metadata={
+                    "stage": "visual_board_ready",
+                    "project_type": mode,
+                    "character_asset": results["character_asset"],
+                    "environment_asset": results["environment_asset"],
+                    "files": pre_files,
+                    "public_urls": pre_public_urls,
+                },
+            )
 
         # (d) GOOGLE FLOW (Pakai Flow Credits khusus Video)
         audit_grid_path = out_dir / "05_video_audit_frames.png"
