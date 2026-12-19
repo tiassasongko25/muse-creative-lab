@@ -954,14 +954,51 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
             }
 
             const specs = {};
-            const specMatch = bodyText.match(/Spesifikasi Produk([\\s\\S]*?)(?:Deskripsi Produk|Penilaian Produk|$)/i);
-            if (specMatch) {
-                const lines = specMatch[1].split('\\n').map(s => s.trim()).filter(Boolean);
-                for (let i = 0; i < lines.length - 1; i += 2) {
-                    const k = lines[i];
-                    const v = lines[i + 1];
-                    if (k && v && k.length < 40 && v.length < 180) {
+            const specHeading = Array.from(document.querySelectorAll('h2, h3, div, span')).find(
+                el => /^spesifikasi\\s+produk$/i.test((el.innerText || '').trim())
+            );
+            const specContainer = specHeading
+                ? (specHeading.closest('section') || specHeading.parentElement?.parentElement || specHeading.parentElement)
+                : null;
+            if (specContainer) {
+                const candidateRows = Array.from(specContainer.querySelectorAll('div'));
+                for (const row of candidateRows) {
+                    const kids = Array.from(row.children || []);
+                    if (kids.length !== 2) continue;
+                    const k = (kids[0].innerText || '').replace(/\\s+/g, ' ').trim();
+                    const v = (kids[1].innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (!k || !v) continue;
+                    if (/^spesifikasi\\s+produk$/i.test(k) || /^deskripsi\\s+produk$/i.test(k)) continue;
+                    if (k.length < 45 && v.length < 220 && !(k in specs)) {
                         specs[k] = v;
+                    }
+                }
+            }
+            if (Object.keys(specs).length === 0) {
+                const specMatch = bodyText.match(/Spesifikasi Produk([\\s\\S]*?)(?:Deskripsi Produk|Penilaian Produk|$)/i);
+                if (specMatch) {
+                    const lines = specMatch[1].split('\\n').map(s => s.trim()).filter(Boolean);
+                    let idx = 0;
+                    while (idx < lines.length - 1) {
+                        const k = lines[idx];
+                        let v = lines[idx + 1];
+                        if (/^kategori$/i.test(k)) {
+                            const crumbs = [];
+                            let j = idx + 1;
+                            while (j < lines.length && j < idx + 8 && !/^(merek|stok|dikirim\\s+dari|masa\\s+garansi|bahan|ukuran|berat|negara\\s+asal)/i.test(lines[j])) {
+                                crumbs.push(lines[j]);
+                                j += 1;
+                            }
+                            if (crumbs.length > 0) {
+                                specs[k] = crumbs.join(' > ').slice(0, 200);
+                                idx = j;
+                                continue;
+                            }
+                        }
+                        if (k && v && k.length < 40 && v.length < 180) {
+                            specs[k] = v;
+                        }
+                        idx += 2;
                     }
                 }
             }
@@ -1204,13 +1241,13 @@ async def run_stage2_enrich_for_eksekusi(
     except Exception as exc:
         print(f"[!] Gagal salin JSON enrichment ke Drive ({project_folder}): {exc}")
 
-    print(f"[QA -> Eksekusi] {len(enriched_products)} detail produk lengkap tersimpan ke '{output_file}'")
+    print(f"[QA -> Manager] {len(enriched_products)} detail produk lengkap tersimpan ke '{output_file}'")
 
     char_list = ", ".join(available_assets["character_set"]) if available_assets["character_set"] else "(kosong - gunakan prefix NEW: deskripsi)"
     env_list = ", ".join(available_assets["environment_set"]) if available_assets["environment_set"] else "(kosong - gunakan prefix NEW: deskripsi)"
     summary = (
         f"[SHOPEE_PRODUCT_ENRICHED] Detail lengkap (variasi, warna, SKU, foto, deskripsi) untuk "
-        f"{len(enriched_products)} produk lolos QA siap disusun menjadi Storyboard 9:16 & Prompt Google Flow.\n"
+        f"{len(enriched_products)} produk lolos QA siap dikurasi Manager (pilih 1 produk + 1 angle + durasi 8/15 detik sebelum menugaskan Eksekusi).\n"
         f"Folder Project: {project_folder}\n"
         f"Foto Produk Mentah: {raw_img_path if raw_img_saved else 'belum tersimpan'}\n"
         f"Stok Character-Set tersedia: {char_list}\n"
@@ -1219,7 +1256,7 @@ async def run_stage2_enrich_for_eksekusi(
     )
     dispatch_to_muse_bridge(
         sender_agent="QA",
-        target_agent="Eksekusi",
+        target_agent="Manager",
         task_id=task_id,
         event_type="SHOPEE_ENRICHED_FOR_EKSEKUSI",
         summary_text=summary,

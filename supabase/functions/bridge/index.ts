@@ -43,13 +43,65 @@ function buildRoleGuidance(role: string, projectType: string): string {
   return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.`;
 }
 
-function extractMessageEventType(row: Record<string, unknown>, meta: Record<string, unknown> | null): string | null {
-  if (meta && typeof meta.event_type === "string" && meta.event_type.trim()) {
-    return meta.event_type.trim();
+function hasValidQaApprovedProductsPayload(
+  rawText: string,
+  meta: Record<string, unknown> | null,
+): boolean {
+  if (
+    meta &&
+    Array.isArray(meta.approved_products) &&
+    meta.approved_products.length > 0
+  ) {
+    return true;
   }
+  const text = String(rawText || "");
+  const jsonCandidates: string[] = [];
+  const fenced = text.match(/```json\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) jsonCandidates.push(fenced[1].trim());
+
+  const tagIdx = text.search(/\[QA_APPROVED_PRODUCTS\]/i);
+  const searchRegion = tagIdx >= 0 ? text.slice(tagIdx) : text;
+  const braceStart = searchRegion.indexOf("{");
+  const braceEnd = searchRegion.lastIndexOf("}");
+  if (braceStart >= 0 && braceEnd > braceStart) {
+    jsonCandidates.push(searchRegion.slice(braceStart, braceEnd + 1));
+  }
+
+  for (const cand of jsonCandidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        Array.isArray((parsed as Record<string, unknown>).approved_products) &&
+        ((parsed as Record<string, unknown>).approved_products as unknown[]).length > 0
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore non-JSON text
+    }
+  }
+  return false;
+}
+
+function extractMessageEventType(row: Record<string, unknown>, meta: Record<string, unknown> | null): string | null {
   const body = String(row.body || "").trim();
-  const m = body.match(/^\[([A-Z0-9_-]{3,40})\]/);
-  return m ? m[1] : null;
+  let detected: string | null = null;
+  if (meta && typeof meta.event_type === "string" && meta.event_type.trim()) {
+    detected = meta.event_type.trim();
+  } else {
+    const m = body.match(/^\[([A-Z0-9_-]{3,40})\]/);
+    detected = m ? m[1] : null;
+  }
+  if (
+    detected &&
+    detected.toUpperCase() === "QA_APPROVED_PRODUCTS" &&
+    !hasValidQaApprovedProductsPayload(body, meta)
+  ) {
+    return null;
+  }
+  return detected;
 }
 
 function normalizeTriggerMessage(rawText: string): {
@@ -630,7 +682,7 @@ Deno.serve(async (req) => {
           ? payload.content
           : "";
     const { text: rawText, scoutTrigger } = normalizeTriggerMessage(rawTextOriginal);
-    const eventType =
+    let eventType =
       typeof payload.event_type === "string" ? payload.event_type.trim() : "";
     let metadata: Record<string, unknown> | null =
       payload.metadata && typeof payload.metadata === "object"
@@ -641,6 +693,16 @@ Deno.serve(async (req) => {
     }
     if (scoutTrigger) {
       metadata = { ...(metadata ?? {}), scout_trigger: scoutTrigger };
+    }
+    // Cegah false-positive event_type=QA_APPROVED_PRODUCTS dari pesan instruksi/obrolan biasa
+    if (eventType.toUpperCase() === "QA_APPROVED_PRODUCTS") {
+      if (!hasValidQaApprovedProductsPayload(rawText, metadata)) {
+        eventType = "";
+      }
+    } else if (!eventType && /\[QA_APPROVED_PRODUCTS\]/i.test(rawText)) {
+      if (hasValidQaApprovedProductsPayload(rawText, metadata)) {
+        eventType = "QA_APPROVED_PRODUCTS";
+      }
     }
     const taskId = sanitizeTaskId(payload.task_id);
 

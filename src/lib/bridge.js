@@ -286,37 +286,50 @@ export function formatBillionTokens(rawVal) {
     return { label: "-", numericB: null };
   }
 
-  // Already has B suffix like "31B" or "31.5 B"
-  const matchB = str.match(/^(\d+(?:[.,]\d+)?)\s*b\b/i);
+  // Strip trailing parenthetical notes or "token" suffix so raw values like "30000000 (30 miliar)" parse cleanly
+  const primary = str
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\btoken\b/gi, "")
+    .trim();
+
+  // Already has B / miliar suffix like "30B", "31B", "31.5 B"
+  const matchB = primary.match(/^(\d+(?:[.,]\d+)?)\s*(?:b|miliar|milyar)\b/i);
   if (matchB) {
     const num = parseFloat(matchB[1].replace(",", "."));
-    const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
-    return { label: `${formatted}B Token`, numericB: num };
+    if (!Number.isNaN(num)) {
+      const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
+      return { label: `${formatted}B Token`, numericB: num };
+    }
   }
 
-  // Already has M suffix like "31M" or "31.5 M"
-  const matchM = str.match(/^(\d+(?:[.,]\d+)?)\s*m\b/i);
+  // Already has M / juta suffix like "31M" or "31.5 M"
+  const matchM = primary.match(/^(\d+(?:[.,]\d+)?)\s*(?:m|juta)\b/i);
   if (matchM) {
     const num = parseFloat(matchM[1].replace(",", "."));
-    const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
-    return { label: `${formatted}M Token`, numericB: num / 1000 };
+    if (!Number.isNaN(num)) {
+      const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
+      return { label: `${formatted}M Token`, numericB: num / 1000 };
+    }
   }
 
-  // Raw large number like 31000000000 -> 31B
-  const digitsOnly = str.replace(/[\s._,]/g, "");
-  if (/^\d+$/.test(digitsOnly)) {
+  // Raw number like 31000000000 -> 31B, or typo 30000000 -> 30M Token (tetap tampil apa adanya tanpa crash)
+  const leadingNum = primary.match(/^(\d[\d\s._,]*)/);
+  const digitsOnly = leadingNum ? leadingNum[1].replace(/[\s._,]/g, "") : "";
+  if (digitsOnly && /^\d+$/.test(digitsOnly)) {
     const num = Number(digitsOnly);
-    if (num >= 1_000_000_000) {
-      const bVal = num / 1_000_000_000;
-      const formatted = Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
-      return { label: `${formatted}B Token`, numericB: bVal };
+    if (Number.isFinite(num) && num > 0) {
+      if (num >= 1_000_000_000) {
+        const bVal = num / 1_000_000_000;
+        const formatted = Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
+        return { label: `${formatted}B Token`, numericB: bVal };
+      }
+      if (num >= 1_000_000) {
+        const mVal = num / 1_000_000;
+        const formatted = Number.isInteger(mVal) ? String(mVal) : mVal.toFixed(1);
+        return { label: `${formatted}M Token`, numericB: num / 1_000_000_000 };
+      }
+      return { label: `${num} Token`, numericB: num / 1_000_000_000 };
     }
-    if (num >= 1_000_000) {
-      const mVal = num / 1_000_000;
-      const formatted = Number.isInteger(mVal) ? String(mVal) : mVal.toFixed(1);
-      return { label: `${formatted}M Token`, numericB: num / 1_000_000_000 };
-    }
-    return { label: `${num} Token`, numericB: num / 1_000_000_000 };
   }
 
   return { label: "-", numericB: null };
@@ -654,6 +667,8 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         doneTimeIso: null,
         isDone: false,
         isRendered: false,
+        hasEnriched: false,
+        isOwnerApproved: false,
         hasPendingApproval: false,
         lastMessage: null,
         titleSnippet: "",
@@ -669,6 +684,18 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
     const rawBody = m.body || "";
     if (/FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
       p.isRendered = true;
+    }
+    if (/SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(rawBody)) {
+      p.hasEnriched = true;
+    }
+    if (
+      /\[RUN_FLOW_RENDER:/i.test(rawBody) ||
+      (m.sender === "Owner" &&
+        /\[KEPUTUSAN:/i.test(rawBody) &&
+        /\bSETUJU\b/i.test(rawBody) &&
+        !/TIDAK\s+SETUJU|PERLU\s+PENYESUAIAN/i.test(rawBody))
+    ) {
+      p.isOwnerApproved = true;
     }
     const detectedFromMsg = detectProjectTypeFromText(rawBody);
     if (detectedFromMsg) {
@@ -742,23 +769,51 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         `Ruang produksi ${folderMeta.label}`;
       const topicLabel = extractProjectTopic(p.messages) || p.titleSnippet || p.id;
 
+      const dbStatus = String(taskRow?.status || "").trim().toLowerCase();
+      const dbLastEvent = String(taskRow?.last_event || "").trim().toUpperCase();
+      const isEnrichedStage =
+        p.hasEnriched ||
+        dbStatus === "enriched" ||
+        dbStatus === "enriched_for_eksekusi" ||
+        dbLastEvent === "SHOPEE_ENRICHED_FOR_EKSEKUSI";
+      const isRenderingStage =
+        p.isOwnerApproved ||
+        dbStatus === "rendering" ||
+        dbStatus === "approved_ready_render" ||
+        dbLastEvent === "OWNER_APPROVED" ||
+        dbLastEvent === "RUN_FLOW_RENDER";
+
       let stageKey = "riset";
       let stageLabel = "Riset";
-      if (p.isRendered) {
+      if (dbStatus === "cancelled") {
+        stageKey = "cancelled";
+        stageLabel = "Dibatalkan";
+      } else if (p.isRendered || dbStatus === "completed" || dbStatus === "flow_render_ready") {
         stageKey = "rendered";
         stageLabel = "Rendered";
+      } else if (isRenderingStage) {
+        stageKey = "rendering";
+        stageLabel = "Siap Render / Rendering";
       } else if (p.isDone) {
         stageKey = "done";
         stageLabel = "Lolos QA";
-      } else if (p.hasPendingApproval) {
+      } else if (p.hasPendingApproval || dbStatus === "awaiting_owner_approval") {
         stageKey = "approval";
         stageLabel = "Approval";
+      } else if (p.rolesDone.Eksekusi) {
+        if (dbStatus === "qa_review") {
+          stageKey = "qa";
+          stageLabel = "Audit QA";
+        } else {
+          stageKey = "naskah";
+          stageLabel = "Naskah";
+        }
+      } else if (isEnrichedStage) {
+        stageKey = "curate";
+        stageLabel = "Kurasi Manager";
       } else if (p.rolesDone.QA) {
         stageKey = "qa";
         stageLabel = "Audit QA";
-      } else if (p.rolesDone.Eksekusi) {
-        stageKey = "naskah";
-        stageLabel = "Naskah";
       }
 
       const t0 = new Date(p.startTimeIso).getTime();

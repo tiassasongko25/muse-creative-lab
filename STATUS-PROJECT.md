@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-18 22:02 WIB
+- **Terakhir diperbarui:** 2026-12-19 10:37 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,8 +84,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-18)
+### Perubahan Terbaru (2026-12-19)
 - **Diubah/Dibuat:**
+  - **Perbaikan 4 Bug Hasil Snapshot Supervisor (19 Des 2026):**
+    - `shopee_scout_scrapling.py`: Mengubah recipient event `SHOPEE_ENRICHED_FOR_EKSEKUSI` dari `"Eksekusi"` ke `"Manager"` (sesuai ATURAN-007 Fast-Track Estafet agar Manager langsung kurasi 1 produk + 1 angle + durasi 8/15 detik sebelum menugaskan Eksekusi), serta memperbaiki parser `specifications` di `extract_pdp_dom` agar membaca pasangan key-value per baris kontainer DOM (menghilangkan pergeseran 1 indeks).
+    - `supabase/functions/bridge/index.ts`: Memperketat deteksi `event_type = "QA_APPROVED_PRODUCTS"` pada `POST /bridge` & `extractMessageEventType` agar hanya aktif bila terdapat payload JSON valid berisi array `approved_products` non-kosong (mencegah false-positive pada kalimat instruksi/obrolan biasa).
+    - `src/lib/bridge.js`: Menyinkronkan label tahap UI `computeProjects` (`enriched`/`enriched_for_eksekusi`/`SHOPEE_ENRICHED_FOR_EKSEKUSI` menjadi `"Kurasi Manager"`, dan `rendering`/`approved_ready_render`/`OWNER_APPROVED` menjadi `"Siap Render / Rendering"`), serta memperkuat `formatBillionTokens` agar nilai salah ketik `30000000` (maupun `30000000 (30 miliar)`) tampil apa adanya tanpa crash sambil menjaga konsistensi `30B`, `31B`, dan `31000000000`.
   - `supabase/functions/bridge/index.ts`: Penyempurnaan fondasi Custom Connector / MCP:
     - `GET /bridge/context?task_id=<id>&role=<Manager|RnD|Eksekusi|QA>`: validasi parameter `task_id` wajib, mengembalikan `task`, `selected_product` (ringkasan 1 produk terpilih Manager beserta variasi & catatan QA), `latest_product_summary`, `available_assets` (beserta catatan stok), `recent_messages` (maks 6 pesan terakhir lengkap dengan `event_type` tanpa blok JSON raksasa), dan `role_guidance` sesuai peran & `project_type`.
     - `POST /bridge`: normalisasi trigger `[CEK-SHOPEE: <keyword>]` & `[RUN_SHOPEE_SCOUT]`, penolakan HTTP 400 bila draf produksi `Eksekusi` dikirim tanpa `task_id` `#PROJECT-...` atau konflik `ENVIRONMENT` ruangan vs `'clean white background'`, serta state machine tegas `public.tasks.status` (`drafting` -> `enriched` -> `qa_review` -> `awaiting_owner_approval` -> `rendering` -> `completed` / `cancelled`).
