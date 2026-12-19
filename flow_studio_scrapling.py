@@ -111,6 +111,33 @@ ANIMATION_STYLE_PROMPT = (
     "expressive animation, cinematic global illumination, 60fps"
 )
 
+AFFILIATE_ORGANIC_STYLE_PROMPT = (
+    "candid vertical 9:16 smartphone footage, warm natural directional daylight, "
+    "soft shallow depth of field, authentic skin and fabric drape textures, "
+    "subtle natural filmic grain, organic handheld motion, no plastic CGI look"
+)
+
+AFFILIATE_ORGANIC_STILL_PROMPT = (
+    "candid vertical 9:16 smartphone photograph, warm natural directional daylight, "
+    "soft shallow depth of field, authentic skin and fabric drape textures, "
+    "subtle natural filmic grain, no plastic CGI look"
+)
+
+
+def sanitize_affiliate_organic_prompt(prompt_text: str) -> str:
+    """Hapus kata kunci sintetis/plastik lama dari prompt affiliate tanpa memotong kalimat."""
+    txt = (prompt_text or "").strip()
+    if not txt:
+        return ""
+    cleaned = re.sub(
+        r"(?i)\b(?:8k\s+commercial\s+ugc\s+photography|commercial\s+ugc\s+photography|8k\s+commercial|hyper-?realistic|photorealistic|ultra-?realistic|8k\s+resolution|\b8k\b)\b,?\s*",
+        "",
+        txt,
+    )
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip(" ,")
+
 
 def normalize_project_type(raw_type: str | None = "", text_hint: str = "") -> str:
     val = (raw_type or "").strip().lower()
@@ -130,16 +157,23 @@ def normalize_project_type(raw_type: str | None = "", text_hint: str = "") -> st
 
 def adapt_prompt_for_project_type(prompt_text: str, project_type: str) -> str:
     txt = (prompt_text or "").strip()
-    if not txt or project_type != "animation":
+    if not txt:
         return txt
-    cleaned = re.sub(
-        r"(?i)\b(shot on raw iphone 18 pro|raw iphone 18 pro|raw smartphone vlog|smartphone vlog|zero cgi/plastic look|zero 3d cgi look|zero cgi|no cgi)\b",
-        "3D stylized CGI render",
-        txt,
-    )
-    if "pixar" not in cleaned.lower() and "3d stylized cgi" not in cleaned.lower():
-        cleaned = f"STYLE MODE: {ANIMATION_STYLE_PROMPT}.\n{cleaned}"
-    return cleaned
+    if project_type == "animation":
+        cleaned = re.sub(
+            r"(?i)\b(shot on raw iphone 18 pro|raw iphone 18 pro|raw smartphone vlog|smartphone vlog|zero cgi/plastic look|zero 3d cgi look|zero cgi|no cgi)\b",
+            "3D stylized CGI render",
+            txt,
+        )
+        if "pixar" not in cleaned.lower() and "3d stylized cgi" not in cleaned.lower():
+            cleaned = f"STYLE MODE: {ANIMATION_STYLE_PROMPT}.\n{cleaned}"
+        return cleaned
+    if project_type == "affiliate":
+        cleaned = sanitize_affiliate_organic_prompt(txt)
+        if "organic handheld motion" not in cleaned.lower() and "candid vertical 9:16 smartphone" not in cleaned.lower():
+            cleaned = f"STYLE MODE: {AFFILIATE_ORGANIC_STYLE_PROMPT}.\n{cleaned}"
+        return cleaned
+    return txt
 
 
 # ==============================================================================
@@ -230,15 +264,26 @@ def build_split_storyboard_prompt(
         )
         return enforcer + adapt_prompt_for_project_type(base_prompt, "animation")
 
+    if mode == "short":
+        enforcer = (
+            "STRICT REFERENCE LOCK: Use the attached 11-panel reference sheets strictly "
+            f"(Character-Set(s) for the exact same person/cast, Environment-Set for the exact same room/lighting{prod_clause}).\n"
+            "MANDATORY 9:16 SPLIT-LAYOUT PER PANEL: Every single panel in the vertical 9:16 storyboard grid MUST use "
+            "a clean 75% / 25% split layout: TOP 75% is the authentic raw iPhone 18 Pro natural daylight video frame "
+            "(zero CGI/plastic look), and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
+            "voice-over/dialogue script in bold legible dark text with timestamp badge.\n\n"
+        )
+        return enforcer + (base_prompt or "").strip()
+
     enforcer = (
         "STRICT REFERENCE LOCK: Use the attached 11-panel reference sheets strictly "
-        f"(Character-Set(s) for the exact same person/cast, Environment-Set for the exact same room/lighting{prod_clause}).\n"
+        f"(Character-Set(s) for the exact same person, Environment-Set for the exact same setting/lighting{prod_clause}).\n"
         "MANDATORY 9:16 SPLIT-LAYOUT PER PANEL: Every single panel in the vertical 9:16 storyboard grid MUST use "
-        "a clean 75% / 25% split layout: TOP 75% is the authentic raw iPhone 18 Pro natural daylight video frame "
-        "(zero CGI/plastic look), and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
+        f"a clean 75% / 25% split layout: TOP 75% is {AFFILIATE_ORGANIC_STYLE_PROMPT}, "
+        "and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
         "voice-over/dialogue script in bold legible dark text with timestamp badge.\n\n"
     )
-    return enforcer + (base_prompt or "").strip()
+    return enforcer + sanitize_affiliate_organic_prompt(base_prompt)
 
 
 # ==============================================================================
@@ -516,13 +561,16 @@ def build_clean_first_frame_prompt(storyboard_prompt: str, mode: str) -> str:
             f"Scene 1 Still Composition: {scene1_block}"
             f"{details_part}"
         )
+    affiliate_scene1 = sanitize_affiliate_organic_prompt(scene1_block)
+    affiliate_details = f"\nVisual Subject & Setting Details:\n{sanitize_affiliate_organic_prompt(header_clean)}" if header_clean else ""
     return (
-        "Using the 3 attached 11-panel reference sheets strictly (exact same person from Character-Set, exact same room/lighting from Environment-Set, "
-        "exact same product shape/color/details from Product-Set), generate ONE SINGLE vertical 9:16 hyper-realistic raw iPhone 18 Pro UGC still photograph. "
+        "Using the 3 attached 11-panel reference sheets strictly (exact same person from Character-Set, exact same setting/lighting from Environment-Set, "
+        f"exact same product shape/color/details from Product-Set), generate ONE SINGLE {AFFILIATE_ORGANIC_STILL_PROMPT}. "
+        "Follow the exact opening pose, framing, and camera angle described in Scene 1 below (do NOT default to mirror selfie unless Scene 1 explicitly describes one). "
         "Strict output constraints: SINGLE full-bleed 9:16 photograph only, NOT a grid, NOT a storyboard, NOT a collage, "
         "NO text overlay, NO captions, NO narration box, NO borders, NO split screen.\n"
-        f"Scene 1 Still Composition: {scene1_block}"
-        f"{details_part}"
+        f"Scene 1 Still Composition: {affiliate_scene1}"
+        f"{affiliate_details}"
     )
 
 
@@ -536,7 +584,13 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
 
     for blk in code_blocks:
         clean = blk.strip()
-        if not flow_prompt and ("FLOW MODE:" in clean or "TIMELINE:" in clean or "CHARACTER LOCK:" in clean):
+        if not flow_prompt and (
+            "FLOW MODE:" in clean
+            or "TIMELINE:" in clean
+            or "CHARACTER LOCK:" in clean
+            or "ONE-MOMENT" in clean.upper()
+            or "CLIP PART 1" in clean.upper()
+        ):
             flow_prompt = clean
         elif not storyboard_prompt and ("storyboard" in clean.lower() or "panel" in clean.lower()):
             storyboard_prompt = clean
@@ -1297,10 +1351,10 @@ def clean_flow_prompt(raw_prompt: str) -> str:
 
 
 def split_flow_prompt_mode(raw_prompt: str) -> dict[str, str]:
-    """Deteksi mode 8 detik (ONE-SHOT) vs 15 detik 2 tahap (EXTEND: CLIP PART 1 + CLIP PART 2 EXTEND)."""
+    """Deteksi mode 8 detik (ONE-SHOT / ONE-MOMENT) vs 15 detik 2 tahap (EXTEND: CLIP PART 1 [00:00-00:08] + CLIP PART 2 EXTEND [00:08-00:15])."""
     cleaned = clean_flow_prompt(raw_prompt)
     part2_match = re.search(
-        r"(?:^|\n)\s*(?:#+\s*)?(?:CLIP\s*PART\s*2\s*(?:EXTEND)?|PART\s*2\s*EXTEND)\b",
+        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:CLIP\s*PART\s*2\s*(?:EXTEND)?|PART\s*2\s*EXTEND)(?:\s*\[[^\]]+\])?(?:\*\*)?",
         cleaned,
         flags=re.IGNORECASE,
     )
@@ -1313,7 +1367,7 @@ def split_flow_prompt_mode(raw_prompt: str) -> dict[str, str]:
 
     # Sertakan header lock (CHARACTER LOCK / PRODUCT LOCK / ENVIRONMENT LOCK / STYLE) ke part2 bila ada sebelum CLIP PART 1
     part1_match = re.search(
-        r"(?:^|\n)\s*(?:#+\s*)?(?:CLIP\s*PART\s*1|PART\s*1)\b",
+        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:CLIP\s*PART\s*1|PART\s*1)(?:\s*\[[^\]]+\])?(?:\*\*)?",
         part1_raw,
         flags=re.IGNORECASE,
     )

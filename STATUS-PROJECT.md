@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-19 23:01 WIB
+- **Terakhir diperbarui:** 2026-12-19 23:20 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-19)
 - **Diubah/Dibuat:**
+  - **Adaptive Organic Visual Prompting & Anti-Kaku Guard (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
+    - `flow_studio_scrapling.py`: Menambahkan `AFFILIATE_ORGANIC_STYLE_PROMPT` (`candid vertical 9:16 smartphone footage, warm natural directional daylight, soft shallow depth of field, authentic skin and fabric drape textures, subtle natural filmic grain, organic handheld motion, no plastic CGI look`) dan `sanitize_affiliate_organic_prompt` untuk menghapus kata kunci sintetis lama (`hyper-realistic`, `photorealistic`, `8k commercial UGC photography`), menjaga Scene 1 First Frame tetap dinamis tanpa memaksa `mirror selfie`, serta mendukung `ONE-SHOT`/`ONE-MOMENT` (8 dtk) dan `CLIP PART 1 [00:00-00:08]` + `CLIP PART 2 EXTEND [00:08-00:15]` (15 dtk). Alur `short`, `animation`, URL notebook, model `Helium (High)`, dan Storage tidak diubah.
+    - `supabase/functions/bridge/index.ts`: Menambahkan validasi HTTP 400 khusus draf produksi akhir `Eksekusi` kategori `affiliate` di `#PROJECT-...` untuk menolak frasa robotik/plastik (`tilts 5 degrees`, `points down toward bottom of frame`, `points down toward the bottom`, `8k commercial`) sesuai ATURAN-013 serta menolak konflik `mirror selfie` pada `ENVIRONMENT:` non-cermin (`cafe`, `terrace`, `outdoor`, `window`, `walkway`, `desk`, `table`, `kitchen`, dll.).
   - **Optimasi Unduh Video, Ekstraksi Audit Frame Lokal, Checkpoint Visual Board, & Pemutar Video 9:16 (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/components/MessageBubble.jsx`):**
     - `flow_studio_scrapling.py`: Membalik urutan unduh video Google Flow menjadi `request.get` sebagai metode utama (timeout 60 dtk + validasi `Content-Type`/header MP4 `ftyp` + log `[5a]`-`[5c]`) dan klik tombol Download `:visible` sebagai fallback timeout 8 dtk (menghilangkan hang 12 menit). Memasang `opencv-python-headless` di `.venv` dan memverifikasi ekstraksi `05_video_audit_frames.png` langsung dari `04_video.mp4` lokal (`1.718.456 bytes`, bebas CORS). Merapikan Step 2/5 dengan cek cepat `is_visible()` saat `settings-trigger-button` beratribut `hidden=""` di UI baru Flow dan Step 3/5 khusus unggah `03_first_frame.png` (1/1 exact First Frame agar bebas grid storyboard). Menambahkan checkpoint upload Storage + event `FLOW_VISUAL_ASSETS_READY` segera setelah aset visual siap sebelum Google Flow dimulai.
     - `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, & `src/components/MessageBubble.jsx`: Mendaftarkan `FLOW_VISUAL_ASSETS_READY` ke `EVENT_STATUS_MAP` (`rendering`), memetakan tahap UI ke `"Visual Board Siap • Rendering"`, merender kartu gambar + tombol Download dengan badge `"Visual Board & Aset Siap"`, dan memoles pemutar `<video>` menjadi vertikal 9:16 proporsional (`max-w-[300px] max-h-[460px] mx-auto`).

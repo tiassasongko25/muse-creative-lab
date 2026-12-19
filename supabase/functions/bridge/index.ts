@@ -818,18 +818,56 @@ Deno.serve(async (req) => {
         }
       }
 
-      // 3) Cek project_type === "affiliate" wajib menyertakan #affiliate
-      if (resolvedProjectType === "affiliate" && !/#affiliate\b/i.test(rawText)) {
-        return json(
-          {
-            ok: false,
-            error:
-              "Draf produksi akhir kategori AFFILIATE wajib menyertakan hashtag disclosure '#affiliate'.",
-            resolution:
-              "Tambahkan hashtag '#affiliate' pada bagian caption atau daftar hashtag sebelum mengirim ulang draf.",
-          },
-          400,
+      // 3) Cek aturan khusus project_type === "affiliate"
+      if (resolvedProjectType === "affiliate") {
+        // 3a) Wajib menyertakan #affiliate
+        if (!/#affiliate\b/i.test(rawText)) {
+          return json(
+            {
+              ok: false,
+              error:
+                "Draf produksi akhir kategori AFFILIATE wajib menyertakan hashtag disclosure '#affiliate'.",
+              resolution:
+                "Tambahkan hashtag '#affiliate' pada bagian caption atau daftar hashtag sebelum mengirim ulang draf.",
+            },
+            400,
+          );
+        }
+
+        // 3b) Anti-Prompt Kaku: tolak frasa robotik/plastik terlarang (ATURAN-013)
+        const roboticMatch = rawText.match(
+          /tilts\s+5\s+degrees|points\s+down\s+toward\s+(?:the\s+)?bottom(?:\s+of\s+frame)?|8k\s+commercial/i,
         );
+        if (roboticMatch) {
+          return json(
+            {
+              ok: false,
+              error: `Prompt AFFILIATE masih mengandung frasa robotik/plastik terlarang ('${roboticMatch[0]}') yang membuat video terlihat kaku seperti AI.`,
+              resolution:
+                "Sesuai ATURAN-013, ganti frasa tersebut dengan gerakan tubuh dan kamera organik alami (mis. candid vertical 9:16 smartphone footage, warm natural directional daylight, organic handheld motion, tanpa '8k commercial' atau sudut kaku).",
+            },
+            400,
+          );
+        }
+
+        // 3c) Anti-Mirror-Selfie Paksa pada ENVIRONMENT non-cermin
+        const isNonMirrorEnv =
+          Boolean(envSpec) &&
+          /\b(?:cafe|kafe|terrace|teras|outdoor|window|jendela|walkway|desk|meja|table|kitchen|dapur|garden|taman|street|jalan|balcony|balkon|living\s*room|ruang\s*tamu)\b/i.test(
+            envSpec,
+          ) &&
+          !/mirror|cermin|fitting/i.test(envSpec);
+        if (isNonMirrorEnv && /mirror\s+selfie/i.test(rawText)) {
+          return json(
+            {
+              ok: false,
+              error: `Konflik sudut kamera pada ENVIRONMENT non-cermin ('${envSpec}'): prompt masih memaksa 'mirror selfie'.`,
+              resolution:
+                "Hapus 'mirror selfie' dan sesuaikan sudut kamera dengan setting ENVIRONMENT: (mis. candid walking shot, sitting near window, handheld medium shot, atau close-up tekstur alami).",
+            },
+            400,
+          );
+        }
       }
     }
 
