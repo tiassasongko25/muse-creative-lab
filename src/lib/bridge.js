@@ -356,6 +356,7 @@ function isTelemetryMessage(body) {
   if (/\blimit\s*:\s*pemakaian\b/i.test(txt)) return true;
   if (/\bpemakaian(?:\s+saat\s+ini)?\s*[:=]?\s*\d+(?:[.,]\d+)?\s*%/i.test(txt)) return true;
   if (/\blimit\b[^.\n]{0,40}\b(?:terpakai|sisa)\s+\d+(?:[.,]\d+)?\s*%/i.test(txt)) return true;
+  if (/\b(?:tersisa|sisa)\s+\d+(?:[.,]\d+)?\s*(?:b|m|miliar|milyar|juta)?\s*token\b/i.test(txt)) return true;
   return false;
 }
 
@@ -473,10 +474,15 @@ export function extractAgentTelemetry(messages, agentName) {
       leftPct = nextLeft;
     }
 
-    // Ekstrak sisa_token (jangan karang jika "belum terpakai" / tidak disebut)
-    const mTokenStruct = body.match(/sisa[_ ]?token\s*[:=]\s*([^,;\n\]]+)/i);
+    // Ekstrak sisa_token (terstruktur & bahasa natural dengan kata sisa/tersisa; jangan karang jika "belum terpakai")
+    const mTokenStruct = body.match(/(?:sisa[_ ]?token|token[_ ]?tersisa)\s*[:=]\s*([^,;\n\]]+)/i);
+    const mTokenNat = body.match(
+      /\b(?:tersisa|sisa)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:b|m|miliar|milyar|juta)\b|\d[\d._,]{5,}|\d+(?:[.,]\d+)?(?=\s+token\b))(?!\s*%)/i
+    );
     if (mTokenStruct) {
       tokenInfo = formatBillionTokens(mTokenStruct[1]);
+    } else if (mTokenNat) {
+      tokenInfo = formatBillionTokens(mTokenNat[1]);
     } else if (/token(?:\s+tambahan)?\s+belum\s+terpakai/i.test(body)) {
       tokenInfo = { label: "-", numericB: null };
     }

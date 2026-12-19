@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-19 10:37 WIB
+- **Terakhir diperbarui:** 2026-12-19 21:43 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-19)
 - **Diubah/Dibuat:**
+  - `src/lib/bridge.js`: Menambahkan dukungan kata natural `tersisa` pada parser telemetri `sisa_token` & `isTelemetryMessage` (menangkap pola seperti `"Token tambahan masih 0% terpakai, tersisa 31B token."` menjadi `31B Token`).
+  - **Auto-Inspector UI Scrapling & Fix Notebook + Model Helium High (`inspect_ui_scrapling.py`, `flow_studio_scrapling.py`):**
+    - `inspect_ui_scrapling.py`: Utilitas auto-inspector terhubung ke Chrome FlowStudio CDP port `9223` (`AsyncRemoteSession`) untuk memanen elemen interaktif bersih ke `debug_ui_tree.json` tanpa DevTools manual.
+    - `flow_studio_scrapling.py`: Menambahkan konstanta terpusat `GEMINI_NOTEBOOK_URL` (`https://gemini.google.com/u/0/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93`), `GEMINI_TARGET_MODEL = "Helium"`, dan `GEMINI_THINKING_LEVEL = "High"`. Seluruh alur Gemini Web (`/generate-asset`, `/render-pipeline`, dan audit visual) kini diarahkan ke notebook "Hasil Generate Content" agar tidak keluar ke All chats. Mengganti pemilih model ke selector semantik `button[aria-label*="Open mode picker"]` -> `"Helium"` + submenu `gem-menu-item` `"Thinking level"` -> `"High"`, serta menambahkan auto-dump `save_ui_tree_snapshot(page, step_name)` saat gagal/timeout (deteksi `<generated-image>`, unduh `=s0`, dan upload Supabase Storage tidak diubah).
   - **Perbaikan 4 Bug Hasil Snapshot Supervisor (19 Des 2026):**
     - `shopee_scout_scrapling.py`: Mengubah recipient event `SHOPEE_ENRICHED_FOR_EKSEKUSI` dari `"Eksekusi"` ke `"Manager"` (sesuai ATURAN-007 Fast-Track Estafet agar Manager langsung kurasi 1 produk + 1 angle + durasi 8/15 detik sebelum menugaskan Eksekusi), serta memperbaiki parser `specifications` di `extract_pdp_dom` agar membaca pasangan key-value per baris kontainer DOM (menghilangkan pergeseran 1 indeks).
     - `supabase/functions/bridge/index.ts`: Memperketat deteksi `event_type = "QA_APPROVED_PRODUCTS"` pada `POST /bridge` & `extractMessageEventType` agar hanya aktif bila terdapat payload JSON valid berisi array `approved_products` non-kosong (mencegah false-positive pada kalimat instruksi/obrolan biasa).
