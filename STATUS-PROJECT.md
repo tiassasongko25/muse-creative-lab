@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-20 11:41 WIB
+- **Terakhir diperbarui:** 2026-12-20 12:18 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,13 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-20)
 - **Diubah/Dibuat:**
+  - **Model Neon (Thinking High), Fix Upload First Frame Flow Langkah 3/5 (Hard-Stop), Validasi Rasio Portrait 9:16, & Guard Audit Video (`flow_studio_scrapling.py`, `inspect_ui_scrapling.py`):**
+    - `inspect_ui_scrapling.py`: Memperbaiki selector tombol mode picker ke `button[data-test-id="bard-mode-menu-button"]` dan memanen elemen menu lintas DOM/ShadowRoot; terverifikasi langsung pada Chrome CDP `9223` bahwa opsi Neon berlabel `"Deeper analysis Neon"` (`gem-menu-item[role="menuitemradio"]`) dan mendukung submenu `"Thinking level"` (`Low`, `Medium`, `High Extra thorough`) di dalam notebook `"Hasil Generate Content"` (`/u/0/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93`).
+    - `flow_studio_scrapling.py`:
+      1) Mengganti `GEMINI_TARGET_MODEL` dari `"Helium"` ke `"Neon"` (`GEMINI_THINKING_LEVEL = "High"`), memprioritaskan `button[data-test-id="bard-mode-menu-button"]`, serta fallback peringatan bersih bila `"Thinking level"` tidak tersedia.
+      2) Memperbaiki Langkah 3/5 Google Flow agar mengenali tombol slot `"Start"` pada mode `Frames` (Jalur A langsung file chooser / overlay upload, Jalur B `add-menu-trigger`, Jalur C top-bar `Add media menu`) dan memasang **fail-safe hard-stop**: jika upload `03_first_frame.png` gagal, `generate_video_on_flow` langsung berhenti (`return False` + `LAST_FLOW_ERROR`) tanpa menyentuh Langkah 4 (`Start generation`) agar kredit Flow tidak terbuang.
+      3) Menambahkan validasi rasio gambar portrait `9:16` (`require_portrait_9_16=True`, cek dimensi asli `cv2.imread`) untuk `02_storyboard.png` & `03_first_frame.png`: bila ter-render landscape (`width > height`), file salah otomatis dihapus dan di-retry 1x di sesi chat baru dengan override orientasi vertikal 9:16; membersihkan frasa pemicu `"11-panel"` / `"reference sheet"` dan memperbaiki regex Scene 1 (`1.(?=\s)`) pada `build_clean_first_frame_prompt`.
+      4) Memperkuat `audit_video_frames_on_gemini` dengan deteksi error teks Gemini (`"I encountered an error"`, `"Could you try again"`, `"something went wrong"`, atau tanpa `VISUAL_PASS`/`VISUAL_GLITCH`), 1x retry otomatis di chat baru setelah jeda 8 detik, dan status `AUDIT_FAILED` yang mencegah pengiriman laporan `FLOW_VIDEO_QA_CHECK` palsu ke QA.
   - **Fix Silent Skip Pasca `01_product_set.png`, Klasifikasi `TURN_LIMIT`, Cache Upload Storage, & Guard `completed` Palsu (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
     - `flow_studio_scrapling.py`: Menambahkan fallback parser section header plain-text (`BAGIAN 2` / `PROMPT GEMINI ... STORYBOARD` & `BAGIAN 3` / `PROMPT GOOGLE FLOW`) di `extract_prompts_from_draft` agar draf Eksekusi tanpa blok triple-backtick (seperti `#747` `PROJECT-20261219-233520`) tidak lagi menghasilkan `sb_prompt`/`ff_prompt`/`fl_prompt` kosong. Menambahkan log eksplisit pada setiap cabang skip/exception (`traceback`), mengklasifikasikan `"tool-call limit for this turn"` & `"leaving no remaining calls"` ke `TURN_LIMIT`, menambahkan cache `existing_urls` di `sync_project_assets_to_storage` agar file checkpoint `FLOW_VISUAL_ASSETS_READY` tidak diunggah ganda, menunda checkpoint sampai `02_storyboard.png`/`03_first_frame.png` benar-benar ada, serta mengirim `FLOW_RENDER_INCOMPLETE` (`stage: "incomplete"`) bila ada tahap yang gagal.
     - `supabase/functions/bridge/index.ts`: Memperketat `FLOW_RENDER_READY` agar hanya mengubah `tasks.status` menjadi `completed` bila `metadata.video_saved === true` (selain itu atau pada `FLOW_RENDER_INCOMPLETE`, status tetap `rendering`).
