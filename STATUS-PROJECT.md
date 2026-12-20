@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-19 23:20 WIB
+- **Terakhir diperbarui:** 2026-12-20 11:41 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,8 +84,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-19)
+### Perubahan Terbaru (2026-12-20)
 - **Diubah/Dibuat:**
+  - **Fix Silent Skip Pasca `01_product_set.png`, Klasifikasi `TURN_LIMIT`, Cache Upload Storage, & Guard `completed` Palsu (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
+    - `flow_studio_scrapling.py`: Menambahkan fallback parser section header plain-text (`BAGIAN 2` / `PROMPT GEMINI ... STORYBOARD` & `BAGIAN 3` / `PROMPT GOOGLE FLOW`) di `extract_prompts_from_draft` agar draf Eksekusi tanpa blok triple-backtick (seperti `#747` `PROJECT-20261219-233520`) tidak lagi menghasilkan `sb_prompt`/`ff_prompt`/`fl_prompt` kosong. Menambahkan log eksplisit pada setiap cabang skip/exception (`traceback`), mengklasifikasikan `"tool-call limit for this turn"` & `"leaving no remaining calls"` ke `TURN_LIMIT`, menambahkan cache `existing_urls` di `sync_project_assets_to_storage` agar file checkpoint `FLOW_VISUAL_ASSETS_READY` tidak diunggah ganda, menunda checkpoint sampai `02_storyboard.png`/`03_first_frame.png` benar-benar ada, serta mengirim `FLOW_RENDER_INCOMPLETE` (`stage: "incomplete"`) bila ada tahap yang gagal.
+    - `supabase/functions/bridge/index.ts`: Memperketat `FLOW_RENDER_READY` agar hanya mengubah `tasks.status` menjadi `completed` bila `metadata.video_saved === true` (selain itu atau pada `FLOW_RENDER_INCOMPLETE`, status tetap `rendering`).
+  - `flow_studio_scrapling.py`: Menambahkan deteksi cepat error respons Gemini Web (`inspect_gemini_response_state_deep`, `classify_gemini_text_error`) pada loop polling `<generated-image>` (mendeteksi hilangnya tombol Stop atau munculnya tombol Copy/Retry tanpa gambar, tunggu 2 detik lalu klasifikasi ke `REFUSAL_FILTER`, `TURN_LIMIT`, atau `TRANSIENT_ERROR`) dengan auto-recovery bertingkat maks 2 retry otomatis: `REFUSAL_FILTER` Retry 1 netralkan prompt katalog studio (`sanitize_prompt_for_refusal_retry`), Retry 2 khusus `01_product_set.png` pakai foto cadangan `00_product_2/3_raw.jpg` atau crop produk (`PIL`/`cv2`); `TURN_LIMIT` jeda 12 detik + chat baru; `TRANSIENT_ERROR` jeda 8 detik + klik tombol Retry bawaan/chat baru; fail-safe simpan `debug_gemini_asset.png`, catat `gemini_error_reason`, dan kirim notifikasi `FLOW_GEMINI_ERROR` ke Supabase Bridge.
   - **Adaptive Organic Visual Prompting & Anti-Kaku Guard (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
     - `flow_studio_scrapling.py`: Menambahkan `AFFILIATE_ORGANIC_STYLE_PROMPT` (`candid vertical 9:16 smartphone footage, warm natural directional daylight, soft shallow depth of field, authentic skin and fabric drape textures, subtle natural filmic grain, organic handheld motion, no plastic CGI look`) dan `sanitize_affiliate_organic_prompt` untuk menghapus kata kunci sintetis lama (`hyper-realistic`, `photorealistic`, `8k commercial UGC photography`), menjaga Scene 1 First Frame tetap dinamis tanpa memaksa `mirror selfie`, serta mendukung `ONE-SHOT`/`ONE-MOMENT` (8 dtk) dan `CLIP PART 1 [00:00-00:08]` + `CLIP PART 2 EXTEND [00:08-00:15]` (15 dtk). Alur `short`, `animation`, URL notebook, model `Helium (High)`, dan Storage tidak diubah.
     - `supabase/functions/bridge/index.ts`: Menambahkan validasi HTTP 400 khusus draf produksi akhir `Eksekusi` kategori `affiliate` di `#PROJECT-...` untuk menolak frasa robotik/plastik (`tilts 5 degrees`, `points down toward bottom of frame`, `points down toward the bottom`, `8k commercial`) sesuai ATURAN-013 serta menolak konflik `mirror selfie` pada `ENVIRONMENT:` non-cermin (`cafe`, `terrace`, `outdoor`, `window`, `walkway`, `desk`, `table`, `kitchen`, dll.).

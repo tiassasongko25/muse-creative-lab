@@ -931,7 +931,15 @@ Deno.serve(async (req) => {
         : null;
 
     if (targetStateTid && eventType && EVENT_STATUS_MAP[eventType]) {
-      nextTaskStatus = EVENT_STATUS_MAP[eventType];
+      if (eventType === "FLOW_RENDER_READY") {
+        nextTaskStatus =
+          metadata && metadata.video_saved === true ? "completed" : "rendering";
+      } else {
+        nextTaskStatus = EVENT_STATUS_MAP[eventType];
+      }
+    } else if (targetStateTid && eventType === "FLOW_RENDER_INCOMPLETE") {
+      nextTaskStatus = "rendering";
+      nextTaskEvent = "FLOW_RENDER_INCOMPLETE";
     } else if (targetStateTid && isProdDraft && recipient.toLowerCase() === "qa") {
       nextTaskStatus = "qa_review";
       nextTaskEvent = "EKSEKUSI_DRAFT_TO_QA";
