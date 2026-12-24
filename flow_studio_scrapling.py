@@ -1344,8 +1344,116 @@ async def save_ui_tree_snapshot(page, step_name: str) -> None:
         print(f"[*] Gagal menyimpan auto-dump UI tree ({step_name}): {exc}")
 
 
-async def select_gemini_model_helium_high(page) -> bool:
-    """Memilih model GEMINI_TARGET_MODEL ('Neon') dan Thinking level GEMINI_THINKING_LEVEL ('High') di Notebook Gemini."""
+def clean_new_asset_description(raw_desc: str, max_chars: int = 350) -> str:
+    """Bersihkan catatan kurung internal agen (stok/file) dan ringkas deskripsi visual NEW: maks ~350 char utuh."""
+    txt = (raw_desc or "").strip()
+    if not txt:
+        return ""
+    # Hapus catatan kurung internal seperti "(Stok environment yang tersedia ...)" / "(daftar nama file ...)"
+    txt = re.sub(
+        r"\([^)]*(?:stok|daftar\s+nama\s+file|belum\s+ada|tersedia|drive|assets?|pilih|sesuai\s+brief)[^)]*\)",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    txt = re.sub(r"[*`]+", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip(" ,;:-")
+    if len(txt) <= max_chars:
+        return txt
+    cut = txt[:max_chars]
+    last_space = cut.rfind(" ")
+    return (cut[:last_space] if last_space > int(max_chars * 0.6) else cut).strip(" ,;:-")
+
+
+def condense_prompt_for_transient_retry(
+    prompt_text: str,
+    label: str = "",
+    require_portrait: bool = False,
+) -> str:
+    """Buat versi prompt yang lebih ringkas & langsung ke poin visual untuk retry TRANSIENT_ERROR."""
+    txt = re.sub(r"(?i)^generate\s+an\s+image\s*:\s*", "", (prompt_text or "").strip())
+    # Hapus blok catatan kurung/pengulangan panjang
+    txt = re.sub(r"\([^)]{90,}\)", "", txt)
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
+    compact = "\n".join(lines)
+    max_len = 850
+    if len(compact) > max_len:
+        cut = compact[:max_len]
+        last_sp = cut.rfind(" ")
+        compact = (cut[:last_sp] if last_sp > 500 else cut).strip(" ,;:-")
+    orient = "Vertical 9:16 portrait single frame. " if require_portrait else ""
+    return f"Generate an image: {orient}{compact}".strip()
+
+
+async def ensure_gemini_images_tool_active(page) -> str:
+    """Cek & aktifkan chip/tool 'Images' / 'Create images' di kotak input Gemini Web (bukan link sidebar)."""
+    try:
+        # 1) Cek apakah chip Images/Create images sudah aktif (aria-pressed="true" atau tombol aktif di area input)
+        already = await page.evaluate(
+            """() => {
+                const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+                for (const b of btns) {
+                    const r = b.getBoundingClientRect();
+                    if (r.width < 2 || r.height < 2 || r.x < 280) continue;
+                    const txt = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim();
+                    const aria = (b.getAttribute('aria-label') || '').trim();
+                    const hay = (txt + ' ' + aria).toLowerCase();
+                    if (!/\\b(images?|create\\s+images?|buat\\s+gambar)\\b/.test(hay)) continue;
+                    const pressed = b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-selected') === 'true';
+                    const cls = (b.className || '').toString().toLowerCase();
+                    if (pressed || cls.includes('selected') || cls.includes('active')) {
+                        return 'already_active';
+                    }
+                }
+                return '';
+            }"""
+        )
+        if already == "already_active":
+            return "already_active"
+
+        # 2) Coba klik chip langsung di area kotak input (x >= 280 agar tidak klik sidebar)
+        clicked_direct = await page.evaluate(
+            """() => {
+                const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+                for (const b of btns) {
+                    const r = b.getBoundingClientRect();
+                    if (r.width < 2 || r.height < 2 || r.x < 280) continue;
+                    const txt = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim();
+                    const aria = (b.getAttribute('aria-label') || '').trim();
+                    if (/^(images?|create\\s+images?|buat\\s+gambar)$/i.test(txt) || /create\\s+images?/i.test(aria)) {
+                        b.click();
+                        return true;
+                    }
+                }
+                return false;
+            }"""
+        )
+        if clicked_direct:
+            await page.wait_for_timeout(600)
+            return "activated_chip"
+
+        # 3) Coba lewat menu Tools / Upload & tools (+)
+        tools_btn = page.locator(
+            'button[aria-label*="Tools" i]:visible, button[aria-label*="Upload & tools" i]:visible, button:has-text("Tools"):visible'
+        ).first
+        if await tools_btn.count() > 0:
+            await tools_btn.click(timeout=4000)
+            await page.wait_for_timeout(700)
+            img_item = page.locator(
+                '[role="menuitem"]:visible, [role="menuitemradio"]:visible, [role="option"]:visible, gem-menu-item:visible, button:visible'
+            ).filter(has_text=re.compile(r"create\s+images?|^images?$|buat\s+gambar", re.IGNORECASE)).first
+            if await img_item.count() > 0:
+                await img_item.click(timeout=4000)
+                await page.wait_for_timeout(600)
+                return "activated_menu"
+            await page.keyboard.press("Escape")
+    except Exception as exc:
+        print(f"[*] Cek chip Images Gemini dilewati ({exc}).")
+    return "not_found"
+
+
+async def select_gemini_model_helium_high(page, set_thinking_high: bool = False) -> bool:
+    """Memilih model GEMINI_TARGET_MODEL ('Neon'). Untuk generasi gambar, jangan paksa Thinking: High agar stabil."""
     target_model = GEMINI_TARGET_MODEL.strip()
     target_thinking = GEMINI_THINKING_LEVEL.strip()
     picker_selector = (
@@ -1408,8 +1516,10 @@ async def select_gemini_model_helium_high(page) -> bool:
         else:
             print(f"[Gemini Web] Model aktif sudah '{target_model}'.")
 
-        # 2) Atur Thinking level ke GEMINI_THINKING_LEVEL ("High") melalui submenu gem-menu-item "Thinking level"
+        # 2) Thinking level High hanya diaktifkan bila diminta eksplisit (skip untuk generate gambar agar bebas error internal)
         thinking_ok = False
+        if not set_thinking_high:
+            return model_ok
         try:
             think_menu = page.locator('gem-menu-item[role="menuitem"], [role="menuitem"], button').filter(
                 has_text=re.compile(r"thinking\s+level", re.IGNORECASE)
@@ -1689,13 +1799,18 @@ async def inspect_gemini_response_state_deep(page) -> dict[str, Any]:
     )
 
 
-async def open_fresh_gemini_notebook_turn(page, reason: str) -> None:
-    """Buka sesi/chat baru di dalam GEMINI_NOTEBOOK_URL (bukan All chats) agar batas tool gambar per turn ter-reset."""
-    print(f"[Gemini Web] Membuka sesi chat baru di Notebook ({reason})...")
-    await page.goto(GEMINI_NOTEBOOK_URL, wait_until="domcontentloaded", timeout=60000)
-    await wait_if_google_login(page, "Gemini Notebook")
+async def open_fresh_gemini_notebook_turn(
+    page,
+    reason: str,
+    target_url: str | None = None,
+) -> None:
+    """Buka sesi/chat baru di Notebook Gemini (atau URL fallback seperti /u/0/app) agar sesi/tool ter-reset."""
+    dest_url = target_url or GEMINI_NOTEBOOK_URL
+    print(f"[Gemini Web] Membuka sesi chat baru ({reason}) -> {dest_url}...")
+    await page.goto(dest_url, wait_until="domcontentloaded", timeout=60000)
+    await wait_if_google_login(page, "Gemini Web")
     await page.wait_for_timeout(2500)
-    await select_gemini_model_helium_high(page)
+    await select_gemini_model_helium_high(page, set_thinking_high=False)
 
 
 def _get_image_dimensions(img_path: Path, fallback_w: int = 0, fallback_h: int = 0) -> tuple[int, int]:
@@ -1749,12 +1864,18 @@ async def generate_image_on_gemini(
                 print(f"[*] Klik tombol Retry bawaan gagal ({exc}), lanjut kirim ulang di chat baru...")
 
     if not clicked_native_retry:
+        images_chip_status = await ensure_gemini_images_tool_active(page)
         if attach_files:
             await upload_files_to_gemini(page, attach_files)
 
         final_prompt = prompt_text.strip()
         if not final_prompt.lower().startswith("generate an image:"):
             final_prompt = f"Generate an image: {final_prompt}"
+
+        print(
+            f"[Gemini Web] Mengirim {label} | URL={page.url} | chip_Images={images_chip_status} | "
+            f"prompt={len(final_prompt)} char | lampiran={len(attach_files or [])}"
+        )
 
         input_selectors = [
             'rich-textarea .ql-editor[contenteditable="true"]',
@@ -1856,6 +1977,7 @@ async def generate_image_on_gemini(
                     _retry_attempt=1,
                     task_id=task_id,
                     require_portrait_9_16=require_portrait_9_16,
+                    notify_bridge_on_fail=notify_bridge_on_fail,
                 )
             elif _retry_attempt == 1 and out_path.name == "01_product_set.png":
                 alt_img = prepare_fallback_product_image(out_path.parent, attach_files)
@@ -1872,6 +1994,7 @@ async def generate_image_on_gemini(
                         _retry_attempt=2,
                         task_id=task_id,
                         require_portrait_9_16=require_portrait_9_16,
+                        notify_bridge_on_fail=notify_bridge_on_fail,
                     )
         elif error_category == "TURN_LIMIT" and _retry_attempt < 2:
             print(f"[*] [Auto-Recovery TURN_LIMIT {_retry_attempt + 1}/2] Jeda 12 detik lalu buka chat baru di Notebook untuk {label}...")
@@ -1886,26 +2009,33 @@ async def generate_image_on_gemini(
                 _retry_attempt=_retry_attempt + 1,
                 task_id=task_id,
                 require_portrait_9_16=require_portrait_9_16,
+                notify_bridge_on_fail=notify_bridge_on_fail,
             )
         elif error_category == "TRANSIENT_ERROR" and _retry_attempt < 1:
-            print(f"[*] [Auto-Recovery TRANSIENT 1/1] Jeda 8 detik lalu coba Retry bawaan / chat baru untuk {label}...")
-            await page.wait_for_timeout(8000)
-            has_retry = await page.locator(
-                'button[aria-label*="Retry" i]:visible, button[aria-label*="Regenerate" i]:visible, '
-                'button[aria-label*="Try again" i]:visible, button[aria-label*="Coba lagi" i]:visible'
-            ).count() > 0
-            if not has_retry:
-                await open_fresh_gemini_notebook_turn(page, f"TRANSIENT retry {label}")
+            cur_u = (page.url or "").lower()
+            fallback_url = "https://gemini.google.com/u/0/app" if "/notebook/" in cur_u else GEMINI_NOTEBOOK_URL
+            concise_prompt = condense_prompt_for_transient_retry(
+                prompt_text,
+                label=label,
+                require_portrait=require_portrait_9_16,
+            )
+            print(
+                f"[*] [Auto-Recovery TRANSIENT 1/1] Alasan='{error_snippet[:100]}' | Jeda 6 detik -> "
+                f"buka sesi bersih {fallback_url} dengan prompt ringkas ({len(concise_prompt)} char) untuk {label}..."
+            )
+            await page.wait_for_timeout(6000)
+            await open_fresh_gemini_notebook_turn(page, f"TRANSIENT adaptive retry {label}", target_url=fallback_url)
             return await generate_image_on_gemini(
                 page,
-                prompt_text=prompt_text,
+                prompt_text=concise_prompt,
                 out_path=out_path,
                 label=label,
                 attach_files=attach_files,
                 _retry_attempt=_retry_attempt + 1,
                 task_id=task_id,
-                _use_native_retry_click=has_retry,
+                _use_native_retry_click=False,
                 require_portrait_9_16=require_portrait_9_16,
+                notify_bridge_on_fail=notify_bridge_on_fail,
             )
 
         # Fail-Safe: semua retry habis -> simpan screenshot, log error, dan kirim notifikasi singkat ke bridge
@@ -3092,7 +3222,7 @@ async def run_render_pipeline(
                 await select_gemini_model_hydrogen(page)
 
                 if need_new_char:
-                    desc = char_spec.split(":", 1)[1].strip()
+                    desc = clean_new_asset_description(char_spec.split(":", 1)[1].strip())
                     ok_c = await generate_image_on_gemini(
                         page,
                         prompt_text=build_11panel_character_prompt(desc, project_type=mode),
@@ -3105,7 +3235,7 @@ async def run_render_pipeline(
                         char_paths = [new_char_path]
 
                 if need_new_env and not (need_new_char and not char_path):
-                    desc = env_spec.split(":", 1)[1].strip()
+                    desc = clean_new_asset_description(env_spec.split(":", 1)[1].strip())
                     ok_e = await generate_image_on_gemini(
                         page,
                         prompt_text=build_11panel_environment_prompt(desc, project_type=mode),
@@ -3554,6 +3684,7 @@ async def run_daemon() -> None:
                         "ffmpeg_ready": DEPS_STATUS["ffmpeg_ready"],
                         "headless_mode": HEADLESS_MODE,
                         "browser_state": BROWSER_STATE,
+                        "browser_mode": "hidden_native_running" if BROWSER_STATE == "headless_running" else BROWSER_STATE,
                         "active_job": ACTIVE_JOB,
                         "needs_manual_action": NEEDS_MANUAL_ACTION,
                         "manual_reason": MANUAL_REASON,

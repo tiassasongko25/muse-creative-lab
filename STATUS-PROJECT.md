@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 18:50 WIB
+- **Terakhir diperbarui:** 2026-12-24 18:59 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Aktivasi Tool `Images`, Mode `Neon` Tanpa `Thinking: High`, Pembersih Deskripsi `NEW:`, & Adaptive Retry `TRANSIENT_ERROR` (`flow_studio_scrapling.py`):**
+    1) Menambahkan `ensure_gemini_images_tool_active(page)` untuk mendeteksi/mengaktifkan chip `Images` / `Create images` di kotak input Gemini Web sebelum mengirim prompt gambar, serta menonaktifkan paksaan `Thinking: High` untuk generasi gambar (`select_gemini_model_helium_high(page, set_thinking_high=False)`) agar bebas error internal `I seem to be encountering an error`.
+    2) Menambahkan `clean_new_asset_description()` untuk membersihkan catatan kurung internal agen (seperti `(Stok environment yang tersedia ...)`) pada `CHARACTER: NEW:` & `ENVIRONMENT: NEW:` serta membatasi deskripsi visual inti maks ~350 karakter utuh.
+    3) Meningkatkan auto-recovery `TRANSIENT_ERROR` dengan `condense_prompt_for_transient_retry()` (prompt ringkas langsung ke poin visual) + fallback otomatis ke `https://gemini.google.com/u/0/app` bila Notebook gagal 1x, lengkap dengan log URL aktif, status chip `Images`, dan panjang prompt.
+    4) Menambahkan field `"browser_mode": "hidden_native_running"` di `GET /health` (`:8766`) sembari mempertahankan kompatibilitas `browser_state` dengan UI `MonitorView`.
   - **Hidden Native Chrome (Zero-Taskbar) & Affiliate Hard-Stop (`flow_studio_scrapling.py`):**
     - Mengganti `--headless=new` di `flow_studio_scrapling.py` (`:8766`, CDP `:9223`) menjadi Hidden Native Chrome non-headless dengan helper Win32 64-bit safe (`hide_flow_window_completely` / `show_flow_window_normally`, `WS_EX_TOOLWINDOW & ~WS_EX_APPWINDOW`, off-screen `-32000,-32000`) agar lolos pengecekan sesi/WebGL Gemini Web & Google Flow tanpa memunculkan jendela atau ikon taskbar. `POST /show-browser` & `POST /hide-browser` kini memindahkan/menyembunyikan jendela hidup tanpa membunuh proses.
     - Memasang fail-safe hard-stop pada `/render-pipeline`: jika aset `NEW:` (Character/Environment) atau `01_product_set.png` (mode `affiliate`) gagal dibuat, pipeline langsung berhenti (tidak lanjut ke `02_storyboard.png`, `03_first_frame.png`, maupun Google Flow) dan hanya mengirim 1 laporan `FLOW_RENDER_INCOMPLETE` (`stage: "incomplete"`) agar tidak membangunkan Manager berulang kali.
