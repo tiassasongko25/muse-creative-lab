@@ -72,7 +72,8 @@ $exe = if (Test-Path $pythonw) { $pythonw } elseif (Test-Path $python) { $python
 $workers = @(
     @{ Name = "ShopeeScout"; Port = 8765; Script = "shopee_scout_scrapling.py"; Log = (Join-Path $logDir "shopee-scout.log") },
     @{ Name = "FlowStudio";  Port = 8766; Script = "flow_studio_scrapling.py";  Log = (Join-Path $logDir "flow-studio.log") },
-    @{ Name = "MuseWatcher"; Port = 8767; Script = "muse_wake_watcher.py";      Log = (Join-Path $logDir "muse-wake.log") }
+    @{ Name = "MuseWatcher"; Port = 8767; Script = "muse_wake_watcher.py";      Log = (Join-Path $logDir "muse-wake.log") },
+    @{ Name = "TikTokScout"; Port = 8768; Script = "tiktok_scout_scrapling.py"; Log = (Join-Path $logDir "tiktok-scout.log") }
 )
 
 foreach ($w in $workers) {

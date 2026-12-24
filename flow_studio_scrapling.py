@@ -155,25 +155,31 @@ ANIMATION_STYLE_PROMPT = (
 )
 
 AFFILIATE_ORGANIC_STYLE_PROMPT = (
-    "candid vertical 9:16 smartphone footage, warm natural directional daylight, "
-    "soft shallow depth of field, authentic skin and fabric drape textures, "
-    "subtle natural filmic grain, organic handheld motion, no plastic CGI look"
+    "raw unedited vertical 9:16 smartphone video frame, handheld 26mm phone lens, "
+    "natural ambient daylight with soft uneven shadows, realistic skin pores and natural fabric creases, "
+    "subtle digital phone sensor grain, authentic lived-in everyday setting, slight organic motion blur, "
+    "candid Indonesian TikTok review look, strictly no 3D render, no airbrushed skin, no studio CGI sheen"
 )
 
 AFFILIATE_ORGANIC_STILL_PROMPT = (
-    "candid vertical 9:16 smartphone photograph, warm natural directional daylight, "
-    "soft shallow depth of field, authentic skin and fabric drape textures, "
-    "subtle natural filmic grain, no plastic CGI look"
+    "raw unedited vertical 9:16 smartphone photograph, handheld 26mm phone lens, "
+    "natural ambient daylight with soft uneven shadows, realistic skin pores and natural fabric creases, "
+    "subtle digital phone sensor grain, authentic lived-in everyday setting, "
+    "candid Indonesian TikTok review look, strictly no 3D render, no airbrushed skin, no studio CGI sheen"
 )
 
 
 def sanitize_affiliate_organic_prompt(prompt_text: str) -> str:
-    """Hapus kata kunci sintetis/plastik lama dari prompt affiliate tanpa memotong kalimat."""
+    """Hapus kata kunci pemicu animasi/plastik dari prompt affiliate tanpa memotong kalimat."""
     txt = (prompt_text or "").strip()
     if not txt:
         return ""
     cleaned = re.sub(
-        r"(?i)\b(?:8k\s+commercial\s+ugc\s+photography|commercial\s+ugc\s+photography|8k\s+commercial|hyper-?realistic|photorealistic|ultra-?realistic|8k\s+resolution|\b8k\b)\b,?\s*",
+        r"(?i)\b(?:"
+        r"8k\s+commercial\s+ugc\s+photography|commercial\s+ugc\s+photography|8k\s+commercial|"
+        r"hyper-?realistic|photorealistic|ultra-?realistic|8k\s+resolution|8k|"
+        r"iphone\s*18\s*pro|prores\s*rec\.?709|cinematic\s+lighting|60\s*fps"
+        r")\b,?\s*",
         "",
         txt,
     )
@@ -213,7 +219,15 @@ def adapt_prompt_for_project_type(prompt_text: str, project_type: str) -> str:
         return cleaned
     if project_type == "affiliate":
         cleaned = sanitize_affiliate_organic_prompt(txt)
-        if "organic handheld motion" not in cleaned.lower() and "candid vertical 9:16 smartphone" not in cleaned.lower():
+        low_c = cleaned.lower()
+        has_custom_dna = (
+            "[ref-visual-dna]" in low_c
+            or "visual_dna" in low_c
+            or "handheld 26mm" in low_c
+            or "sensor grain" in low_c
+            or "raw unedited vertical 9:16" in low_c
+        )
+        if not has_custom_dna:
             cleaned = f"STYLE MODE: {AFFILIATE_ORGANIC_STYLE_PROMPT}.\n{cleaned}"
         return cleaned
     return txt
@@ -236,9 +250,10 @@ def build_11panel_character_prompt(description: str, project_type: str = "affili
             "Maintain 100% identical 3D character sculpt, colors, proportions, and outfit across all 11 panels."
         )
     return (
-        "Create a professional, hyper-realistic 11-panel Character Design Reference Sheet on a clean neutral studio grid "
-        "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
-        "real human skin texture with subtle pores, natural hair strands, zero CGI/plastic look.\n"
+        "Create a clean 11-panel documentary Character Design Reference Sheet on a neutral white studio grid "
+        "for candid Indonesian TikTok review videos, raw unedited handheld 26mm smartphone camera look, "
+        "natural ambient daylight with soft uneven shadows, realistic skin pores, natural hair strands, "
+        "natural fabric creases, subtle phone sensor grain, strictly no 3D render, no airbrushed skin.\n"
         f"Character brief: {description.strip()}\n"
         "Include exactly 11 clearly labeled sections: "
         "(1) Hero Portrait, (2) Front Full-Body, (3) Left Side Full-Body, (4) Right Side Full-Body, (5) Back Full-Body, "
@@ -262,9 +277,10 @@ def build_11panel_environment_prompt(description: str, project_type: str = "affi
             "Maintain 100% identical 3D architecture, props, lighting, and color palette across all 11 panels."
         )
     return (
-        "Create a professional, hyper-realistic 11-panel Environment Design Reference Sheet on a clean grid "
-        "for authentic Indonesian UGC affiliate videos, shot on raw iPhone 18 Pro natural daylight, 8k photorealistic, "
-        "lived-in realistic interior/location, zero 3D CGI look.\n"
+        "Create a clean 11-panel documentary Environment Design Reference Sheet on a neutral grid "
+        "for candid Indonesian TikTok review videos, raw unedited handheld 26mm smartphone camera look, "
+        "natural ambient daylight with soft uneven shadows, authentic lived-in everyday Indonesian setting, "
+        "subtle phone sensor grain, strictly no 3D render, no studio CGI sheen.\n"
         f"Environment brief: {description.strip()}\n"
         "Include exactly 11 clearly labeled sections: "
         "(1) Hero Wide Shot, (2) Content Creator Tripod POV, (3) Front Wall Elevation, (4) Left Wall Elevation, "
@@ -3724,6 +3740,173 @@ async def audit_video_frames_on_gemini(
 
 
 # ==============================================================================
+# ENDPOINT VISION ANALYZER: BEDAH SINEMATOGRAFI TIKTOK (0 KREDIT FLOW)
+# ==============================================================================
+def _build_cinematography_vision_prompt(
+    keyword: str,
+    product_category: str,
+    caption: str,
+    views_text: str,
+) -> str:
+    return (
+        "You are a senior documentary smartphone cinematographer reverse-engineering a viral Indonesian TikTok product review video.\n"
+        "Analyze the attached 3x3 contact sheet (00:00 to 00:08) strictly for REAL optical camera behavior, lighting imperfections, "
+        "and non-CGI physical realism.\n"
+        f"Context: keyword='{keyword}', category='{product_category}', views='{views_text}', caption='{caption[:300]}'.\n\n"
+        "Return ONLY valid raw JSON (no markdown commentary outside JSON) with this exact schema:\n"
+        "{\n"
+        '  "visual_dna": {\n'
+        '    "camera_lens_feel": "focal length feel, phone sensor behavior, lens distortion",\n'
+        '    "framing_and_angle": "exact shot scale, eye/chest/low angle, subject placement",\n'
+        '    "camera_movement": "handheld micro-shake, pan, tilt, static tripod, or walking POV",\n'
+        '    "lighting_direction_and_quality": "ambient daylight/indoor source, uneven shadows, highlight roll-off",\n'
+        '    "color_and_exposure": "white balance warmth, contrast, ungraded phone dynamic range",\n'
+        '    "skin_and_fabric_realism": "pores, fabric wrinkles, natural drape, specular texture",\n'
+        '    "environment_imperfections": "background clutter, wall texture, real everyday details",\n'
+        '    "viral_hook_0_3s": "what visually hooks viewers in frames 00:00-00:02",\n'
+        '    "pacing_rhythm": "cut cadence or continuous action rhythm across 00:00-00:08"\n'
+        "  },\n"
+        '  "prompt_blueprint": {\n'
+        '    "character_realism_rules": "actionable English prompt rules for authentic human look",\n'
+        '    "environment_realism_rules": "actionable English prompt rules for lived-in Indonesian location",\n'
+        '    "product_detail_rules": "how to keep product texture/scale physically grounded",\n'
+        '    "first_frame_formula": "1-sentence English formula for opening 9:16 still frame",\n'
+        '    "flow_video_motion_formula": "1-2 sentence English motion prompt formula for natural handheld video"\n'
+        "  },\n"
+        '  "anti_animation_cues": [\n'
+        '    "5 to 6 concise technical optical imperfection cues that prevent CGI/3D/plastic look"\n'
+        "  ]\n"
+        "}\n"
+        "NEVER use CGI/ad buzzwords like hyper-realistic, photorealistic, 8k, cinematic lighting, or 60fps."
+    )
+
+
+def _extract_json_object_safe(raw_text: str) -> dict[str, Any]:
+    txt = (raw_text or "").strip()
+    if not txt:
+        return {}
+    txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s*```$", "", txt)
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(txt[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+async def analyze_reference_frames_on_gemini(
+    page,
+    contact_sheet_path: Path,
+    keyword: str,
+    product_category: str,
+    caption: str,
+    views_text: str,
+) -> dict[str, Any]:
+    """Unggah ref_frames.png ke Gemini Web (Neon chat biasa, TANPA chip Images) dan parse JSON sinematografi."""
+    await wait_if_google_login(page, "Gemini Web (Vision Analyzer)")
+    await select_gemini_model_neon_high(page, set_thinking_high=False)
+    await upload_files_to_gemini(page, [contact_sheet_path])
+
+    editor = None
+    for sel in (
+        'rich-textarea .ql-editor[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'div[contenteditable="true"]',
+        "textarea",
+    ):
+        loc = page.locator(sel).last
+        if await loc.count() > 0:
+            editor = loc
+            break
+
+    if editor is None:
+        return {"ok": False, "error": "Kotak input Gemini Web tidak ditemukan."}
+
+    before_resp_count = await page.locator("model-response, message-content").count()
+    prompt = _build_cinematography_vision_prompt(keyword, product_category, caption, views_text)
+
+    if not await human_move_and_click(page, editor):
+        await editor.click()
+    await page.wait_for_timeout(300)
+    await page.keyboard.press("Control+A")
+    await page.keyboard.press("Backspace")
+    await editor.fill(prompt)
+    await asyncio.sleep(random.uniform(0.6, 1.0))
+
+    send_btn = page.locator('button[aria-label*="Send" i]:visible, button[aria-label*="Kirim" i]:visible, button.send-button:visible').first
+    if await send_btn.count() > 0:
+        if not await human_move_and_click(page, send_btn):
+            await page.keyboard.press("Enter")
+    else:
+        await page.keyboard.press("Enter")
+
+    print(f"[Gemini Vision] Menunggu bedah sinematografi JSON untuk '{keyword}' ({contact_sheet_path.name})...")
+    received_txt = ""
+    for _ in range(90):
+        if STOP_REQUESTED:
+            return {"ok": False, "error": "Dihentikan oleh STOP_SEMUA_AGENT."}
+        await page.wait_for_timeout(2000)
+        generating = await is_stop_active_deep(page)
+        resps = page.locator("model-response, message-content")
+        rcount = await resps.count()
+        if rcount > before_resp_count and not generating:
+            await page.wait_for_timeout(1500)
+            txt = (await resps.nth(rcount - 1).inner_text()).strip()
+            if txt:
+                received_txt = txt
+                break
+
+    parsed = _extract_json_object_safe(received_txt)
+    if parsed and ("visual_dna" in parsed or "prompt_blueprint" in parsed):
+        print(f"[+] [Gemini Vision] Bedah sinematografi JSON berhasil ({len(received_txt)} char).")
+        return {
+            "ok": True,
+            "visual_dna": parsed.get("visual_dna") or {},
+            "prompt_blueprint": parsed.get("prompt_blueprint") or {},
+            "anti_animation_cues": parsed.get("anti_animation_cues") or [],
+            "raw_text": received_txt[:1200],
+        }
+    return {
+        "ok": False,
+        "error": "Respons Gemini Vision bukan JSON valid.",
+        "raw_text": received_txt[:600],
+    }
+
+
+async def run_analyze_reference_frames(
+    contact_sheet_path: str,
+    keyword: str = "",
+    product_category: str = "general",
+    caption: str = "",
+    views_text: str = "",
+) -> dict[str, Any]:
+    sheet = Path(contact_sheet_path)
+    if not sheet.exists():
+        return {"ok": False, "error": f"File contact sheet tidak ditemukan: {sheet}"}
+    cdp_url = ensure_flow_chrome_running()
+    result: dict[str, Any] = {"ok": False, "error": "unknown"}
+
+    async def _vision_action(page):
+        nonlocal result
+        result = await analyze_reference_frames_on_gemini(
+            page,
+            contact_sheet_path=sheet,
+            keyword=keyword,
+            product_category=product_category,
+            caption=caption,
+            views_text=views_text,
+        )
+
+    await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], _vision_action)
+    return result
+
+
+# ==============================================================================
 # ENDPOINT 2: PIPELINE LENGKAP 11-PANEL -> STORYBOARD -> FIRST FRAME -> FLOW
 # ==============================================================================
 async def run_render_pipeline(
@@ -4431,6 +4614,42 @@ async def run_daemon() -> None:
                         "target_dir": str(target_dir),
                     },
                 )
+            elif route == "/analyze-reference-frames":
+                STOP_REQUESTED = False
+                LAST_ACTIVITY_TS = time.time()
+                sheet_path = str(body.get("contact_sheet_path") or "").strip()
+                if not sheet_path:
+                    self._send_json(400, {"ok": False, "error": "contact_sheet_path wajib diisi"})
+                    return
+
+                async def _wrapped_vision():
+                    global ACTIVE_JOB, LAST_ACTIVITY_TS
+                    ACTIVE_JOB = {
+                        "task_id": body.get("keyword") or "vision-analyzer",
+                        "stage": "analyze_reference_frames",
+                        "percent": 40,
+                        "detail": f"Vision Analyzer: {body.get('keyword') or Path(sheet_path).name}",
+                    }
+                    try:
+                        return await run_analyze_reference_frames(
+                            contact_sheet_path=sheet_path,
+                            keyword=str(body.get("keyword") or ""),
+                            product_category=str(body.get("product_category") or "general"),
+                            caption=str(body.get("caption") or ""),
+                            views_text=str(body.get("views_text") or ""),
+                        )
+                    finally:
+                        ACTIVE_JOB = None
+                        LAST_ACTIVITY_TS = time.time()
+
+                fut = asyncio.run_coroutine_threadsafe(_wrapped_vision(), main_loop)
+                ACTIVE_FUTURES.add(fut)
+                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
+                try:
+                    res = fut.result(timeout=210)
+                    self._send_json(200 if res.get("ok") else 500, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
             elif route == "/render-pipeline":
                 STOP_REQUESTED = False
                 LAST_ACTIVITY_TS = time.time()

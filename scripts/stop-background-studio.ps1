@@ -1,10 +1,11 @@
 $ErrorActionPreference = "SilentlyContinue"
-Write-Host "Menghentikan worker latar belakang Muse Creative Lab (:8765, :8766, :8767)..." -ForegroundColor Yellow
+Write-Host "Menghentikan worker latar belakang Muse Creative Lab (:8765, :8766, :8767, :8768)..." -ForegroundColor Yellow
 
 $workerPatterns = @(
     "*shopee_scout_scrapling.py*",
     "*flow_studio_scrapling.py*",
-    "*muse_wake_watcher.py*"
+    "*muse_wake_watcher.py*",
+    "*tiktok_scout_scrapling.py*"
 )
 
 $pyProcs = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'"
@@ -18,8 +19,8 @@ foreach ($p in $pyProcs) {
     }
 }
 
-Write-Host "Menutup Chrome headless khusus studio (port CDP 9222-9227, Chrome pribadi aman)..." -ForegroundColor Yellow
-$studioPorts = 9222..9227
+Write-Host "Menutup Chrome headless khusus studio (port CDP 9222-9228, Chrome pribadi aman)..." -ForegroundColor Yellow
+$studioPorts = 9222..9228
 $chromeProcs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'"
 foreach ($c in $chromeProcs) {
     foreach ($port in $studioPorts) {
@@ -31,4 +32,4 @@ foreach ($c in $chromeProcs) {
     }
 }
 
-Write-Host "Selesai. Semua worker latar belakang & Chrome studio (9222-9227) sudah dihentikan." -ForegroundColor Green
+Write-Host "Selesai. Semua worker latar belakang & Chrome studio (9222-9228) sudah dihentikan." -ForegroundColor Green
