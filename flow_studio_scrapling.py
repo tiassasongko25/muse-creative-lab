@@ -25,6 +25,14 @@ from urllib.request import Request, urlopen
 
 from scrapling.fetchers import AsyncRemoteSession
 
+try:
+    from patchright.async_api import async_playwright as _stealth_async_playwright
+    CDP_ENGINE = "patchright"
+except ImportError:
+    from playwright.async_api import async_playwright as _stealth_async_playwright
+    CDP_ENGINE = "playwright_fallback"
+    print("[!] [CDP Stealth] patchright belum terpasang, fallback ke playwright.async_api.")
+
 
 # ==============================================================================
 # KONFIGURASI FLOW STUDIO WORKER (GOOGLE DRIVE + 11-PANEL + GEMINI WEB + FLOW)
@@ -660,23 +668,94 @@ def ensure_flow_chrome_running(force_visible: bool | None = None) -> str:
     raise RuntimeError(f"Gagal membuka Chrome FlowStudio CDP di port {port}.")
 
 
+async def connect_flowstudio_cdp_stealth(
+    cdp_url: str,
+    silent: bool = False,
+    prefer_url_substr: str = "",
+):
+    """Hubungkan klien CDP ke Chrome FlowStudio :9223 memakai Patchright (anti-detect Runtime.enable)."""
+    pw = await _stealth_async_playwright().start()
+    try:
+        browser = await pw.chromium.connect_over_cdp(cdp_url)
+        context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        pages = list(context.pages)
+        page = None
+        if prefer_url_substr:
+            for p in reversed(pages):
+                if prefer_url_substr in (p.url or ""):
+                    page = p
+                    break
+            if page is None and "gemini.google.com" in prefer_url_substr:
+                for p in reversed(pages):
+                    if "gemini.google.com" in (p.url or ""):
+                        page = p
+                        break
+        if page is None:
+            page = pages[-1] if pages else await context.new_page()
+        if not silent:
+            engine_label = "Patchright (anti-detect)" if CDP_ENGINE == "patchright" else "Playwright (fallback)"
+            print(f"[*] [CDP Stealth] Terhubung ke Chrome FlowStudio :{CONFIG['cdp_port']} menggunakan {engine_label}.")
+        return pw, browser, page
+    except Exception:
+        try:
+            await pw.stop()
+        except Exception:
+            pass
+        raise
+
+
+async def detach_flowstudio_cdp_stealth(pw, browser) -> None:
+    """Lepaskan klien CDP secara bersih tanpa menutup proses Chrome FlowStudio :9223."""
+    if browser is not None:
+        try:
+            await browser.close()
+        except Exception:
+            pass
+    if pw is not None:
+        try:
+            await pw.stop()
+        except Exception:
+            pass
+
+
+async def run_gemini_with_stealth_cdp(
+    cdp_url: str,
+    start_url: str,
+    page_action,
+    timeout_ms: int = 60000,
+) -> None:
+    """Jalankan aksi halaman Gemini Web memakai Patchright CDP stealth dan detach bersih saat selesai."""
+    pw, browser, page = await connect_flowstudio_cdp_stealth(
+        cdp_url,
+        silent=False,
+        prefer_url_substr="gemini.google.com",
+    )
+    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "cdp_url": cdp_url}
+    setattr(page, "_stealth_cdp_ctx", cdp_ctx)
+    try:
+        await page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        await page_action(page)
+    finally:
+        await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
+        cdp_ctx["pw"] = None
+        cdp_ctx["browser"] = None
+
+
 async def capture_flow_screenshot() -> bytes | None:
     port = CONFIG["cdp_port"]
     if not is_port_open("127.0.0.1", port):
         return None
     cdp_url = f"http://127.0.0.1:{port}"
     shot: bytes | None = None
+    pw = None
+    browser = None
     try:
-        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-            async def grab(page):
-                nonlocal shot
-                pages = page.context.pages
-                target = pages[-1] if pages else page
-                shot = await target.screenshot(type="png", full_page=False)
-
-            await session.fetch(CONFIG["gemini_url"], page_action=grab, network_idle=False, timeout=15000)
+        pw, browser, page = await connect_flowstudio_cdp_stealth(cdp_url, silent=True)
+        shot = await page.screenshot(type="png", full_page=False)
     except Exception as exc:
         print(f"[!] Gagal ambil screenshot FlowStudio: {exc}")
+    finally:
+        await detach_flowstudio_cdp_stealth(pw, browser)
     return shot
 
 
@@ -2012,8 +2091,8 @@ async def generate_image_on_gemini(
         await page.keyboard.press("Control+A")
         await page.keyboard.press("Backspace")
         await editor.fill(final_prompt)
-        # Jeda alami 0.8-1.5 detik setelah teks prompt dimasukkan sebelum klik Kirim
-        await asyncio.sleep(random.uniform(0.8, 1.5))
+        # Jeda alami 0.6-1.2 detik setelah teks prompt dimasukkan sebelum klik Kirim
+        await asyncio.sleep(random.uniform(0.6, 1.2))
 
         send_btn = page.locator('button[aria-label*="Send" i]:visible, button[aria-label*="Kirim" i]:visible, button.send-button:visible').first
         if await send_btn.count() > 0:
@@ -2180,35 +2259,85 @@ async def generate_image_on_gemini(
                 notify_bridge_on_fail=notify_bridge_on_fail,
             )
 
-        # Jaring Pengaman "Smart Pause 120 Detik" sebelum Hard-Stop (beri kesempatan 1 klik Redo manual)
+        # Jaring Pengaman "Smart Pause 120 Detik + Clean CDP Detach" sebelum Hard-Stop
         recovered_manually = False
         if error_category in ("TRANSIENT_ERROR", "REFUSAL_FILTER"):
+            target_url = page.url or CONFIG["gemini_url"]
+            cdp_ctx = getattr(page, "_stealth_cdp_ctx", None)
+            cdp_url_local = (cdp_ctx or {}).get("cdp_url") or f"http://127.0.0.1:{CONFIG['cdp_port']}"
+
+            if isinstance(cdp_ctx, dict) and (cdp_ctx.get("pw") is not None or cdp_ctx.get("browser") is not None):
+                await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
+                cdp_ctx["pw"] = None
+                cdp_ctx["browser"] = None
+                print(
+                    f"[*] [SMART PAUSE] CDP dilepas sementara (Chrome :{CONFIG['cdp_port']} tetap hidup bersih tanpa klien CDP)."
+                )
+
             NEEDS_MANUAL_ACTION = True
-            MANUAL_REASON = (
-                "Gemini butuh 1 klik Redo (↻) manual di Chrome FlowStudio — "
-                "klik Buka Chrome lalu tekan ikon Redo"
-            )
+            MANUAL_REASON = "CDP dilepas sementara — klik Buka Chrome lalu tekan ikon Redo (↻) sekali"
             print(
                 f"[!] [SMART PAUSE 120d] {label} masih {error_category} setelah auto-Redo. "
-                f"Menunggu 1 klik Redo (↻) manual di Chrome FlowStudio (maks 120 detik)..."
+                f"Menunggu 1 klik Redo (↻) manual di Chrome FlowStudio (cek tiap 9 detik, maks 120 detik)..."
             )
-            for sec_wait in range(1, 121):
+            elapsed_pause = 0
+            while elapsed_pause < 120 and not STOP_REQUESTED:
+                step_wait = min(9, 120 - elapsed_pause)
+                for _ in range(step_wait):
+                    if STOP_REQUESTED:
+                        break
+                    await asyncio.sleep(1.0)
+                    elapsed_pause += 1
                 if STOP_REQUESTED:
                     break
-                await page.wait_for_timeout(1000)
-                if await count_generated_images_deep(page) > before_gen_count:
-                    recovered_manually = True
-                    print(
-                        f"[+] [SMART PAUSE] Gambar baru terdeteksi pada detik ke-{sec_wait} setelah Redo manual! "
-                        f"Melanjutkan unduh & pipeline..."
+
+                probe_pw = None
+                probe_browser = None
+                keep_reconnected = False
+                try:
+                    probe_pw, probe_browser, probe_tab = await connect_flowstudio_cdp_stealth(
+                        cdp_url_local,
+                        silent=True,
+                        prefer_url_substr=target_url,
                     )
-                    break
-                if sec_wait % 20 == 0:
-                    print(f"[*] [SMART PAUSE] Masih menunggu Redo manual untuk {label} ({sec_wait}/120 detik)...")
+                    if await count_generated_images_deep(probe_tab) > before_gen_count:
+                        recovered_manually = True
+                        keep_reconnected = True
+                        page = probe_tab
+                        if isinstance(cdp_ctx, dict):
+                            cdp_ctx["pw"] = probe_pw
+                            cdp_ctx["browser"] = probe_browser
+                            setattr(page, "_stealth_cdp_ctx", cdp_ctx)
+                        print(
+                            f"[+] [SMART PAUSE] Gambar baru terdeteksi pada detik ke-{elapsed_pause} setelah Redo manual! "
+                            f"Koneksi CDP disambungkan kembali untuk unduh & lanjut pipeline..."
+                        )
+                        break
+                except Exception as exc_probe:
+                    print(f"[*] [SMART PAUSE] Cek sementara detik ke-{elapsed_pause} tertunda: {exc_probe}")
+                finally:
+                    if not keep_reconnected:
+                        await detach_flowstudio_cdp_stealth(probe_pw, probe_browser)
+
+                print(f"[*] [SMART PAUSE] Belum ada gambar baru untuk {label} ({elapsed_pause}/120 detik), CDP tetap dilepas...")
+
             NEEDS_MANUAL_ACTION = False
             MANUAL_REASON = ""
             if recovered_manually and HEADLESS_MODE and BROWSER_STATE == "visible_manual":
                 set_flow_chrome_window_visibility(False)
+            elif not recovered_manually and isinstance(cdp_ctx, dict) and cdp_ctx.get("pw") is None:
+                try:
+                    rec_pw, rec_browser, rec_tab = await connect_flowstudio_cdp_stealth(
+                        cdp_url_local,
+                        silent=True,
+                        prefer_url_substr=target_url,
+                    )
+                    cdp_ctx["pw"] = rec_pw
+                    cdp_ctx["browser"] = rec_browser
+                    page = rec_tab
+                    setattr(page, "_stealth_cdp_ctx", cdp_ctx)
+                except Exception:
+                    pass
 
         if not recovered_manually:
             # Fail-Safe: semua retry + Smart Pause habis -> simpan screenshot, log error, dan kirim notifikasi singkat ke bridge
@@ -2941,19 +3070,18 @@ async def run_generate_asset(
     cdp_url = ensure_flow_chrome_running()
     saved = False
 
-    async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-        async def asset_action(page):
-            nonlocal saved
-            await wait_if_google_login(page, "Gemini Web")
-            await select_gemini_model_hydrogen(page)
-            saved = await generate_image_on_gemini(
-                page,
-                prompt_text=prompt,
-                out_path=out_path,
-                label=f"11-Panel {kind.title()} ({out_path.name})",
-            )
+    async def asset_action(page):
+        nonlocal saved
+        await wait_if_google_login(page, "Gemini Web")
+        await select_gemini_model_hydrogen(page)
+        saved = await generate_image_on_gemini(
+            page,
+            prompt_text=prompt,
+            out_path=out_path,
+            label=f"11-Panel {kind.title()} ({out_path.name})",
+        )
 
-        await session.fetch(CONFIG["asset_notebook_url"], page_action=asset_action, network_idle=False, timeout=900000)
+    await run_gemini_with_stealth_cdp(cdp_url, CONFIG["asset_notebook_url"], asset_action)
 
     public_url = ""
     if saved and out_path.exists():
@@ -3363,7 +3491,7 @@ async def run_render_pipeline(
 
     cdp_url = ensure_flow_chrome_running()
 
-    async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+    if True:  # Koneksi CDP dikelola per tahap: Patchright stealth untuk Gemini Web, AsyncRemoteSession khusus Google Flow
         # (b-pre) Jika CHARACTER / ENVIRONMENT diawali NEW:, cek stok lokal dulu sebelum buka Notebook
         want_new_char = char_spec.upper().startswith("NEW:")
         want_new_env = env_spec.upper().startswith("NEW:")
@@ -3419,7 +3547,7 @@ async def run_render_pipeline(
                     if ok_e:
                         env_path = new_env_path
 
-            await session.fetch(CONFIG["asset_notebook_url"], page_action=notebook_asset_action, network_idle=False, timeout=1800000)
+            await run_gemini_with_stealth_cdp(cdp_url, CONFIG["asset_notebook_url"], notebook_asset_action)
 
             if need_new_char and not char_path:
                 abort_reason = f"NEW Character-Set ({new_char_path.name}) gagal dibuat: {LAST_GEMINI_ERROR.get('reason') or 'error Gemini Web'}"
@@ -3569,7 +3697,7 @@ async def run_render_pipeline(
                     print(f"[!] [ERROR] Exception pada gemini_pipeline_action: {exc_gp}\n{traceback.format_exc()}")
                     results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
 
-            await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
+            await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], gemini_pipeline_action)
         elif not abort_reason:
             print("[SKIP] Semua gambar proyek sudah lengkap, langsung lompat ke Google Flow.")
 
@@ -3644,7 +3772,8 @@ async def run_render_pipeline(
                     print(f"[!] [ERROR] Exception pada flow_action: {exc_fl}\n{traceback.format_exc()}")
                     results["flow_error_reason"] = f"EXCEPTION: {exc_fl}"
 
-            await session.fetch(CONFIG["flow_url"], page_action=flow_action, network_idle=False, timeout=720000)
+            async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as flow_session:
+                await flow_session.fetch(CONFIG["flow_url"], page_action=flow_action, network_idle=False, timeout=720000)
         else:
             print("[!] [SKIP-WARN] Google Flow dilewati karena fl_prompt kosong dari draf Eksekusi.")
 
@@ -3664,7 +3793,7 @@ async def run_render_pipeline(
                         product_set_path=prod_set_path if prod_set_path.exists() else None,
                     )
 
-                await session.fetch(CONFIG["gemini_url"], page_action=video_audit_action, network_idle=False, timeout=300000)
+                await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], video_audit_action)
 
                 upper_rep = (audit_report or "").strip().upper()
                 if upper_rep.startswith("AUDIT_FAILED"):
@@ -3851,6 +3980,7 @@ async def run_daemon() -> None:
                     {
                         "status": "ok",
                         "cdp_port": CONFIG["cdp_port"],
+                        "cdp_engine": CDP_ENGINE,
                         "token_configured": _has_service_token_configured(),
                         "output_root": str(CONFIG["output_root"]),
                         "cv2_ready": DEPS_STATUS["cv2_ready"],
