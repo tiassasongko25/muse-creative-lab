@@ -4,6 +4,7 @@ import base64
 import json
 import mimetypes
 import os
+import random
 import re
 import shutil
 import socket
@@ -86,8 +87,25 @@ CONFIG = {
 
 RECENT_RENDER_JOBS: dict[str, float] = {}
 STOP_REQUESTED = False
+STOP_CUTOFF_TS = ""
 QUEUE: list[Any] = []
 ACTIVE_FUTURES: set[Any] = set()
+DEPS_STATUS: dict[str, bool] = {"cv2_ready": False, "ffmpeg_ready": False}
+
+
+def check_media_dependencies() -> dict[str, bool]:
+    """Cek ketersediaan cv2 (opencv-python-headless) dan ffmpeg di environment/PATH saat startup."""
+    cv2_ok = False
+    try:
+        import cv2  # type: ignore  # noqa: F401
+
+        cv2_ok = True
+    except Exception:
+        cv2_ok = False
+    ffmpeg_ok = bool(shutil.which("ffmpeg"))
+    DEPS_STATUS["cv2_ready"] = cv2_ok
+    DEPS_STATUS["ffmpeg_ready"] = ffmpeg_ok
+    return dict(DEPS_STATUS)
 
 
 def trigger_emergency_stop(reason: str = "manual") -> None:
@@ -1515,10 +1533,10 @@ async def generate_image_on_gemini(
                         task_id=task_id,
                         require_portrait_9_16=require_portrait_9_16,
                     )
-        elif error_category == "TURN_LIMIT" and _retry_attempt < 1:
-            print(f"[*] [Auto-Recovery TURN_LIMIT 1/1] Jeda 12 detik lalu buka chat baru untuk {label}...")
+        elif error_category == "TURN_LIMIT" and _retry_attempt < 2:
+            print(f"[*] [Auto-Recovery TURN_LIMIT {_retry_attempt + 1}/2] Jeda 12 detik lalu buka chat baru di Notebook untuk {label}...")
             await page.wait_for_timeout(12000)
-            await open_fresh_gemini_notebook_turn(page, f"TURN_LIMIT retry {label}")
+            await open_fresh_gemini_notebook_turn(page, f"TURN_LIMIT retry {_retry_attempt + 1}/2 {label}")
             return await generate_image_on_gemini(
                 page,
                 prompt_text=prompt_text,
@@ -2132,6 +2150,7 @@ async def generate_video_on_flow(
             else:
                 await save_ui_tree_snapshot(page, "flow_step3_upload_failed")
                 LAST_FLOW_ERROR["reason"] = f"Langkah 3/5 gagal mengunggah First Frame ({target_first_frame.name}) ke slot Start/Upload Google Flow."
+                await save_flow_debug(page, LAST_FLOW_ERROR["reason"])
                 print(f"[!] [FAIL-SAFE] {LAST_FLOW_ERROR['reason']} Menghentikan Flow agar tidak membuang kredit untuk text-to-video acak!")
                 try:
                     await page.keyboard.press("Escape")
@@ -2141,6 +2160,7 @@ async def generate_video_on_flow(
         except Exception as exc:
             await save_ui_tree_snapshot(page, "flow_step3_upload_error")
             LAST_FLOW_ERROR["reason"] = f"Langkah 3/5 error saat unggah First Frame ({target_first_frame.name}): {exc}"
+            await save_flow_debug(page, LAST_FLOW_ERROR["reason"])
             print(f"[!] [FAIL-SAFE] {LAST_FLOW_ERROR['reason']} Menghentikan Flow agar tidak membuang kredit!")
             try:
                 await page.keyboard.press("Escape")
@@ -2314,10 +2334,11 @@ VIDEO_AUDIT_PROMPT = (
 )
 
 
-def supabase_rest_get(path: str) -> Any:
+def supabase_rest_get_ex(path: str) -> tuple[Any, int, float]:
+    """GET ke Supabase REST dengan info status HTTP dan header Retry-After untuk exponential backoff."""
     key = CONFIG["supabase_key"]
     if not key:
-        return None
+        return None, 0, 0.0
     url = f"{CONFIG['supabase_url']}{path}"
     headers = {"Content-Type": "application/json", "apikey": key}
     if not key.startswith("sb_secret_"):
@@ -2325,13 +2346,43 @@ def supabase_rest_get(path: str) -> Any:
     try:
         req = Request(url, headers=headers, method="GET")
         with urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            raw = resp.read().decode("utf-8")
+            return (json.loads(raw) if raw else None), int(resp.status or 200), 0.0
+    except HTTPError as http_err:
+        retry_after = 0.0
+        try:
+            ra_hdr = http_err.headers.get("Retry-After") if http_err.headers else None
+            if ra_hdr:
+                retry_after = float(ra_hdr)
+        except Exception:
+            retry_after = 0.0
+        return None, int(http_err.code or 500), retry_after
     except Exception:
-        return None
+        return None, 0, 0.0
+
+
+def supabase_rest_get(path: str) -> Any:
+    data, _, _ = supabase_rest_get_ex(path)
+    return data
+
+
+def is_global_hibernation_paused() -> bool:
+    """Cek saklar hibernasi global (public.app_settings, key = agent_hibernation)."""
+    rows, status, _ = supabase_rest_get_ex(
+        "/rest/v1/app_settings?select=value&key=eq.agent_hibernation&limit=1"
+    )
+    if status != 200 or not isinstance(rows, list) or not rows:
+        return False
+    val = rows[0].get("value")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, dict):
+        return val.get("paused") is True
+    return False
 
 
 def fetch_latest_eksekusi_draft(task_id: str) -> str:
-    """Ambil draf paket Eksekusi terbaru untuk task_id tertentu dari tabel messages Supabase."""
+    """Ambil draf paket Eksekusi terbaru untuk task_id tertentu dari tabel messages Supabase (abaikan pesan QA)."""
     rows = supabase_rest_get("/rest/v1/messages?select=id,sender,body,task_id,created_at&order=id.desc&limit=50")
     if not isinstance(rows, list):
         return ""
@@ -2345,6 +2396,9 @@ def fetch_latest_eksekusi_draft(task_id: str) -> str:
         if sender == "eksekusi" and matches_tid and has_prompts:
             return body
     for r in rows:
+        sender = str(r.get("sender") or "").strip().lower()
+        if sender == "qa":
+            continue
         body = str(r.get("body") or "")
         rtid = str(r.get("task_id") or "").strip().lower()
         if (rtid == tid_low or tid_low in body.lower()) and "FLOW MODE:" in body:
@@ -3097,6 +3151,8 @@ async def run_daemon() -> None:
                         "status": "ok",
                         "cdp_port": CONFIG["cdp_port"],
                         "output_root": str(CONFIG["output_root"]),
+                        "cv2_ready": DEPS_STATUS["cv2_ready"],
+                        "ffmpeg_ready": DEPS_STATUS["ffmpeg_ready"],
                         "assets": list_asset_stocks(),
                     },
                 )
@@ -3182,11 +3238,16 @@ async def run_daemon() -> None:
             else:
                 self._send_json(404, {"error": f"Unknown route: {self.path}"})
 
+    deps = check_media_dependencies()
     server = HTTPServer((CONFIG["local_host"], CONFIG["local_port"]), FlowStudioHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"[*] Muse Flow Studio Worker aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']}")
     print(f"[*] Folder proyek Drive: {CONFIG['output_root']}")
     print(f"[*] Folder stok aset: {CONFIG['char_assets_dir']} & {CONFIG['env_assets_dir']}")
+    print(
+        f"[*] Dependensi media startup: cv2={'READY' if deps['cv2_ready'] else 'MISSING'} | "
+        f"ffmpeg={'READY' if deps['ffmpeg_ready'] else 'MISSING'}"
+    )
 
     try:
         ensure_flow_chrome_running()
@@ -3194,61 +3255,97 @@ async def run_daemon() -> None:
     except Exception as exc:
         print(f"[!] Gagal membuka Chrome FlowStudio saat startup: {exc}")
 
-    # Poller Supabase untuk [STOP_SEMUA_AGENT] dan auto-trigger [RUN_FLOW_RENDER: <TASK_ID>]
+    # Poller Supabase untuk [STOP_SEMUA_AGENT], cek hibernasi global, dan auto-trigger [RUN_FLOW_RENDER: <TASK_ID>]
     if CONFIG["supabase_key"]:
+        global STOP_REQUESTED, STOP_CUTOFF_TS
         seen_ids: set[Any] = set()
         processed_render_msgs: set[Any] = set()
         initialized = False
+        backoff_sec = 0.0
+        last_hib_logged: bool | None = None
         print("[*] Memantau antrean Supabase untuk [RUN_FLOW_RENDER: ...] dan [STOP_SEMUA_AGENT]...")
         while True:
-            rows = supabase_rest_get("/rest/v1/messages?select=id,sender,body,task_id,created_at&order=id.desc&limit=20")
-            if isinstance(rows, list):
-                if not initialized:
-                    for r in rows:
-                        seen_ids.add(r.get("id"))
-                    initialized = True
+            rows, http_status, retry_after = supabase_rest_get_ex(
+                "/rest/v1/messages?select=id,sender,body,task_id,created_at&order=id.desc&limit=20"
+            )
+            if http_status == 0 or http_status == 429 or http_status >= 500 or not isinstance(rows, list):
+                if retry_after > 0:
+                    sleep_sec = min(60.0, retry_after + random.uniform(0.2, 1.5))
                 else:
-                    rows_asc = sorted(rows, key=lambda x: int(x.get("id") or 0))
-                    stop_found = False
+                    backoff_sec = 2.0 if backoff_sec <= 0 else min(60.0, backoff_sec * 2.0)
+                    sleep_sec = min(60.0, backoff_sec + random.uniform(0.0, min(2.0, backoff_sec * 0.25)))
+                print(
+                    f"[!] [Poller Backoff :8766] Supabase HTTP {http_status or 'NETWORK_ERR'}, "
+                    f"coba lagi dalam {sleep_sec:.1f} detik..."
+                )
+                await asyncio.sleep(sleep_sec)
+                continue
+
+            backoff_sec = 0.0
+            hib_paused = is_global_hibernation_paused()
+            if hib_paused != last_hib_logged:
+                if hib_paused:
+                    print("[*] [Hibernasi ON :8766] Mode Hibernasi global aktif. Auto-trigger render dijeda (standby [STOP_SEMUA_AGENT]).")
+                elif last_hib_logged is True:
+                    print("[+] [Hibernasi OFF :8766] Mode Hibernasi dimatikan. Poller kembali aktif normal.")
+                last_hib_logged = hib_paused
+
+            if not initialized:
+                for r in rows:
+                    seen_ids.add(r.get("id"))
+                initialized = True
+            else:
+                rows_asc = sorted(rows, key=lambda x: int(x.get("id") or 0))
+                latest_stop_ts = ""
+                for r in rows_asc:
+                    mid = r.get("id")
+                    if mid in seen_ids:
+                        continue
+                    if "[STOP_SEMUA_AGENT]" in str(r.get("body") or ""):
+                        ts = str(r.get("created_at") or "")
+                        if ts >= latest_stop_ts:
+                            latest_stop_ts = ts
+
+                if latest_stop_ts:
+                    STOP_CUTOFF_TS = latest_stop_ts
+                    trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
+                    for r in rows_asc:
+                        ts = str(r.get("created_at") or "")
+                        if not ts or ts <= STOP_CUTOFF_TS:
+                            seen_ids.add(r.get("id"))
+                elif not hib_paused:
                     for r in rows_asc:
                         mid = r.get("id")
                         if mid in seen_ids:
                             continue
-                        if "[STOP_SEMUA_AGENT]" in str(r.get("body") or ""):
-                            stop_found = True
-                    if stop_found:
-                        trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
-                        for r in rows_asc:
-                            seen_ids.add(r.get("id"))
-                    else:
-                        for r in rows_asc:
-                            mid = r.get("id")
-                            if mid in seen_ids:
-                                continue
-                            seen_ids.add(mid)
-                            body_txt = str(r.get("body") or "")
-                            m_run = re.search(r"\[RUN_FLOW_RENDER:\s*([A-Za-z0-9._-]+)\]", body_txt, flags=re.IGNORECASE)
-                            if m_run and mid not in processed_render_msgs:
-                                processed_render_msgs.add(mid)
-                                target_tid = m_run.group(1).strip()
-                                print(f"[+] [Auto-Trigger] Terdeteksi [RUN_FLOW_RENDER: {target_tid}] (pesan #{mid}). Mencari draf Eksekusi...")
-                                draft_txt = fetch_latest_eksekusi_draft(target_tid)
-                                if not draft_txt:
-                                    print(f"[!] [Auto-Trigger] Draf Eksekusi untuk {target_tid} belum ditemukan di tabel messages.")
-                                else:
-                                    STOP_REQUESTED = False
-                                    auto_pt = detect_task_project_type(target_tid, draft_txt)
-                                    fut = asyncio.run_coroutine_threadsafe(
-                                        run_render_pipeline(
-                                            task_id=target_tid,
-                                            raw_draft=draft_txt,
-                                            project_type=auto_pt,
-                                        ),
-                                        main_loop,
-                                    )
-                                    ACTIVE_FUTURES.add(fut)
-                                    fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
-            await asyncio.sleep(6)
+                        seen_ids.add(mid)
+                        row_ts = str(r.get("created_at") or "")
+                        if STOP_CUTOFF_TS and row_ts and row_ts <= STOP_CUTOFF_TS:
+                            continue
+                        body_txt = str(r.get("body") or "")
+                        m_run = re.search(r"\[RUN_FLOW_RENDER:\s*([A-Za-z0-9._-]+)\]", body_txt, flags=re.IGNORECASE)
+                        if m_run and mid not in processed_render_msgs:
+                            processed_render_msgs.add(mid)
+                            target_tid = m_run.group(1).strip()
+                            print(f"[+] [Auto-Trigger] Terdeteksi [RUN_FLOW_RENDER: {target_tid}] (pesan #{mid}). Mencari draf Eksekusi...")
+                            draft_txt = fetch_latest_eksekusi_draft(target_tid)
+                            if not draft_txt:
+                                print(f"[!] [Auto-Trigger] Draf Eksekusi untuk {target_tid} belum ditemukan di tabel messages.")
+                            else:
+                                STOP_REQUESTED = False
+                                auto_pt = detect_task_project_type(target_tid, draft_txt)
+                                fut = asyncio.run_coroutine_threadsafe(
+                                    run_render_pipeline(
+                                        task_id=target_tid,
+                                        raw_draft=draft_txt,
+                                        project_type=auto_pt,
+                                    ),
+                                    main_loop,
+                                )
+                                ACTIVE_FUTURES.add(fut)
+                                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
+
+            await asyncio.sleep(15 if hib_paused else 6)
     else:
         await asyncio.Event().wait()
 

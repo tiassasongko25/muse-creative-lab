@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 16:10 WIB
+- **Terakhir diperbarui:** 2026-12-24 16:15 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Hardening Worker Lokal — Startup Healthcheck, Exponential Backoff + Jitter, Cek Hibernasi Global, & Guard QA/Flow (`flow_studio_scrapling.py`, `shopee_scout_scrapling.py`):**
+    1) **Startup Dependency Check & `/health` (`:8766`):** Menambahkan `check_media_dependencies()` (`cv2_ready`, `ffmpeg_ready`) yang dicetak saat startup dan disertakan pada respons `GET /health`.
+    2) **Parser Draf Eksekusi & Retry `TURN_LIMIT` (`:8766`):** Memastikan `fetch_latest_eksekusi_draft` selalu mengabaikan pesan dari `QA`, menaikkan auto-recovery `TURN_LIMIT` menjadi maks 2x retry di sesi baru `GEMINI_NOTEBOOK_URL`, dan menyimpan screenshot `debug_google_flow.png` pada hard-stop gagal upload Langkah 3/5 Google Flow.
+    3) **Exponential Backoff dengan Random Jitter & Cek Hibernasi Global (`:8765` & `:8766`):** Menambahkan `supabase_rest_get_ex` / `supabase_request_ex` dan `is_global_hibernation_paused()` pada kedua poller Supabase: saat HTTP 429/5xx atau error jaringan, poller menerapkan exponential backoff (2 dtk -> maks 60 dtk + random jitter + hormati header `Retry-After`) dan reset ke normal saat 200 OK; saat Mode Hibernasi ON, auto-trigger dijeda (interval 15 dtk) sambil tetap memproses `[STOP_SEMUA_AGENT]` + `STOP_CUTOFF_TS`.
   - **Kontrol Hibernasi Global UI, Anti-Watchdog Palsu, Penyempurnaan Parser Telemetri, Tombol Generator Aset `#general`, & Badge Render Parsial (`src/lib/bridge.js`, `src/App.jsx`, `src/components/ChatView.jsx`, `src/components/HomeView.jsx`):**
     1) **Saklar Hibernasi Agent (`App.jsx` & `bridge.js`):** Menambahkan helper `getHibernationStatus()` / `setHibernationStatus(paused, reason)`, tombol toggle **Pause Agent** / **Aktifkan Agent (Mode Hibernasi ON)** di sebelah tombol merah **Stop Semua Agent** + banner tipis Mode Hibernasi Aktif (0% token), serta jeda otomatis polling 10 detik saat `document.hidden === true` atau `agentsPaused === true`.
     2) **Hilangkan Alarm Watchdog Kuning Palsu (`bridge.js` & `App.jsx`):** `computeAlerts` kini menekan alarm stall saat Mode Hibernasi aktif, saat status task berada di `awaiting_owner_approval`/`completed`/`cancelled`/`flow_video_qa_review`, atau saat pesan terakhir sudah ditutup Manager (`"selesai di tahap approval"`, `"siap untuk produksi"`, `"Keputusan SETUJU diterima"`, `"STOPPED"`).

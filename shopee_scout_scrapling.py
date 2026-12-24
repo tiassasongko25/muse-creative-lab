@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -190,15 +191,15 @@ def ensure_chrome_cdp_running() -> str:
 # ==============================================================================
 # KONEKTOR SUPABASE (EDGE FUNCTION BRIDGE & AUTO-SCHEMA MESSAGES)
 # ==============================================================================
-def supabase_request(
+def supabase_request_ex(
     path: str,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
-) -> Any:
+) -> tuple[Any, int, float]:
     if not CONFIG["supabase_key"]:
         print("[!] SUPABASE_SERVICE_ROLE_KEY / SUPABASE_ANON_KEY belum di-set. Melewati sync Supabase.")
-        return None
+        return None, 0, 0.0
 
     url = f"{CONFIG['supabase_url']}{path}"
     key = CONFIG["supabase_key"]
@@ -217,14 +218,47 @@ def supabase_request(
     try:
         with urlopen(req, timeout=30) as resp:
             raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw else {"status": resp.status}
+            parsed = json.loads(raw) if raw else {"status": resp.status}
+            return parsed, int(resp.status or 200), 0.0
     except HTTPError as http_err:
         err_body = http_err.read().decode("utf-8", errors="replace")
+        retry_after = 0.0
+        try:
+            ra_hdr = http_err.headers.get("Retry-After") if http_err.headers else None
+            if ra_hdr:
+                retry_after = float(ra_hdr)
+        except Exception:
+            retry_after = 0.0
         print(f"[!] Supabase HTTP {http_err.code} ({method} {path}): {err_body}")
-        return None
+        return None, int(http_err.code or 500), retry_after
     except Exception as exc:
         print(f"[!] Supabase request error ({method} {path}): {exc}")
-        return None
+        return None, 0, 0.0
+
+
+def supabase_request(
+    path: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
+    data, _, _ = supabase_request_ex(path, method=method, payload=payload, extra_headers=extra_headers)
+    return data
+
+
+def is_global_hibernation_paused() -> bool:
+    """Cek saklar hibernasi global (public.app_settings, key = agent_hibernation)."""
+    rows, status, _ = supabase_request_ex(
+        "/rest/v1/app_settings?select=value&key=eq.agent_hibernation&limit=1"
+    )
+    if status != 200 or not isinstance(rows, list) or not rows:
+        return False
+    val = rows[0].get("value")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, dict):
+        return val.get("paused") is True
+    return False
 
 
 def detect_message_columns(sample_row: dict[str, Any]) -> None:
@@ -1302,10 +1336,34 @@ async def supabase_queue_poller() -> None:
     worker_boot_utc = datetime.now(timezone.utc)
     startup_min_utc = worker_boot_utc - timedelta(minutes=5)
     schema_logged = False
+    backoff_sec = 0.0
+    last_hib_logged: bool | None = None
     print("[*] Memantau antrean perintah dari Supabase tabel 'messages' ([RUN_SHOPEE_SCOUT], [CEK-SHOPEE: ...], [QA_APPROVED_PRODUCTS])...")
 
     while True:
-        rows = supabase_request("/rest/v1/messages?select=*&order=id.desc&limit=25")
+        rows, http_status, retry_after = supabase_request_ex("/rest/v1/messages?select=*&order=id.desc&limit=25")
+        if http_status == 0 or http_status == 429 or http_status >= 500 or not isinstance(rows, list):
+            if retry_after > 0:
+                sleep_sec = min(60.0, retry_after + random.uniform(0.2, 1.5))
+            else:
+                backoff_sec = 2.0 if backoff_sec <= 0 else min(60.0, backoff_sec * 2.0)
+                sleep_sec = min(60.0, backoff_sec + random.uniform(0.0, min(2.0, backoff_sec * 0.25)))
+            print(
+                f"[!] [Poller Backoff :8765] Supabase HTTP {http_status or 'NETWORK_ERR'}, "
+                f"coba lagi dalam {sleep_sec:.1f} detik..."
+            )
+            await asyncio.sleep(sleep_sec)
+            continue
+
+        backoff_sec = 0.0
+        hib_paused = is_global_hibernation_paused()
+        if hib_paused != last_hib_logged:
+            if hib_paused:
+                print("[*] [Hibernasi ON :8765] Mode Hibernasi global aktif. Auto-scout dijeda (standby [STOP_SEMUA_AGENT]).")
+            elif last_hib_logged is True:
+                print("[+] [Hibernasi OFF :8765] Mode Hibernasi dimatikan. Poller kembali aktif normal.")
+            last_hib_logged = hib_paused
+
         if isinstance(rows, list):
             if rows and not schema_logged:
                 detect_message_columns(rows[0])
@@ -1314,7 +1372,7 @@ async def supabase_queue_poller() -> None:
                 for r in rows:
                     seen_message_ids.add(r.get(id_col_init) or json.dumps(r, sort_keys=True))
                 schema_logged = True
-                await asyncio.sleep(CONFIG["poll_interval_sec"])
+                await asyncio.sleep(15 if hib_paused else CONFIG["poll_interval_sec"])
                 continue
 
             rows_sorted = sorted(
@@ -1346,7 +1404,11 @@ async def supabase_queue_poller() -> None:
                         msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
                         seen_message_ids.add(msg_id)
                 STOP_REQUESTED = False
-                await asyncio.sleep(CONFIG["poll_interval_sec"])
+                await asyncio.sleep(15 if hib_paused else CONFIG["poll_interval_sec"])
+                continue
+
+            if hib_paused:
+                await asyncio.sleep(15)
                 continue
 
             for row in rows_sorted:
