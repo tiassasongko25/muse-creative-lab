@@ -27,17 +27,29 @@ from scrapling.fetchers import AsyncRemoteSession
 # ==============================================================================
 def _load_dotenv_fallback() -> dict[str, str]:
     env_map: dict[str, str] = {}
-    env_path = Path(__file__).resolve().parent / ".env"
-    if env_path.exists():
-        try:
-            for line in env_path.read_text(encoding="utf-8").splitlines():
-                s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                env_map[k.strip()] = v.strip().strip('"').strip("'")
-        except Exception:
-            pass
+    root = Path(__file__).resolve().parent
+    for fname in (".env", ".env.local"):
+        env_path = root / fname
+        if env_path.exists():
+            try:
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    env_map[k.strip()] = v.strip().strip('"').strip("'")
+            except Exception:
+                pass
+    for ps_name in ("start-scout.ps1", "start-flow-studio.ps1"):
+        ps_path = root / ps_name
+        if ps_path.exists():
+            try:
+                for line in ps_path.read_text(encoding="utf-8").splitlines():
+                    m = re.match(r"""^\s*\$env:([A-Za-z0-9_]+)\s*=\s*["']([^"']+)["']""", line)
+                    if m:
+                        env_map[m.group(1).strip()] = m.group(2).strip()
+            except Exception:
+                pass
     return env_map
 
 
@@ -250,26 +262,123 @@ def close_chrome_cdp(reason: str = "idle") -> None:
     print(f"[*] Chrome ShopeeScout CDP :{port} ditutup ({reason}).")
 
 
+def _has_service_token_configured() -> bool:
+    key = str(CONFIG.get("supabase_key") or "").strip()
+    if not key:
+        return False
+    if key.startswith("sb_secret_") or bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or _DOTENV.get("SUPABASE_SERVICE_ROLE_KEY")):
+        return True
+    return len(key) > 100
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Abaikan exception disconnect normal klien (WinError 10053/10054) agar SSE log tetap bersih."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
+            return
+        super().handle_error(request, client_address)
+
+
+def _find_shopee_chrome_pids() -> set[int]:
+    port = CONFIG["cdp_port"]
+    pids: set[int] = set()
+    if CHROME_PROC is not None and CHROME_PROC.poll() is None:
+        pids.add(int(CHROME_PROC.pid))
+    try:
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' -or $_.CommandLine -like '*ShopeeScout*' }} | "
+            f"Select-Object -ExpandProperty ProcessId"
+        )
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).decode("utf-8", errors="ignore")
+        for tok in out.split():
+            if tok.isdigit():
+                pids.add(int(tok))
+    except Exception:
+        pass
+    return pids
+
+
+def set_shopee_chrome_window_visibility(show: bool) -> bool:
+    """Pindahkan & tampilkan/sembunyikan jendela Chrome ShopeeScout yang sedang hidup TANPA mematikan proses."""
+    global BROWSER_STATE
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pids = _find_shopee_chrome_pids()
+        if not pids:
+            return False
+
+        user32 = ctypes.windll.user32
+        matched_hwnds: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) in pids:
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0 or user32.IsWindowVisible(hwnd):
+                    matched_hwnds.append(hwnd)
+            return True
+
+        user32.EnumWindows(_enum_cb, 0)
+        if not matched_hwnds:
+            return False
+
+        SW_RESTORE = 9
+        SW_MINIMIZE = 6
+        for hwnd in matched_hwnds:
+            if show:
+                user32.ShowWindow(hwnd, SW_RESTORE)
+                user32.MoveWindow(hwnd, 120, 80, 1280, 820, True)
+                try:
+                    user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+            else:
+                user32.MoveWindow(hwnd, -32000, -32000, 1366, 900, True)
+                user32.ShowWindow(hwnd, SW_MINIMIZE)
+
+        BROWSER_STATE = "visible_manual" if show else "headless_running"
+        print(f"[*] Jendela Chrome ShopeeScout {'ditampilkan (120,80)' if show else 'disembunyikan off-screen'} tanpa menutup proses.")
+        return True
+    except Exception as exc:
+        print(f"[!] Gagal ubah visibilitas jendela Chrome ShopeeScout: {exc}")
+        return False
+
+
 def ensure_chrome_cdp_running(force_visible: bool | None = None) -> str:
     """
     Memastikan Chrome dengan profil C:\\ShopeeScout berjalan di port 9222.
-    Mendukung on-demand --headless=new saat HEADLESS_MODE=true serta mode visible manual.
+    Khusus Shopee: gunakan Stealth Off-Screen Native Chrome (non-headless) agar tidak diblokir verify/traffic/error.
     """
     global BROWSER_STATE, LAST_ACTIVITY_TS, CHROME_PROC
     port = CONFIG["cdp_port"]
     cdp_url = f"http://127.0.0.1:{port}"
-    use_headless = (not force_visible) if force_visible is not None else HEADLESS_MODE
-    desired_state = "headless_running" if use_headless else "visible_manual"
+    use_offscreen = (not force_visible) if force_visible is not None else HEADLESS_MODE
+    desired_state = "headless_running" if use_offscreen else "visible_manual"
     LAST_ACTIVITY_TS = time.time()
 
     if is_port_open("127.0.0.1", port):
-        if force_visible is None or BROWSER_STATE == desired_state:
-            if BROWSER_STATE == "stopped":
-                BROWSER_STATE = desired_state
-            print(f"[*] Port {port} sudah aktif (terhubung ke Chrome yang sudah terbuka).")
-            return cdp_url
-        close_chrome_cdp("ganti mode headless/visible")
-        time.sleep(0.8)
+        if force_visible is True:
+            set_shopee_chrome_window_visibility(True)
+        elif force_visible is False:
+            set_shopee_chrome_window_visibility(False)
+        elif BROWSER_STATE == "stopped":
+            BROWSER_STATE = desired_state
+        print(f"[*] Port {port} sudah aktif (terhubung ke Chrome yang sudah terbuka).")
+        return cdp_url
 
     chrome_exe = CONFIG["chrome_exe"]
     if not Path(chrome_exe).exists():
@@ -295,26 +404,37 @@ def ensure_chrome_cdp_running(force_visible: bool | None = None) -> str:
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-blink-features=AutomationControlled",
-        "--window-size=1366,900",
     ]
-    if use_headless:
-        args.append("--headless=new")
+    startupinfo = None
+    if use_offscreen:
+        args.extend(["--window-position=-32000,-32000", "--window-size=1366,900"])
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+        except Exception:
+            startupinfo = None
     else:
-        args.append("--new-window")
+        args.extend(["--new-window", "--window-position=120,80", "--window-size=1280,820"])
     args.append("https://shopee.co.id")
 
-    print(f"[*] Membuka Chrome profil '{profile_dir}' ({'headless' if use_headless else 'terlihat'}) pada CDP port {port}...")
+    print(
+        f"[*] Membuka Chrome Native profil '{profile_dir}' "
+        f"({'off-screen tersembunyi' if use_offscreen else 'terlihat'}) pada CDP port {port}..."
+    )
     CHROME_PROC = subprocess.Popen(
         args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if use_headless else 0,
+        startupinfo=startupinfo,
     )
 
     for _ in range(25):
         if is_port_open("127.0.0.1", port):
             time.sleep(1.5)
             BROWSER_STATE = desired_state
+            if use_offscreen:
+                set_shopee_chrome_window_visibility(False)
             return cdp_url
         time.sleep(0.5)
 
@@ -1709,6 +1829,7 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
                     {
                         "status": "ok",
                         "cdp_port": CONFIG["cdp_port"],
+                        "token_configured": _has_service_token_configured(),
                         "headless_mode": HEADLESS_MODE,
                         "browser_state": BROWSER_STATE,
                         "active_job": ACTIVE_JOB,
@@ -1794,13 +1915,20 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
                     self._send_json(200, {"ok": True, "stopped": True, "worker": "shopee_scout"})
 
                 elif route == "/show-browser":
-                    ensure_chrome_cdp_running(force_visible=True)
+                    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                        set_shopee_chrome_window_visibility(True)
+                    else:
+                        ensure_chrome_cdp_running(force_visible=True)
                     self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE})
 
                 elif route == "/hide-browser":
                     NEEDS_MANUAL_ACTION = False
                     MANUAL_REASON = ""
-                    close_chrome_cdp("hide-browser")
+                    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                        if ACTIVE_JOB is not None:
+                            set_shopee_chrome_window_visibility(False)
+                        else:
+                            set_shopee_chrome_window_visibility(False)
                     self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE, "needs_manual_action": False})
 
                 elif route == "/discover":
@@ -1861,7 +1989,7 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 
-    server = ThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseLocalHandler)
+    server = QuietThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseLocalHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(
         f"[*] Muse Creative Lab Local Scout Bridge aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']} "

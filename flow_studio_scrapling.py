@@ -34,17 +34,29 @@ DRIVE_ROOT = Path(os.getenv("MUSE_DRIVE_ROOT", r"G:\My Drive\Muse-Creative-Lab")
 
 def _load_dotenv_fallback() -> dict[str, str]:
     env_map: dict[str, str] = {}
-    env_file = Path(__file__).resolve().parent / ".env"
-    if env_file.exists():
-        try:
-            for line in env_file.read_text(encoding="utf-8").splitlines():
-                s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                env_map[k.strip()] = v.strip().strip('"').strip("'")
-        except Exception:
-            pass
+    root = Path(__file__).resolve().parent
+    for fname in (".env", ".env.local"):
+        env_file = root / fname
+        if env_file.exists():
+            try:
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    env_map[k.strip()] = v.strip().strip('"').strip("'")
+            except Exception:
+                pass
+    for ps_name in ("start-flow-studio.ps1", "start-scout.ps1"):
+        ps_path = root / ps_name
+        if ps_path.exists():
+            try:
+                for line in ps_path.read_text(encoding="utf-8").splitlines():
+                    m = re.match(r"""^\s*\$env:([A-Za-z0-9_]+)\s*=\s*["']([^"']+)["']""", line)
+                    if m:
+                        env_map[m.group(1).strip()] = m.group(2).strip()
+            except Exception:
+                pass
     return env_map
 
 
@@ -3287,6 +3299,27 @@ async def run_render_pipeline(
 # ==============================================================================
 # LOCAL HTTP SERVER (:8766)
 # ==============================================================================
+def _has_service_token_configured() -> bool:
+    key = str(CONFIG.get("supabase_key") or "").strip()
+    if not key:
+        return False
+    if key.startswith("sb_secret_") or bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or _DOTENV.get("SUPABASE_SERVICE_ROLE_KEY")):
+        return True
+    return len(key) > 100
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Abaikan exception disconnect normal klien (WinError 10053/10054) agar SSE log tetap bersih."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
+            return
+        super().handle_error(request, client_address)
+
+
 async def run_daemon() -> None:
     sys.stdout = _StdoutLogTee(sys.stdout)  # type: ignore[assignment]
     main_loop = asyncio.get_running_loop()
@@ -3325,6 +3358,7 @@ async def run_daemon() -> None:
                     {
                         "status": "ok",
                         "cdp_port": CONFIG["cdp_port"],
+                        "token_configured": _has_service_token_configured(),
                         "output_root": str(CONFIG["output_root"]),
                         "cv2_ready": DEPS_STATUS["cv2_ready"],
                         "ffmpeg_ready": DEPS_STATUS["ffmpeg_ready"],
@@ -3515,7 +3549,7 @@ async def run_daemon() -> None:
                 self._send_json(404, {"error": f"Unknown route: {self.path}"})
 
     deps = check_media_dependencies()
-    server = ThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), FlowStudioHandler)
+    server = QuietThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), FlowStudioHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(
         f"[*] Muse Flow Studio Worker aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']} "

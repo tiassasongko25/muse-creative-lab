@@ -5,6 +5,39 @@ if (-not (Test-Path $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }
 
+function Import-EnvFileSilent([string]$path) {
+    if (-not (Test-Path $path)) { return }
+    foreach ($line in (Get-Content -Path $path -Encoding UTF8)) {
+        $s = $line.Trim()
+        if (-not $s -or $s.StartsWith("#") -or -not $s.Contains("=")) { continue }
+        $parts = $s.Split("=", 2)
+        $k = $parts[0].Trim()
+        $v = $parts[1].Trim().Trim('"').Trim("'")
+        if ($k -and $v) {
+            [Environment]::SetEnvironmentVariable($k, $v, "Process")
+        }
+    }
+}
+
+function Import-Ps1EnvSilent([string]$path) {
+    if (-not (Test-Path $path)) { return }
+    foreach ($line in (Get-Content -Path $path -Encoding UTF8)) {
+        if ($line -match '^\s*\$env:([A-Za-z0-9_]+)\s*=\s*["'']([^"'']+)["'']') {
+            $k = $matches[1].Trim()
+            $v = $matches[2].Trim()
+            if ($k -and $v) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
+        }
+    }
+}
+
+# Muat variabel environment secara sunyi (tanpa pernah mencetak nilai token)
+Import-EnvFileSilent (Join-Path $root ".env")
+Import-EnvFileSilent (Join-Path $root ".env.local")
+Import-Ps1EnvSilent (Join-Path $root "start-scout.ps1")
+Import-Ps1EnvSilent (Join-Path $root "start-flow-studio.ps1")
+
 function Rotate-LogIfLarge([string]$path, [long]$maxBytes = 2097152) {
     if (Test-Path $path) {
         $info = Get-Item $path
@@ -33,8 +66,8 @@ $pythonw = Join-Path $root ".venv\Scripts\pythonw.exe"
 $python = Join-Path $root ".venv\Scripts\python.exe"
 $exe = if (Test-Path $pythonw) { $pythonw } elseif (Test-Path $python) { $python } else { "python" }
 
-$env:HEADLESS_MODE = "true"
-$env:PYTHONUNBUFFERED = "1"
+[Environment]::SetEnvironmentVariable("HEADLESS_MODE", "true", "Process")
+[Environment]::SetEnvironmentVariable("PYTHONUNBUFFERED", "1", "Process")
 
 $workers = @(
     @{ Name = "ShopeeScout"; Port = 8765; Script = "shopee_scout_scrapling.py"; Log = (Join-Path $logDir "shopee-scout.log") },
@@ -51,7 +84,7 @@ foreach ($w in $workers) {
     if (-not (Test-Path $scriptPath)) {
         continue
     }
-    $env:STUDIO_LOG_FILE = $w.Log
+    [Environment]::SetEnvironmentVariable("STUDIO_LOG_FILE", $w.Log, "Process")
     Start-Process -FilePath $exe -ArgumentList "`"$scriptPath`"", "--mode", "daemon" -WorkingDirectory $root -WindowStyle Hidden
     Start-Sleep -Milliseconds 600
 }

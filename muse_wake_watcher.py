@@ -37,17 +37,29 @@ ROLE_ALIASES: dict[str, str] = {r.lower(): r for r in ROLES_ORDER}
 
 def _load_dotenv_fallback() -> dict[str, str]:
     env_map: dict[str, str] = {}
-    env_path = Path(__file__).resolve().parent / ".env"
-    if env_path.exists():
-        try:
-            for line in env_path.read_text(encoding="utf-8").splitlines():
-                s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                env_map[k.strip()] = v.strip().strip('"').strip("'")
-        except Exception:
-            pass
+    root = Path(__file__).resolve().parent
+    for fname in (".env", ".env.local"):
+        env_path = root / fname
+        if env_path.exists():
+            try:
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    env_map[k.strip()] = v.strip().strip('"').strip("'")
+            except Exception:
+                pass
+    for ps_name in ("start-scout.ps1", "start-flow-studio.ps1"):
+        ps_path = root / ps_name
+        if ps_path.exists():
+            try:
+                for line in ps_path.read_text(encoding="utf-8").splitlines():
+                    m = re.match(r"""^\s*\$env:([A-Za-z0-9_]+)\s*=\s*["']([^"']+)["']""", line)
+                    if m:
+                        env_map[m.group(1).strip()] = m.group(2).strip()
+            except Exception:
+                pass
     return env_map
 
 
@@ -672,6 +684,27 @@ async def rest_fallback_poller(seen_ids: set[Any]) -> None:
 # ==============================================================================
 # LOCAL HTTP SERVER (:8767) — HEALTH, SSE LIVE-LOGS, SCREENSHOT, WAKE, SHOW/HIDE
 # ==============================================================================
+def _has_service_token_configured() -> bool:
+    key = str(CONFIG.get("supabase_key") or "").strip()
+    if not key:
+        return False
+    if key.startswith("sb_secret_") or bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or _DOTENV.get("SUPABASE_SERVICE_ROLE_KEY")):
+        return True
+    return len(key) > 100
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Abaikan exception disconnect normal klien (WinError 10053/10054) agar SSE log tetap bersih."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
+            return
+        super().handle_error(request, client_address)
+
+
 async def run_daemon() -> None:
     init_agent_states()
     main_loop = asyncio.get_running_loop()
@@ -728,6 +761,7 @@ async def run_daemon() -> None:
                         "status": "ok",
                         "worker": "muse_wake_watcher",
                         "port": CONFIG["local_port"],
+                        "token_configured": _has_service_token_configured(),
                         "realtime_connected": REALTIME_CONNECTED,
                         "headless_default": CONFIG["headless_default"],
                         "agents": agents_summary,
@@ -861,7 +895,7 @@ async def run_daemon() -> None:
             else:
                 self._send_json(404, {"error": f"Unknown route: {route}"})
 
-    server = ThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseWatcherHandler)
+    server = QuietThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseWatcherHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     emit_log(
         f"Muse Wake Watcher aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']} "

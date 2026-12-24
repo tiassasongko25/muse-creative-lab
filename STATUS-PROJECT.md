@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 17:19 WIB
+- **Terakhir diperbarui:** 2026-12-24 17:43 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Token Pewarisan Background Studio, Shopee Stealth Off-Screen Native Chrome, & Anti-Spam `WinError 10053` (`scripts/start-background-studio.ps1`, `shopee_scout_scrapling.py`, `flow_studio_scrapling.py`, `muse_wake_watcher.py`):**
+    1) **Pewarisan Token Aman:** `scripts/start-background-studio.ps1` dan `_load_dotenv_fallback()` di ketiga worker kini otomatis memuat variabel environment secara sunyi dari `.env`, `.env.local`, `start-scout.ps1`, dan `start-flow-studio.ps1` (tanpa pernah mencetak nilai token) serta menambahkan indikator boolean `"token_configured"` di `GET /health` (`:8765`, `:8766`, `:8767`) untuk mengatasi `HTTP 401` / `RLS 42501`.
+    2) **Stealth Off-Screen Native Chrome Khusus Shopee (`:8765`):** Mengganti `--headless=new` di `shopee_scout_scrapling.py` menjadi Chrome native non-headless off-screen (`--window-position=-32000,-32000` + `SW_SHOWMINNOACTIVE`) agar terhindar dari `verify/traffic/error`. `POST /show-browser` dan `POST /hide-browser` kini memindahkan/menampilkan jendela Chrome yang sedang hidup lewat Win32 `ctypes.windll.user32` (`SW_RESTORE` + `MoveWindow(120,80,1280,820)` / `SW_MINIMIZE` off-screen) tanpa mematikan proses sehingga job scraping tidak crash saat CAPTCHA diselesaikan. (`:8766` & `:8767` tetap memakai `--headless=new`).
+    3) **Anti-Spam `WinError 10053`/`10054`:** Mengganti `ThreadingHTTPServer` dengan `QuietThreadingHTTPServer` di ketiga worker agar disconnect normal klien SSE/browser tidak membanjiri Live Log Stream.
   - **Fix Timeout `GET /health` pada `muse_wake_watcher.py` (`:8767`) & Tambah `:8767` ke Snapshot Supervisor (`muse_wake_watcher.py`, `src/lib/bridge.js`):**
     - `muse_wake_watcher.py`: Memperbaiki akar penyebab `:8767/health` timeout (> 2.5 dtk di Windows karena probe `socket.connect_ex` sekuensial ke 4 port CDP tertutup 9224-9227 saat agen sedang `idle`). Kini `GET /health` melewati probe soket untuk agen berstatus `idle` dan memakai timeout `0.12-0.15s` sehingga merespons HTTP 200 JSON valid secara instan (< 50ms).
     - `src/lib/bridge.js`: Menambahkan baris `- Muse Wake Watcher (:8767): **ONLINE / OFFLINE** (...)` pada Bagian 1 laporan **Salin Snapshot Supervisor**.
