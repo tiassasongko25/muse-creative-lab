@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 22:02 WIB
+- **Terakhir diperbarui:** 2026-12-24 22:27 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **TikTok Scout 100% No-Login / Guest Mode + `yt-dlp` (`tiktok_scout_scrapling.py`):**
+    1) Memasang `yt-dlp` (`2026.12.12`) di `.venv` dan menambahkan `inspect_and_download_tiktok_ytdlp()` + `_probe_tiktok_metadata_ytdlp_sync()` untuk menarik metadata publik tanpa login (`view_count`, `like_count`, `duration`, `uploader`, `description`, `thumbnail`) sekaligus mengunduh `video.mp4` langsung untuk ekstraksi 9-frame contact sheet (`ref_frames.png` + `thumb.jpg`) via `cv2`.
+    2) Mengganti jalur discovery `/discover-trend` & `/batch-scout` menjadi **No-Login Multi-Source Discovery**: cari 6–8 kandidat URL video publik TikTok lewat DuckDuckGo HTML & Bing Web Search (`site:tiktok.com/*/video <keyword> review`), kurasi `view_count` & filter durasi 6–60 dtk via `yt-dlp`, lalu sortir dari views tertinggi (bebas ban & bebas login wall).
+    3) Menambahkan jalur cadangan Chrome Guest Mode (`_discover_tiktok_urls_via_guest_chrome` dengan auto-tutup popup login `[data-e2e="modal-close-inner-button"]`) hanya jika Web Search mengembalikan 0 URL, serta mematikan seluruh peringatan wajib login akun TikTok.
   - **Tahap 2 — Backend Memori Adaptif & Antarmuka Web "TikTok Scout + Trend & Prompt Lab" (`supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/components/TrendLabView.jsx`, `src/components/Sidebar.jsx`, `src/App.jsx`, `src/components/ChatView.jsx`, `src/components/MessageBubble.jsx`, `src/components/MonitorView.jsx`):**
     1) **Backend Memori Adaptif (`supabase/functions/bridge/index.ts`):** Menambahkan `GET /bridge/references` (`is_gold DESC, views_count DESC, created_at DESC`), action `POST /bridge` (`save_viral_reference`, `toggle_gold_reference`, `delete_viral_reference`), serta injeksi otomatis **`adaptive_visual_references`** (top 2–3 referensi terbaik berdasarkan kecocokan `task_id` -> `is_gold` + `product_category` -> keyword/views) ke `GET /bridge/context` beserta pembaruan `role_guidance` agar Visual DNA TikTok viral menjadi acuan utama 4 agen Muse.
     2) **Konektor TikTok Scout (`src/lib/bridge.js`):** Menambahkan `LOCAL_TIKTOK_URL` (`:8768`), `checkTikTokScoutHealth`, `triggerTikTokScout` (fallback `[SCOUT-TIKTOK: ...]` ke Supabase bila diakses dari HP/luar localhost), `triggerTikTokBatchScout`, `fetchViralReferences`, `toggleGoldReference`, `deleteViralReference`, serta integrasi `:8768` ke `fetchAllLocalWorkersHealth()` (`4/4`), `emergencyStopAllAgents()`, dan `buildSupervisorSnapshot()`.

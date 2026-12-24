@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from urllib.request import Request, urlopen
 
 try:
@@ -864,6 +864,245 @@ async def _extract_tiktok_search_dom(page) -> list[dict[str, Any]]:
         return []
 
 
+# ==============================================================================
+# NO-LOGIN MULTI-SOURCE DISCOVERY + YT-DLP METADATA & DOWNLOADER
+# ==============================================================================
+DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def _extract_tiktok_video_urls_from_html(html_text: str) -> list[str]:
+    if not html_text:
+        return []
+    found: list[str] = []
+    seen_ids: set[str] = set()
+
+    # Decode DuckDuckGo uddg= redirect URLs first
+    expanded = html_text
+    for enc in re.findall(r"uddg=([^&\"'\s<>]+)", html_text):
+        try:
+            expanded += "\n" + unquote(enc)
+        except Exception:
+            pass
+
+    for m in re.finditer(r"https?://(?:www\.|m\.)?tiktok\.com/@([A-Za-z0-9._-]+)/video/(\d{8,24})", expanded):
+        user, vid_id = m.group(1), m.group(2)
+        if vid_id in seen_ids:
+            continue
+        seen_ids.add(vid_id)
+        found.append(f"https://www.tiktok.com/@{user}/video/{vid_id}")
+    return found
+
+
+def _discover_tiktok_urls_via_web_search(keyword: str, max_urls: int = 8) -> list[str]:
+    """Jalur Utama Tanpa Chrome & Tanpa Login: cari URL video publik TikTok via DuckDuckGo HTML & Bing."""
+    queries = [
+        f"site:tiktok.com/*/video {keyword} review",
+        f"site:tiktok.com {keyword} review video",
+    ]
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def _add(list_u: list[str]) -> None:
+        for u in list_u:
+            if u not in seen:
+                seen.add(u)
+                urls.append(u)
+
+    for q in queries:
+        if len(urls) >= max_urls:
+            break
+        # 1) DuckDuckGo HTML
+        try:
+            ddg_url = f"https://html.duckduckgo.com/html/?q={quote(q)}"
+            req = Request(ddg_url, headers={"User-Agent": DESKTOP_UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"})
+            with urlopen(req, timeout=15) as resp:
+                html_txt = resp.read().decode("utf-8", errors="ignore")
+            _add(_extract_tiktok_video_urls_from_html(html_txt))
+        except Exception as exc:
+            print(f"[*] [Web Discovery] DuckDuckGo gagal ({exc}), lanjut Bing...")
+
+        if len(urls) >= max_urls:
+            break
+
+        # 2) Bing Web Search
+        try:
+            bing_url = f"https://www.bing.com/search?q={quote(q)}&count=15"
+            req = Request(bing_url, headers={"User-Agent": DESKTOP_UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8"})
+            with urlopen(req, timeout=15) as resp:
+                html_txt = resp.read().decode("utf-8", errors="ignore")
+            _add(_extract_tiktok_video_urls_from_html(html_txt))
+        except Exception as exc:
+            print(f"[*] [Web Discovery] Bing gagal ({exc}).")
+
+    print(f"[TikTok Scout] [No-Login Web Search] Ditemukan {len(urls[:max_urls])} kandidat URL video TikTok untuk '{keyword}'.")
+    return urls[:max_urls]
+
+
+def _probe_tiktok_metadata_ytdlp_sync(video_url: str) -> dict[str, Any] | None:
+    try:
+        import yt_dlp  # type: ignore
+    except ImportError:
+        print("[!] [yt-dlp] Paket yt-dlp belum terpasang di Python environment.")
+        return None
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 15,
+        "extractor_retries": 1,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(video_url, download=False)
+        if not isinstance(info, dict):
+            return None
+        vid_id = str(info.get("id") or "").strip()
+        if not vid_id:
+            m = re.search(r"/video/(\d+)", video_url)
+            vid_id = m.group(1) if m else f"vid-{int(time.time())}"
+        views = int(info.get("view_count") or 0)
+        likes = int(info.get("like_count") or 0)
+        duration = int(info.get("duration") or 0)
+        author = str(info.get("uploader_id") or info.get("uploader") or info.get("creator") or "creator").lstrip("@")
+        caption = str(info.get("description") or info.get("title") or "").strip()[:500]
+        return {
+            "video_id": vid_id,
+            "author": author,
+            "video_url": str(info.get("webpage_url") or video_url).split("?")[0],
+            "views_count": views,
+            "views_text": format_views_compact(views),
+            "likes_count": likes,
+            "duration": duration,
+            "caption": caption,
+            "thumbnail": str(info.get("thumbnail") or ""),
+        }
+    except Exception as exc:
+        print(f"[*] [yt-dlp probe] Gagal baca metadata {video_url[:70]}: {exc}")
+        return None
+
+
+def inspect_and_download_tiktok_ytdlp(video_url: str, out_dir: Path) -> dict[str, Any] | None:
+    """Ambil metadata publik TikTok tanpa login + unduh MP4 ke out_dir/video.mp4 via yt-dlp."""
+    try:
+        import yt_dlp  # type: ignore
+    except ImportError:
+        print("[!] [yt-dlp] Paket yt-dlp belum terpasang di Python environment.")
+        return None
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target_mp4 = out_dir / "video.mp4"
+    if target_mp4.exists():
+        try:
+            target_mp4.unlink()
+        except Exception:
+            pass
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": 20,
+        "retries": 2,
+        "format": "mp4/best[ext=mp4]/best",
+        "outtmpl": str(out_dir / "video.%(ext)s"),
+        "merge_output_format": "mp4",
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(video_url, download=True)
+        if not isinstance(info, dict):
+            return None
+
+        downloaded_path = target_mp4 if target_mp4.exists() else None
+        if downloaded_path is None:
+            for p in out_dir.glob("video.*"):
+                if p.is_file() and p.suffix.lower() in (".mp4", ".webm", ".mkv", ".mov") and p.stat().st_size > 20_000:
+                    downloaded_path = p
+                    break
+
+        vid_id = str(info.get("id") or "").strip()
+        if not vid_id:
+            m = re.search(r"/video/(\d+)", video_url)
+            vid_id = m.group(1) if m else f"vid-{int(time.time())}"
+        views = int(info.get("view_count") or 0)
+        likes = int(info.get("like_count") or 0)
+        duration = int(info.get("duration") or 0)
+        author = str(info.get("uploader_id") or info.get("uploader") or info.get("creator") or "creator").lstrip("@")
+        caption = str(info.get("description") or info.get("title") or "").strip()[:500]
+        return {
+            "video_id": vid_id,
+            "author": author,
+            "video_url": str(info.get("webpage_url") or video_url).split("?")[0],
+            "views_count": views,
+            "views_text": format_views_compact(views),
+            "likes_count": likes,
+            "duration": duration,
+            "caption": caption,
+            "thumbnail": str(info.get("thumbnail") or ""),
+            "video_path": downloaded_path,
+        }
+    except Exception as exc:
+        print(f"[*] [yt-dlp download] Gagal unduh {video_url[:70]}: {exc}")
+        return None
+
+
+async def _dismiss_tiktok_guest_login_modal(page) -> None:
+    """Tutup otomatis popup 'Log in' pada mode tamu TikTok tanpa meminta login akun."""
+    close_sels = (
+        '[data-e2e="modal-close-inner-button"]',
+        'button[aria-label="Close"]',
+        'div[role="dialog"] button:has-text("Close")',
+        'button:has-text("Continue as guest")',
+    )
+    for sel in close_sels:
+        try:
+            btn = page.locator(sel).first
+            if await btn.count() > 0 and await btn.is_visible():
+                await btn.click(timeout=2500)
+                await page.wait_for_timeout(500)
+                return
+        except Exception:
+            continue
+    try:
+        await page.keyboard.press("Escape")
+    except Exception:
+        pass
+
+
+async def _discover_tiktok_urls_via_guest_chrome(keyword: str, max_urls: int = 8) -> list[str]:
+    """Jalur Cadangan (Hanya jika Web Search 0 URL): buka pencarian Bing/TikTok Guest Mode di Chrome tanpa login."""
+    cdp_url = ensure_tiktok_chrome_running()
+    pw = browser = None
+    urls: list[str] = []
+    try:
+        pw, browser, page = await connect_tiktok_cdp_stealth(cdp_url, silent=False)
+        # Coba Bing di Chrome guest dulu (tidak pernah minta login TikTok)
+        bing_q = quote(f"site:tiktok.com/*/video {keyword} review")
+        await page.goto(f"https://www.bing.com/search?q={bing_q}", wait_until="domcontentloaded", timeout=25000)
+        await page.wait_for_timeout(2500)
+        urls = _extract_tiktok_video_urls_from_html(await page.content())
+
+        # Jika masih 0, buka TikTok search guest mode & tutup popup login otomatis
+        if not urls:
+            search_url = f"https://www.tiktok.com/search/video?q={quote(f'{keyword} review')}"
+            print(f"[TikTok Scout] [Guest Fallback] Membuka TikTok Guest Mode: {search_url}")
+            await page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+            await page.wait_for_timeout(4000)
+            await _dismiss_tiktok_guest_login_modal(page)
+            dom_rows = await _extract_tiktok_search_dom(page)
+            urls = [r["video_url"] for r in dom_rows if r.get("video_url")]
+    except Exception as exc:
+        print(f"[*] [Guest Fallback] Gagal ambil URL cadangan: {exc}")
+    finally:
+        await detach_tiktok_cdp_stealth(pw, browser)
+    return urls[:max_urls]
+
+
 async def run_discover_trend(
     keyword: str,
     product_category: str = "",
@@ -888,99 +1127,69 @@ async def run_discover_trend(
         IN_FLIGHT_KEYWORDS.add(norm_kw)
         RECENT_DISCOVER_KEYWORDS[norm_kw] = now_ts
 
+    NEEDS_MANUAL_ACTION = False
+    MANUAL_REASON = ""
     ACTIVE_JOB = {
         "task_id": origin_tid,
         "stage": "discover_trend",
         "percent": 15,
-        "detail": f"TikTok Scout: {kw or 'manual URL'} ({cat})",
+        "detail": f"TikTok Scout (No-Login): {kw or 'manual URL'} ({cat})",
     }
     LAST_ACTIVITY_TS = time.time()
-
-    cdp_url = ensure_tiktok_chrome_running()
-    pw = browser = None
     saved_refs: list[dict[str, Any]] = []
 
     try:
-        pw, browser, page = await connect_tiktok_cdp_stealth(cdp_url, silent=False)
         candidates: list[dict[str, Any]] = []
 
         if video_urls:
-            for idx, u in enumerate(video_urls[:limit]):
-                m = re.search(r"/video/(\d+)", u)
-                vid_id = m.group(1) if m else f"manual-{int(time.time())}-{idx}"
-                candidates.append(
-                    {
-                        "video_id": vid_id,
-                        "author": "creator",
-                        "video_url": u.strip(),
-                        "views_count": 0,
-                        "views_text": "Manual",
-                        "likes_count": 0,
-                        "duration": 15,
-                        "caption": kw,
-                        "play_addr": "",
-                    }
-                )
+            raw_urls = [u.strip() for u in video_urls if u and u.strip().startswith("http")][:limit]
+            for u in raw_urls:
+                meta = await asyncio.wait_for(asyncio.to_thread(_probe_tiktok_metadata_ytdlp_sync, u), timeout=28)
+                if meta:
+                    candidates.append(meta)
+                else:
+                    m = re.search(r"/video/(\d+)", u)
+                    candidates.append(
+                        {
+                            "video_id": m.group(1) if m else f"manual-{int(time.time())}",
+                            "author": "creator",
+                            "video_url": u,
+                            "views_count": 0,
+                            "views_text": "Manual",
+                            "likes_count": 0,
+                            "duration": 15,
+                            "caption": kw,
+                        }
+                    )
         else:
-            api_items: list[dict[str, Any]] = []
+            # Jalur Utama 100% Tanpa Login: Web Search (DuckDuckGo/Bing) -> Kurasi Views via yt-dlp
+            found_urls = await asyncio.to_thread(_discover_tiktok_urls_via_web_search, kw, 8)
+            if not found_urls:
+                print(f"[*] Web Search 0 URL untuk '{kw}', mencoba jalur cadangan Guest Mode Chrome...")
+                found_urls = await _discover_tiktok_urls_via_guest_chrome(kw, 8)
 
-            async def _on_resp(resp):
+            probed_list: list[dict[str, Any]] = []
+            for u in found_urls[:6]:
+                if STOP_REQUESTED:
+                    break
                 try:
-                    u = resp.url or ""
-                    if "/api/search/item/full/" in u or "/api/search/general/full/" in u:
-                        data = await resp.json()
-                        api_items.extend(_parse_tiktok_api_items(data))
+                    meta = await asyncio.wait_for(asyncio.to_thread(_probe_tiktok_metadata_ytdlp_sync, u), timeout=25)
                 except Exception:
-                    pass
+                    meta = None
+                if meta:
+                    print(
+                        f"[+] [yt-dlp] @{meta['author']} | {meta['views_text']} views | "
+                        f"{meta['duration']}s | {meta['video_url']}"
+                    )
+                    probed_list.append(meta)
 
-            page.on("response", _on_resp)
-            search_q = quote(f"{kw} review")
-            search_url = f"https://www.tiktok.com/search/video?q={search_q}"
-            print(f"[TikTok Scout] Membuka pencarian: {search_url}")
-            await page.goto(search_url, wait_until="domcontentloaded", timeout=35000)
-            await page.wait_for_timeout(4500)
-
-            # Deteksi CAPTCHA / Login wall
-            if await _detect_tiktok_captcha_or_login(page):
-                NEEDS_MANUAL_ACTION = True
-                MANUAL_REASON = "TikTok meminta verifikasi CAPTCHA/Login di Chrome TikTokScout"
-                print(f"[!] [TikTok Scout] {MANUAL_REASON}. Menunggu penyelesaian manual maks 120 detik...")
-                post_to_muse_bridge(
-                    sender="TikTokScout",
-                    recipient="semua",
-                    task_id=origin_tid,
-                    event_type="TIKTOK_SCOUT_ERROR",
-                    content=(
-                        f"[TIKTOK_SCOUT_ERROR] Pencarian TikTok '{kw}' tertahan CAPTCHA/Login. "
-                        f"Klik 'Buka Chrome TikTok' di Monitor Progres lalu selesaikan verifikasi (tunggu maks 120 dtk)."
-                    ),
-                    metadata={"stage": "captcha_blocked", "keyword": kw, "category": cat},
-                )
-                for _ in range(40):
-                    if STOP_REQUESTED:
-                        break
-                    await page.wait_for_timeout(3000)
-                    if not await _detect_tiktok_captcha_or_login(page):
-                        print("[+] [TikTok Scout] CAPTCHA/Login teratasi! Melanjutkan panen video...")
-                        break
-                NEEDS_MANUAL_ACTION = False
-                MANUAL_REASON = ""
-                if HEADLESS_MODE and BROWSER_STATE == "visible_manual":
-                    set_tiktok_chrome_window_visibility(False)
-
-            # Scroll ringan untuk memicu batch search API / DOM
-            for _ in range(2):
-                await page.evaluate("() => window.scrollBy(0, 700)")
-                await page.wait_for_timeout(1800)
-
-            merged = api_items if api_items else await _extract_tiktok_search_dom(page)
-            # Filter durasi 6-60 detik (jika duration diketahui) & sortir views tertinggi
-            filtered = [c for c in merged if (c.get("duration", 15) == 0 or 6 <= c.get("duration", 15) <= 60)]
+            # Filter durasi 6-60 detik, sortir berdasarkan views_count tertinggi
+            filtered = [c for c in probed_list if (c.get("duration", 15) == 0 or 6 <= c.get("duration", 15) <= 60)]
             if not filtered:
-                filtered = merged
+                filtered = probed_list
             filtered.sort(key=lambda x: int(x.get("views_count") or 0), reverse=True)
             candidates = filtered[:limit]
-            print(f"[TikTok Scout] Terkurasi {len(candidates)} video teratas dari {len(merged)} kandidat untuk '{kw}'.")
+            print(f"[TikTok Scout] Terkurasi {len(candidates)} video paling viral (No-Login) dari {len(probed_list)} kandidat untuk '{kw}'.")
 
         if not candidates:
             post_to_muse_bridge(
@@ -988,7 +1197,10 @@ async def run_discover_trend(
                 recipient="semua",
                 task_id=origin_tid,
                 event_type="TIKTOK_SCOUT_ERROR",
-                content=f"[TIKTOK_SCOUT_ERROR] Tidak ditemukan video review TikTok untuk '{kw}'. Pastikan Chrome TikTokScout sudah login.",
+                content=(
+                    f"[TIKTOK_SCOUT_ERROR] Tidak ditemukan video TikTok publik untuk '{kw}' lewat No-Login Web Discovery. "
+                    f"Coba keyword yang lebih spesifik atau tempel 1 URL TikTok manual di Trend & Prompt Lab."
+                ),
                 metadata={"stage": "no_candidates", "keyword": kw, "category": cat},
             )
             return {"ok": False, "error": "no_candidates", "keyword": kw}
@@ -1002,52 +1214,52 @@ async def run_discover_trend(
                 "task_id": origin_tid,
                 "stage": "extract_and_analyze",
                 "percent": 30 + int((idx / max(1, len(candidates))) * 60),
-                "detail": f"Bedah video {idx}/{len(candidates)}: {vid_id}",
+                "detail": f"Unduh & Bedah {idx}/{len(candidates)}: @{cand.get('author')} ({cand.get('views_text')})",
             }
             ref_dir = CONFIG["references_root"] / slug_kw / vid_id
             ref_dir.mkdir(parents=True, exist_ok=True)
             grid_path = ref_dir / "ref_frames.png"
             thumb_path = ref_dir / "thumb.jpg"
-            tmp_mp4 = ref_dir / "_tmp_clip.mp4"
 
-            print(f"[TikTok Scout] ({idx}/{len(candidates)}) Memproses {cand['video_url']} ({cand['views_text']} views)...")
-            await page.goto(cand["video_url"], wait_until="domcontentloaded", timeout=35000)
-            await page.wait_for_timeout(3500)
+            print(f"[TikTok Scout] ({idx}/{len(candidates)}) Mengunduh via yt-dlp: {cand['video_url']} ({cand['views_text']} views)...")
+            dl_info = None
+            try:
+                dl_info = await asyncio.wait_for(
+                    asyncio.to_thread(inspect_and_download_tiktok_ytdlp, cand["video_url"], ref_dir),
+                    timeout=50,
+                )
+            except Exception as exc_to:
+                print(f"[*] [yt-dlp] Timeout/error unduh {vid_id}: {exc_to}")
 
-            play_url = cand.get("play_addr") or ""
-            if not play_url:
-                try:
-                    play_url = await page.evaluate(
-                        """() => {
-                            const v = document.querySelector('video');
-                            return v ? (v.currentSrc || v.getAttribute('src') || (v.querySelector('source')?.getAttribute('src') || '')) : '';
-                        }"""
-                    )
-                except Exception:
-                    play_url = ""
+            if dl_info:
+                for k in ("author", "views_count", "views_text", "likes_count", "duration", "caption"):
+                    if dl_info.get(k):
+                        cand[k] = dl_info[k]
 
             grid_ok = False
-            if play_url and play_url.startswith("http"):
+            dl_video_path = dl_info.get("video_path") if isinstance(dl_info, dict) else None
+            if dl_video_path and Path(dl_video_path).exists():
+                grid_ok = extract_9_frames_from_mp4(Path(dl_video_path), grid_path, thumb_path)
                 try:
-                    resp = await page.context.request.get(
-                        play_url,
-                        headers={"Referer": "https://www.tiktok.com/"},
-                        timeout=35000,
-                    )
-                    if resp.ok:
-                        raw_mp4 = await resp.body()
-                        if raw_mp4 and len(raw_mp4) > 40_000:
-                            tmp_mp4.write_bytes(raw_mp4)
-                            grid_ok = extract_9_frames_from_mp4(tmp_mp4, grid_path, thumb_path)
-                            try:
-                                tmp_mp4.unlink(missing_ok=True)
-                            except Exception:
-                                pass
-                except Exception as exc_dl:
-                    print(f"[*] Unduh MP4 langsung gagal ({exc_dl}), memakai fallback screenshot <video>...")
+                    Path(dl_video_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
 
+            # Fallback opsional Chrome Guest Mode HANYA jika yt-dlp gagal mengunduh MP4
             if not grid_ok:
-                grid_ok = await capture_9_frames_from_browser_video(page, grid_path, thumb_path)
+                print(f"[*] [Fallback Guest] yt-dlp tidak menghasilkan MP4 untuk {vid_id}, mencoba screenshot <video> mode tamu...")
+                pw = browser = None
+                try:
+                    cdp_url = ensure_tiktok_chrome_running()
+                    pw, browser, page = await connect_tiktok_cdp_stealth(cdp_url, silent=True)
+                    await page.goto(cand["video_url"], wait_until="domcontentloaded", timeout=30000)
+                    await page.wait_for_timeout(3500)
+                    await _dismiss_tiktok_guest_login_modal(page)
+                    grid_ok = await capture_9_frames_from_browser_video(page, grid_path, thumb_path)
+                except Exception as exc_fb:
+                    print(f"[!] Fallback Guest Mode gagal untuk {vid_id}: {exc_fb}")
+                finally:
+                    await detach_tiktok_cdp_stealth(pw, browser)
 
             if not grid_ok:
                 print(f"[!] Gagal mengekstrak ref_frames.png untuk {vid_id}, lewati.")
@@ -1085,7 +1297,6 @@ async def run_discover_trend(
             }
             (ref_dir / "visual_dna.json").write_text(json.dumps(ref_record, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            # Simpan ke tabel referensi via Edge Function /bridge (action: save_viral_reference)
             post_to_muse_bridge(
                 sender="TikTokScout",
                 recipient="Manager",
@@ -1099,7 +1310,7 @@ async def run_discover_trend(
             saved_refs.append(ref_record)
 
         if saved_refs:
-            lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok untuk '{kw}' (Kategori: {cat}):"]
+            lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok (No-Login) untuk '{kw}' (Kategori: {cat}):"]
             for i, r in enumerate(saved_refs, start=1):
                 hook = (r.get("visual_dna") or {}).get("viral_hook_0_3s") or "-"
                 cam = (r.get("visual_dna") or {}).get("camera_lens_feel") or "-"
@@ -1128,7 +1339,6 @@ async def run_discover_trend(
         print(f"[!] [TikTok Scout] Error run_discover_trend: {exc}\n{traceback.format_exc()}")
         return {"ok": False, "error": str(exc)}
     finally:
-        await detach_tiktok_cdp_stealth(pw, browser)
         IN_FLIGHT_KEYWORDS.discard(norm_kw)
         ACTIVE_JOB = None
         LAST_ACTIVITY_TS = time.time()
