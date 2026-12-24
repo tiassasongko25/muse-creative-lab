@@ -17,6 +17,7 @@ import {
   Film,
   Sparkles,
   Search,
+  Flame,
 } from "lucide-react";
 import {
   APP_NAME,
@@ -55,6 +56,7 @@ export default function Sidebar({
   projects,
   alerts,
   monitorCount,
+  trendRefCount = 0,
   unreadMap,
   hasToken,
   onOpenSession,
@@ -229,6 +231,17 @@ export default function Sidebar({
             label="Perlu Approval"
             badge={alerts.length}
             badgeTone={alerts.length > 0 ? "amber" : "neutral"}
+          />
+
+          <NavButton
+            collapsed={collapsed}
+            active={activeView === "trendlab"}
+            onClick={() => onSwitchView("trendlab")}
+            icon={<Flame className="h-4 w-4 shrink-0 text-[#D97706]" />}
+            label="Trend & Prompt Lab"
+            subtitle="TikTok Scout & Visual DNA"
+            badge={trendRefCount}
+            badgeTone={trendRefCount > 0 ? "amber" : "neutral"}
           />
 
           <NavButton

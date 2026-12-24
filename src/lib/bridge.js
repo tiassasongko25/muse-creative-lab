@@ -8,6 +8,7 @@ export const SUPABASE_URL = "https://ixirwysinvevhhrgcida.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_bQNqWf7LxrgDCiv4yAnnYw_dMSTDPJ_";
 export const BRIDGE_URL = `${SUPABASE_URL}/functions/v1/bridge`;
 export const LOCAL_SCOUT_URL = "http://127.0.0.1:8765";
+export const LOCAL_TIKTOK_URL = "http://127.0.0.1:8768";
 
 export const TOKEN_KEY = "bridge_owner_token";
 export const DISMISSED_KEY = "bridge_dismissed_alerts_v3";
@@ -1348,10 +1349,11 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
   const nowStr = formatDateTimeWIB(new Date().toISOString());
   const scopeLabel = taskIdFilter ? `Task #${taskIdFilter}` : "Semua Aktivitas Terbaru";
 
-  const [scoutHealth, flowHealth, museHealth, dbTasksRes] = await Promise.all([
+  const [scoutHealth, flowHealth, museHealth, tiktokHealth, dbTasksRes] = await Promise.all([
     probeWorkerHealth("Shopee Scout (:8765)", LOCAL_SCOUT_URL),
     probeWorkerHealth("Flow Studio (:8766)", LOCAL_FLOW_URL),
     probeWorkerHealth("Muse Wake Watcher (:8767)", MUSE_WATCHER_URL),
+    probeWorkerHealth("TikTok Scout (:8768)", LOCAL_TIKTOK_URL),
     supabase
       .from("tasks")
       .select("task_id, status, last_event, updated_at")
@@ -1418,6 +1420,7 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
     `- ${scoutHealth.name}: **${scoutHealth.online ? "ONLINE" : "OFFLINE"}** (${scoutHealth.detail})`,
     `- ${flowHealth.name}: **${flowHealth.online ? "ONLINE" : "OFFLINE"}** (${flowHealth.detail})`,
     `- ${museHealth.name}: **${museHealth.online ? "ONLINE" : "OFFLINE"}** (${museHealth.detail})`,
+    `- ${tiktokHealth.name}: **${tiktokHealth.online ? "ONLINE" : "OFFLINE"}** (${tiktokHealth.detail})`,
     "",
     "## 2. Status Tabel Tasks & Durasi Tahapan",
     ...(taskLines.length > 0
@@ -1562,10 +1565,11 @@ export async function fetchAllLocalWorkersHealth() {
     }
   };
 
-  const [scout, flow, muse] = await Promise.all([
+  const [scout, flow, muse, tiktok] = await Promise.all([
     probe("scout", "Shopee Scout (:8765)", LOCAL_SCOUT_URL),
     probe("flow", "Flow Studio (:8766)", LOCAL_FLOW_URL),
     probe("muse", "Muse Wake Watcher (:8767)", MUSE_WATCHER_URL),
+    probe("tiktok", "TikTok Scout (:8768)", LOCAL_TIKTOK_URL),
   ]);
 
   const manualAlerts = [];
@@ -1587,6 +1591,15 @@ export async function fetchAllLocalWorkersHealth() {
       reason: flow.manual_reason || "Perlu verifikasi manual di Chrome FlowStudio",
     });
   }
+  if (tiktok.online && tiktok.needs_manual_action) {
+    manualAlerts.push({
+      id: "tiktok-manual",
+      workerName: "TikTok Scout",
+      url: LOCAL_TIKTOK_URL,
+      role: null,
+      reason: tiktok.manual_reason || "TikTok meminta verifikasi CAPTCHA/Login di Chrome TikTokScout",
+    });
+  }
   if (muse.online && muse.data?.agents && typeof muse.data.agents === "object") {
     Object.entries(muse.data.agents).forEach(([role, info]) => {
       if (info?.status === "needs_login") {
@@ -1601,8 +1614,8 @@ export async function fetchAllLocalWorkersHealth() {
     });
   }
 
-  const onlineCount = [scout, flow, muse].filter((w) => w.online).length;
-  return { scout, flow, muse, onlineCount, totalCount: 3, manualAlerts };
+  const onlineCount = [scout, flow, muse, tiktok].filter((w) => w.online).length;
+  return { scout, flow, muse, tiktok, onlineCount, totalCount: 4, manualAlerts };
 }
 
 export function openWorkerLogStream(baseUrl, onEntry, onError) {
@@ -1713,12 +1726,13 @@ export async function emergencyStopAllAgents() {
     }
   };
 
-  const [bridgeRes, tasksRes, scoutStop, flowStop, museStop] = await Promise.all([
+  const [bridgeRes, tasksRes, scoutStop, flowStop, museStop, tiktokStop] = await Promise.all([
     postBridgeMessage("semua", stopBody, null),
     cancelPendingTasks(),
     callLocalStop(LOCAL_SCOUT_URL),
     callLocalStop(LOCAL_FLOW_URL),
     callLocalStop(MUSE_WATCHER_URL),
+    callLocalStop(LOCAL_TIKTOK_URL),
   ]);
 
   return {
@@ -1728,5 +1742,172 @@ export async function emergencyStopAllAgents() {
     scout: scoutStop,
     flow: flowStop,
     muse: museStop,
+    tiktok: tiktokStop,
   };
+}
+
+export async function checkTikTokScoutHealth() {
+  try {
+    const res = await fetch(`${LOCAL_TIKTOK_URL}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return { online: false, data: null };
+    const data = await res.json().catch(() => ({}));
+    return { online: true, data };
+  } catch {
+    return { online: false, data: null };
+  }
+}
+
+export async function triggerTikTokScout({
+  keyword = "",
+  productCategory = "",
+  maxVideos = 2,
+  taskId = "general",
+  videoUrls = [],
+  postMessage = null,
+}) {
+  const cleanKw = String(keyword || "").trim();
+  const cleanUrls = Array.isArray(videoUrls) ? videoUrls.map((u) => String(u).trim()).filter(Boolean) : [];
+  const cleanTid = isProjectTaskId(taskId) ? taskId.trim() : "general";
+
+  if (!cleanKw && cleanUrls.length === 0) {
+    return { ok: false, error: "Masukkan keyword produk atau URL video TikTok terlebih dahulu." };
+  }
+
+  try {
+    const res = await fetch(`${LOCAL_TIKTOK_URL}/discover-trend`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        keyword: cleanKw,
+        product_category: productCategory || "",
+        max_videos: Math.max(1, Math.min(5, Number(maxVideos) || 2)),
+        task_id: cleanTid,
+        video_urls: cleanUrls,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, mode: "local", ...data };
+    }
+  } catch {
+    // Fallback kirim perintah ke Supabase agar worker PC lokal mengambilnya
+  }
+
+  const tagBody = `[SCOUT-TIKTOK: ${cleanKw || cleanUrls[0]}]${productCategory ? ` [KATEGORI: ${productCategory}]` : ""}`;
+  const senderFn = typeof postMessage === "function" ? postMessage : postBridgeMessage;
+  const fallbackRes = await senderFn("RnD", tagBody, cleanTid === "general" ? null : cleanTid);
+  if (fallbackRes?.ok) {
+    return { ok: true, mode: "bridge_fallback", id: fallbackRes.id };
+  }
+  return {
+    ok: false,
+    needToken: Boolean(fallbackRes?.needToken),
+    error: fallbackRes?.error || "Worker TikTok Scout (:8768) offline & fallback Supabase gagal.",
+  };
+}
+
+export async function triggerTikTokBatchScout(presets = [], taskId = "general") {
+  try {
+    const res = await fetch(`${LOCAL_TIKTOK_URL}/batch-scout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ presets, task_id: taskId }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return { ok: true, ...data };
+    return { ok: false, error: data?.error || `HTTP ${res.status}` };
+  } catch {
+    return {
+      ok: false,
+      error: "Worker TikTok Scout (:8768) offline. Jalankan start-background-studio.vbs di PC lokal.",
+    };
+  }
+}
+
+export async function fetchViralReferences({ category = "", keyword = "", goldOnly = false, limit = 40 } = {}) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  const qs = new URLSearchParams();
+  if (category && category !== "all") qs.set("category", category);
+  if (keyword && keyword.trim()) qs.set("keyword", keyword.trim());
+  if (goldOnly) qs.set("gold_only", "true");
+  qs.set("limit", String(limit));
+
+  if (token) {
+    try {
+      const res = await fetch(`${BRIDGE_URL}/references?${qs.toString()}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        return { ok: true, references: Array.isArray(data?.references) ? data.references : [] };
+      }
+    } catch {
+      // fallback baca langsung via supabase anon client
+    }
+  }
+
+  try {
+    let q = supabase
+      .from("viral_prompt_references")
+      .select("*")
+      .order("is_gold", { ascending: false })
+      .order("views_count", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (category && category !== "all") q = q.eq("product_category", category);
+    if (goldOnly) q = q.eq("is_gold", true);
+    if (keyword && keyword.trim()) q = q.ilike("keyword", `%${keyword.trim()}%`);
+    const { data, error } = await q;
+    if (error) return { ok: false, error: error.message, references: [] };
+    return { ok: true, references: data || [] };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Gagal memuat referensi.", references: [] };
+  }
+}
+
+export async function toggleGoldReference(id, isGold, ownerNotes = undefined) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return { ok: false, needToken: true, error: `Simpan Token ${OWNER_DISPLAY_NAME} dulu.` };
+  }
+  const payload = { action: "toggle_gold_reference", id, is_gold: Boolean(isGold) };
+  if (typeof ownerNotes === "string") payload.owner_notes = ownerNotes;
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, ...data };
+  } catch {
+    return { ok: false, error: "Gagal mengubah status Gold Reference." };
+  }
+}
+
+export async function deleteViralReference(id) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return { ok: false, needToken: true, error: `Simpan Token ${OWNER_DISPLAY_NAME} dulu.` };
+  }
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_viral_reference", id }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, ...data };
+  } catch {
+    return { ok: false, error: "Gagal menghapus referensi." };
+  }
 }

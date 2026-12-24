@@ -38,6 +38,7 @@ import HomeView from "./components/HomeView";
 import ChatView from "./components/ChatView";
 import MonitorView from "./components/MonitorView";
 import AutopilotView from "./components/AutopilotView";
+import TrendLabView from "./components/TrendLabView";
 import { SessionModal, NewProjectModal, ImageLightboxModal } from "./components/Modals";
 
 const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
@@ -101,6 +102,7 @@ export default function App() {
   const [manualBannerBusy, setManualBannerBusy] = useState(false);
   const [pendingProposal, setPendingProposal] = useState(null);
   const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
+  const [trendRefCount, setTrendRefCount] = useState(0);
 
   const notifiedKeysRef = useRef(new Set());
   const initialLoadDoneRef = useRef(false);
@@ -641,6 +643,8 @@ export default function App() {
   const activeBgJobLabel = useMemo(() => {
     const fJob = workersHealth?.flow?.active_job;
     if (fJob) return `Flow: ${fJob.stage || "Render"} ${fJob.percent ? `${fJob.percent}%` : ""}`.trim();
+    const tJob = workersHealth?.tiktok?.active_job;
+    if (tJob) return `TikTok: ${tJob.stage || "Scout"} ${tJob.percent ? `${tJob.percent}%` : ""}`.trim();
     const sJob = workersHealth?.scout?.active_job;
     if (sJob) return `Shopee: ${sJob.stage || "Scout"} ${sJob.percent ? `${sJob.percent}%` : ""}`.trim();
     return "";
@@ -734,6 +738,7 @@ export default function App() {
         projects={projects}
         alerts={alerts}
         monitorCount={monitorCount}
+        trendRefCount={trendRefCount}
         unreadMap={unreadMap}
         hasToken={hasToken}
         onOpenSession={() => setSessionModalOpen(true)}
@@ -769,7 +774,7 @@ export default function App() {
                 }`}
               />
               <span>
-                {activeBgJobLabel || `Studio BG: ${workersHealth?.onlineCount || 0}/3`}
+                {activeBgJobLabel || `Studio BG: ${workersHealth?.onlineCount || 0}/${workersHealth?.totalCount || 4}`}
               </span>
             </button>
           </div>
@@ -970,6 +975,15 @@ export default function App() {
               onDismissAlert={handleDismissAlert}
               workersHealth={workersHealth}
               onRefreshWorkersHealth={refreshWorkersHealth}
+            />
+          )}
+          {activeView === "trendlab" && (
+            <TrendLabView
+              workersHealth={workersHealth}
+              onRefreshWorkersHealth={refreshWorkersHealth}
+              onPreviewImage={setLightboxItem}
+              onReferencesCountChange={setTrendRefCount}
+              onNeedToken={() => setSessionModalOpen(true)}
             />
           )}
           {activeView === "autopilot" && (

@@ -69,12 +69,19 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildRoleGuidance(role: string, projectType: string): string {
+function buildRoleGuidance(
+  role: string,
+  projectType: string,
+  hasAdaptiveRefs = false,
+): string {
   const r = (role || "").trim().toLowerCase();
   const pt = (projectType || "affiliate").trim().toLowerCase();
+  const refHint = hasAdaptiveRefs
+    ? " PRIORITAS VISUAL: adaptive_visual_references tersedia — jadikan Visual DNA TikTok viral (lensa kamera, arah lighting, tekstur realistis, ritme gerak, anti_animation_cues) sebagai acuan UTAMA, lebih prioritas daripada template statis lama."
+    : "";
 
   if (pt === "general") {
-    return "Mode brainstorming #general: jawab singkat sesuai jobdesc, jangan otomatis membuat task; ajukan [USUL-TASK] bila ide siap diproduksi.";
+    return `Mode brainstorming #general: jawab singkat sesuai jobdesc, jangan otomatis membuat task; ajukan [USUL-TASK] bila ide siap diproduksi.${refHint}`;
   }
 
   const modeHint =
@@ -82,21 +89,31 @@ function buildRoleGuidance(role: string, projectType: string): string {
       ? "Mode ANIMATION (3D Pixar/CGI, 60fps, tanpa #affiliate dan tanpa gaya iPhone/vlog)."
       : pt === "short"
         ? "Mode SHORT (drama komedi keluarga 9:16 raw iPhone 18 Pro, dukung multi-cast, produk opsional jika endorse)."
-        : "Mode AFFILIATE (UGC 9:16 raw iPhone 18 Pro, wajib #affiliate, klaim wajib sesuai data Shopee).";
+        : "Mode AFFILIATE (UGC 9:16 dokumenter smartphone mentah 26mm, wajib #affiliate, klaim wajib sesuai data Shopee).";
 
   if (r === "manager") {
-    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.`;
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
   }
   if (r === "rnd") {
-    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>] atau [RUN_SHOPEE_SCOUT], susun angle & 3 hook berbasis fakta.`;
+    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle & 3 hook berbasis fakta.${refHint}`;
   }
   if (r === "eksekusi") {
-    return `${modeHint} Eksekusi: susun naskah VO + Storyboard 9:16 + Prompt Google Flow langsung di chat (jangan pakai 'clean white background' jika ENVIRONMENT berupa ruangan stok), kirim ke QA.`;
+    return `${modeHint} Eksekusi: susun naskah VO + Storyboard 9:16 + Prompt Google Flow langsung di chat (jangan pakai 'clean white background' jika ENVIRONMENT berupa ruangan stok), kirim ke QA.${refHint}`;
   }
   if (r === "qa") {
-    return `${modeHint} QA: audit kelayakan produk, retensi 3 detik pertama, konsistensi aset, dan kepatuhan klaim/hashtag sebelum mengembalikan ke Manager.`;
+    return `${modeHint} QA: audit kelayakan produk, retensi 3 detik pertama, konsistensi aset, dan kepatuhan klaim/hashtag sebelum mengembalikan ke Manager.${refHint}`;
   }
-  return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.`;
+  return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.${refHint}`;
+}
+
+function detectCategoryFromProductName(text: string): string {
+  const low = String(text || "").toLowerCase();
+  if (/sepatu|sandal|sneaker|loafer|boots|heels|footwear|selop/.test(low)) return "footwear";
+  if (/baju|kaos|kemeja|celana|dress|gamis|hijab|jaket|hoodie|rok|blouse|cardigan|tas|dompet|fashion/.test(low)) return "fashion";
+  if (/serum|sunscreen|skincare|toner|moisturizer|lip|cushion|parfum|sabun|facial|cream/.test(low)) return "skincare";
+  if (/tws|earbuds|powerbank|charger|kabel|hp|casing|tripod|mic|smartwatch|gadget|lampu/.test(low)) return "gadget";
+  if (/tumbler|botol|panci|wajan|blender|rak|sprei|bantal|dapur|home|vacuum|kipas/.test(low)) return "home_living";
+  return "general";
 }
 
 function hasValidQaApprovedProductsPayload(
@@ -410,6 +427,42 @@ Deno.serve(async (req) => {
     });
   }
 
+  // 1b) Route Bank Memori Referensi Visual Viral (public.viral_prompt_references)
+  if (req.method === "GET" && path.endsWith("/references")) {
+    const catParam = (urlObj.searchParams.get("category") ?? "").trim().toLowerCase();
+    const kwParam = (urlObj.searchParams.get("keyword") ?? "").trim();
+    const goldOnly = urlObj.searchParams.get("gold_only") === "true";
+    const limitParam = Math.max(1, Math.min(100, Number(urlObj.searchParams.get("limit") ?? 20) || 20));
+
+    try {
+      let query = supabase
+        .from("viral_prompt_references")
+        .select("*")
+        .order("is_gold", { ascending: false })
+        .order("views_count", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(limitParam);
+
+      if (catParam && catParam !== "all") {
+        query = query.eq("product_category", catParam);
+      }
+      if (goldOnly) {
+        query = query.eq("is_gold", true);
+      }
+      if (kwParam) {
+        query = query.or(`keyword.ilike.%${kwParam}%,caption.ilike.%${kwParam}%,creator_handle.ilike.%${kwParam}%`);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        return json({ ok: false, error: error.message, references: [] }, 500);
+      }
+      return json({ ok: true, references: data ?? [] });
+    } catch (err) {
+      return json({ ok: false, error: String(err), references: [] }, 500);
+    }
+  }
+
   if (req.method === "GET" && path.endsWith("/context")) {
     // Jika hibernasi global aktif & pemanggil adalah agen (bukan Owner), langsung kembalikan respons super ringkas
     if (!isOwnerCaller) {
@@ -689,6 +742,60 @@ Deno.serve(async (req) => {
 
     const effectiveRole = roleParam || (member ? member.name : "service");
 
+    // Injeksi Memori Visual Adaptif TikTok untuk proyek affiliate atau saat produk tersedia
+    let adaptiveVisualReferences: Array<Record<string, unknown>> = [];
+    if (taskInfo.project_type === "affiliate" || selectedProduct) {
+      try {
+        const prodNameForCat = String(selectedProduct?.name || taskInfo.context_summary || "");
+        const targetCat = detectCategoryFromProductName(prodNameForCat);
+        const { data: refRows } = await supabase
+          .from("viral_prompt_references")
+          .select("id, task_id, keyword, product_category, views_count, views_text, creator_handle, is_gold, visual_dna, prompt_blueprint, anti_animation_cues, created_at")
+          .order("is_gold", { ascending: false })
+          .order("views_count", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(25);
+
+        if (Array.isArray(refRows) && refRows.length > 0) {
+          const kwTokens = prodNameForCat
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2);
+
+          const scored = refRows.map((row: Record<string, unknown>) => {
+            let score = 0;
+            if (!isGeneral && String(row.task_id || "") === queryTaskId) score += 1000;
+            const rowCat = String(row.product_category || "").toLowerCase();
+            if (row.is_gold === true && rowCat === targetCat) score += 500;
+            else if (row.is_gold === true) score += 250;
+            if (rowCat === targetCat) score += 150;
+            const rowKw = String(row.keyword || "").toLowerCase();
+            for (const tk of kwTokens) {
+              if (rowKw.includes(tk)) score += 40;
+            }
+            score += Math.min(100, Number(row.views_count || 0) / 50000);
+            return { row, score };
+          });
+
+          scored.sort((a, b) => b.score - a.score);
+          adaptiveVisualReferences = scored.slice(0, 3).map(({ row }) => ({
+            keyword: String(row.keyword || ""),
+            views_text: String(row.views_text || ""),
+            creator_handle: String(row.creator_handle || ""),
+            is_gold: Boolean(row.is_gold),
+            visual_dna: row.visual_dna ?? {},
+            prompt_blueprint: row.prompt_blueprint ?? {},
+            anti_animation_cues: Array.isArray(row.anti_animation_cues)
+              ? row.anti_animation_cues
+              : [],
+          }));
+        }
+      } catch {
+        // abaikan jika tabel viral_prompt_references belum dibuat
+      }
+    }
+
     return json({
       ok: true,
       role: effectiveRole,
@@ -696,8 +803,13 @@ Deno.serve(async (req) => {
       selected_product: selectedProduct,
       latest_product_summary: latestProductSummary,
       available_assets: availableAssets,
+      adaptive_visual_references: adaptiveVisualReferences,
       recent_messages: filteredMsgs,
-      role_guidance: buildRoleGuidance(effectiveRole, taskInfo.project_type),
+      role_guidance: buildRoleGuidance(
+        effectiveRole,
+        taskInfo.project_type,
+        adaptiveVisualReferences.length > 0,
+      ),
     });
   }
 
@@ -796,6 +908,93 @@ Deno.serve(async (req) => {
 
   if (isPostRoute) {
     const payload = await req.json().catch(() => ({}));
+
+    // Endpoint khusus simpan/ubah/hapus Bank Memori Visual Adaptif (public.viral_prompt_references)
+    if (payload.action === "save_viral_reference") {
+      const refObj =
+        payload.reference && typeof payload.reference === "object"
+          ? (payload.reference as Record<string, unknown>)
+          : (payload as Record<string, unknown>);
+      const videoId = String(refObj.video_id || "").trim();
+      const rowData = {
+        task_id: sanitizeTaskId(String(refObj.task_id ?? payload.task_id ?? "")) ?? null,
+        platform: String(refObj.platform || "tiktok").trim(),
+        video_id: videoId || `vid-${Date.now()}`,
+        video_url: String(refObj.video_url || "").trim(),
+        keyword: String(refObj.keyword || "").trim(),
+        product_category: String(refObj.product_category || "general").trim().toLowerCase(),
+        creator_handle: String(refObj.creator_handle || refObj.author || "").trim(),
+        views_count: Number(refObj.views_count || 0),
+        views_text: String(refObj.views_text || "").trim(),
+        likes_count: Number(refObj.likes_count || 0),
+        duration_sec: Number(refObj.duration_sec ?? refObj.duration ?? 0),
+        caption: String(refObj.caption || "").slice(0, 1000),
+        thumb_url: String(refObj.thumb_url || "").trim(),
+        contact_sheet_url: String(refObj.contact_sheet_url || "").trim(),
+        visual_dna: refObj.visual_dna && typeof refObj.visual_dna === "object" ? refObj.visual_dna : {},
+        prompt_blueprint:
+          refObj.prompt_blueprint && typeof refObj.prompt_blueprint === "object"
+            ? refObj.prompt_blueprint
+            : {},
+        anti_animation_cues: Array.isArray(refObj.anti_animation_cues)
+          ? refObj.anti_animation_cues
+          : [],
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data: savedRow, error: saveErr } = await supabase
+        .from("viral_prompt_references")
+        .upsert(rowData, { onConflict: "video_id" })
+        .select("*")
+        .maybeSingle();
+
+      if (saveErr) {
+        // Fallback insert biasa bila unique constraint video_id belum ada
+        const fb = await supabase
+          .from("viral_prompt_references")
+          .insert(rowData)
+          .select("*")
+          .maybeSingle();
+        if (fb.error) {
+          return json({ ok: false, error: fb.error.message }, 500);
+        }
+        return json({ ok: true, reference: fb.data });
+      }
+      return json({ ok: true, reference: savedRow });
+    }
+
+    if (payload.action === "toggle_gold_reference") {
+      if (!isOwnerCaller) {
+        return json({ ok: false, error: "Hanya Owner yang dapat mengubah Gold Reference." }, 403);
+      }
+      const refId = payload.id;
+      if (!refId) return json({ ok: false, error: "id referensi wajib diisi" }, 400);
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (typeof payload.is_gold === "boolean") patch.is_gold = payload.is_gold;
+      if (typeof payload.owner_notes === "string") patch.owner_notes = payload.owner_notes.trim();
+      const { data: updated, error: updErr } = await supabase
+        .from("viral_prompt_references")
+        .update(patch)
+        .eq("id", refId)
+        .select("*")
+        .maybeSingle();
+      if (updErr) return json({ ok: false, error: updErr.message }, 500);
+      return json({ ok: true, reference: updated });
+    }
+
+    if (payload.action === "delete_viral_reference") {
+      if (!isOwnerCaller) {
+        return json({ ok: false, error: "Hanya Owner yang dapat menghapus referensi." }, 403);
+      }
+      const refId = payload.id;
+      if (!refId) return json({ ok: false, error: "id referensi wajib diisi" }, 400);
+      const { error: delErr } = await supabase
+        .from("viral_prompt_references")
+        .delete()
+        .eq("id", refId);
+      if (delErr) return json({ ok: false, error: delErr.message }, 500);
+      return json({ ok: true, deleted_id: refId });
+    }
 
     // Endpoint khusus simpan/ubah metadata folder project_type di public.tasks
     if (payload.action === "upsert_task") {

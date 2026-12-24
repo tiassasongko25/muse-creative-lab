@@ -22,6 +22,7 @@ import {
   Clapperboard,
   Activity,
   Lock,
+  Flame,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -37,6 +38,7 @@ import {
   triggerQaApproveEnrich,
   triggerGenerateAsset,
   triggerFlowStudioPipeline,
+  triggerTikTokScout,
 } from "../lib/bridge";
 import {
   ACCEPT_ATTR,
@@ -824,6 +826,29 @@ export default function ChatView({
                 </button>
                 <button
                   type="button"
+                  onClick={async () => {
+                    const kw = window.prompt("Masukkan keyword produk untuk Scout TikTok viral:", "");
+                    if (!kw || !kw.trim()) return;
+                    setSendFeedback(`Menjalankan TikTok Scout untuk "${kw.trim()}"...`);
+                    const res = await triggerTikTokScout({
+                      keyword: kw.trim(),
+                      maxVideos: 2,
+                      taskId: "general",
+                      postMessage: onSendMessage,
+                    });
+                    setSendFeedback(
+                      res.ok
+                        ? `TikTok Scout dipicu untuk "${kw.trim()}" (${res.mode === "bridge_fallback" ? "via antrean Supabase" : "worker :8768"}).`
+                        : res.error || "Gagal memicu TikTok Scout."
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/50 bg-[#FFFBEB] px-2 py-0.5 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+                >
+                  <Flame className="h-3 w-3 text-[#D97706]" />
+                  <span>Scout TikTok</span>
+                </button>
+                <button
+                  type="button"
                   disabled={sending}
                   onClick={handleQuickCheckTelemetry}
                   className="inline-flex items-center gap-1 rounded border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-semibold text-[#33312D] hover:bg-[#ECE9E2]"
@@ -942,6 +967,31 @@ export default function ChatView({
                 >
                   <ShoppingBag className="h-3 w-3" />
                   <span>Scout Terlaris</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const defaultKw = (projectObj?.topicLabel || projectObj?.titleSnippet || "").slice(0, 60);
+                    const kw = window.prompt("Keyword produk untuk Scout TikTok viral:", defaultKw);
+                    if (!kw || !kw.trim()) return;
+                    setSendFeedback(`Menjalankan TikTok Scout untuk "${kw.trim()}"...`);
+                    const res = await triggerTikTokScout({
+                      keyword: kw.trim(),
+                      maxVideos: 2,
+                      taskId: projectObj?.id || "general",
+                      postMessage: onSendMessage,
+                    });
+                    setSendFeedback(
+                      res.ok
+                        ? `TikTok Scout dipicu untuk "${kw.trim()}" (${res.mode === "bridge_fallback" ? "via antrean Supabase" : "worker :8768"}).`
+                        : res.error || "Gagal memicu TikTok Scout."
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/50 bg-[#FFFBEB] px-2 py-0.5 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
+                >
+                  <Flame className="h-3 w-3 text-[#D97706]" />
+                  <span>Scout TikTok</span>
                 </button>
 
                 <button

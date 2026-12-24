@@ -907,7 +907,16 @@ export default function MessageBubble({
   const structured = extractStructuredMessage(m);
   const isGeneralTask = !m.task_id || String(m.task_id).trim().toLowerCase() === "general";
   const isScoutResult = /^\[HASIL-(SHOPEE|URL)\b/i.test(rawTrimmed);
-  const isScoutError = /SHOPEE_SCOUT_ERROR/i.test(rawTrimmed) || structured.meta?.stage === "SCOUT_ERROR";
+  const isScoutError =
+    /SHOPEE_SCOUT_ERROR|TIKTOK_SCOUT_ERROR/i.test(rawTrimmed) ||
+    structured.meta?.stage === "SCOUT_ERROR" ||
+    structured.meta?.stage === "captcha_blocked";
+  const isTikTokTrendReady =
+    /TIKTOK_TREND_READY/i.test(rawTrimmed) ||
+    Array.isArray(structured.meta?.references);
+  const tiktokTrendRefs = isTikTokTrendReady && Array.isArray(structured.meta?.references)
+    ? structured.meta.references
+    : [];
   const isCandidatesReady =
     /SHOPEE_CANDIDATES_READY|SHOPEE_SCOUT_CANDIDATES/i.test(rawTrimmed) ||
     Array.isArray(structured.meta?.candidates);
@@ -990,6 +999,68 @@ export default function MessageBubble({
           rawBody={m.body}
           onPreviewImage={onPreviewImage}
         />
+      )}
+      {tiktokTrendRefs.length > 0 && (
+        <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {tiktokTrendRefs.map((ref, idx) => {
+            const dna = ref?.visual_dna && typeof ref.visual_dna === "object" ? ref.visual_dna : {};
+            const cues = Array.isArray(ref?.anti_animation_cues) ? ref.anti_animation_cues : [];
+            return (
+              <div
+                key={ref?.video_id || idx}
+                className="flex gap-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFDF7] p-2.5"
+              >
+                {(ref?.thumb_url || ref?.contact_sheet_url) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewImage &&
+                      onPreviewImage({
+                        url: ref.contact_sheet_url || ref.thumb_url,
+                        title: `TikTok Contact Sheet — ${ref.keyword || ref.video_id}`,
+                      })
+                    }
+                    className="relative h-24 w-16 shrink-0 overflow-hidden rounded-lg border border-[#E4E1DA] bg-black"
+                  >
+                    <img
+                      src={ref.thumb_url || ref.contact_sheet_url}
+                      alt={ref.keyword || "TikTok Ref"}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[9px] font-bold text-white">
+                      3x3 Grid
+                    </span>
+                  </button>
+                )}
+                <div className="min-w-0 flex-1 text-[11px] text-[#33312D]">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E]">
+                      {ref?.views_text || "Viral"}
+                    </span>
+                    {ref?.author && (
+                      <span className="truncate font-semibold text-[#1A1917]">@{ref.author}</span>
+                    )}
+                  </div>
+                  {dna.camera_lens_feel && (
+                    <p className="mt-1 line-clamp-2">
+                      <strong>Lensa:</strong> {dna.camera_lens_feel}
+                    </p>
+                  )}
+                  {dna.viral_hook_0_3s && (
+                    <p className="mt-0.5 line-clamp-2">
+                      <strong>Hook 0-3s:</strong> {dna.viral_hook_0_3s}
+                    </p>
+                  )}
+                  {cues.length > 0 && (
+                    <p className="mt-0.5 line-clamp-2 text-[10px] text-[#5E5A53]">
+                      <strong>Anti-Animasi:</strong> {cues.slice(0, 2).join(" • ")}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
       {structured.rawJsonText && (
         <details className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] px-2.5 py-1.5">

@@ -24,6 +24,7 @@ import {
   LOCAL_SCOUT_URL,
   LOCAL_FLOW_URL,
   MUSE_WATCHER_URL,
+  LOCAL_TIKTOK_URL,
   formatDisplayName,
   formatTimeWIB,
   formatDateTimeWIB,
@@ -129,6 +130,9 @@ export default function MonitorView({
     if (workersHealth?.muse?.online) {
       cleanups.push(openWorkerLogStream(MUSE_WATCHER_URL, pushLog));
     }
+    if (workersHealth?.tiktok?.online) {
+      cleanups.push(openWorkerLogStream(LOCAL_TIKTOK_URL, pushLog));
+    }
 
     return () => {
       cleanups.forEach((fn) => {
@@ -144,6 +148,7 @@ export default function MonitorView({
     workersHealth?.scout?.online,
     workersHealth?.flow?.online,
     workersHealth?.muse?.online,
+    workersHealth?.tiktok?.online,
   ]);
 
   useEffect(() => {
@@ -412,7 +417,7 @@ export default function MonitorView({
                           : "bg-[#F1EFE9] text-[#5E5A53]"
                       }`}
                     >
-                      {workersHealth?.onlineCount || 0}/3 Worker Online
+                      {workersHealth?.onlineCount || 0}/{workersHealth?.totalCount || 4} Worker Online
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-[#5E5A53]">
@@ -429,8 +434,8 @@ export default function MonitorView({
                 </button>
               </div>
 
-              {/* 3 Worker Cards */}
-              <div className="mb-4 grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+              {/* 4 Worker Cards */}
+              <div className="mb-4 grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
                 {/* Card 1: Shopee Scout (:8765) */}
                 {(() => {
                   const w = workersHealth?.scout;
@@ -652,6 +657,82 @@ export default function MonitorView({
                     </div>
                   );
                 })()}
+
+                {/* Card 4: TikTok Scout (:8768) */}
+                {(() => {
+                  const w = workersHealth?.tiktok;
+                  const online = Boolean(w?.online);
+                  const bState = formatBrowserStateLabel(w?.browser_state);
+                  const job = w?.active_job;
+                  const isVisible = w?.browser_state === "visible_manual";
+                  return (
+                    <div className="flex flex-col justify-between rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-3.5">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-xs font-bold text-[#1A1917]">TikTok Scout (:8768)</strong>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              online ? "bg-[#EDF5F1] text-[#1E6B52]" : "bg-[#FEE2E2] text-[#991B1B]"
+                            }`}
+                          >
+                            {online ? "ONLINE" : "OFFLINE"}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${bState.cls}`}>
+                            {bState.text}
+                          </span>
+                          {w?.needs_manual_action && (
+                            <span className="inline-flex items-center gap-1 rounded bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#78350F]">
+                              <AlertTriangle className="h-3 w-3" />
+                              <span>{w.manual_reason || "CAPTCHA/Login TikTok"}</span>
+                            </span>
+                          )}
+                        </div>
+                        {job && (
+                          <div className="mt-2.5">
+                            <div className="mb-1 flex items-center justify-between text-[11px] text-[#33312D]">
+                              <span className="truncate font-medium">{job.detail || job.stage}</span>
+                              <span className="font-mono font-semibold">{job.percent ?? 40}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                              <div
+                                className="h-full rounded-full bg-[#D97706] transition-all"
+                                style={{ width: `${Math.min(100, Math.max(10, Number(job.percent || 40)))}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2">
+                        <button
+                          type="button"
+                          disabled={!online}
+                          onClick={() => openPeekModal("TikTok Scout (:8768)", LOCAL_TIKTOK_URL, null)}
+                          className="inline-flex items-center gap-1 rounded border border-[#E4E1DA] bg-white px-2 py-1 text-[11px] font-medium text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-40"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>Intip Screenshot</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!online || Boolean(workerActionBusy)}
+                          onClick={() =>
+                            handleBrowserAction(
+                              "tiktok",
+                              LOCAL_TIKTOK_URL,
+                              isVisible ? "hide-browser" : "show-browser"
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2 py-1 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-40"
+                        >
+                          {isVisible ? <EyeOff className="h-3 w-3" /> : <Monitor className="h-3 w-3" />}
+                          <span>{isVisible ? "Sembunyikan" : "Buka Chrome TikTok"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Live Streaming Log Terminal (SSE) */}
@@ -665,6 +746,7 @@ export default function MonitorView({
                       { id: "shopee_scout", label: "Shopee" },
                       { id: "flow_studio", label: "Flow Studio" },
                       { id: "muse", label: "4 Agen Muse" },
+                      { id: "tiktok_scout", label: "TikTok Scout" },
                     ].map((t) => (
                       <button
                         key={t.id}
