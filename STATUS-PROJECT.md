@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 20:57 WIB
+- **Terakhir diperbarui:** 2026-12-24 21:20 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Deteksi Tile Video (Filter `Videos` + Hover Mount `<video src>`) & Unduh Langkah 5 Google Flow (`flow_studio_scrapling.py`, `inspect_flow_scrapling.py`):**
+    1) **Inspeksi Live DOM Tile Video (`inspect_flow_scrapling.py --video-url`):** Terverifikasi pada proyek selesai (`debug_flow_video_dom.json`) bahwa UI baru Google Flow menampilkan thumbnail berikon `play_circle` + tombol `button[aria-label="Videos"]` tanpa `<video>` di DOM awal; mengklik `button[aria-label="Videos"]` lalu hover tile langsung me-mount `<video src="https://flow.google.com/asb/...=mm,22,18,15">` (dan klik tile membuka `/edit/<uuid>` dengan `button[aria-label="Download media"]`).
+    2) **Perbaikan Langkah 5 (`flow_studio_scrapling.py`):** Menambahkan `_probe_flow_video_via_filter_hover()` di dalam `_wait_for_new_flow_video` untuk memantau `button[aria-label="Videos"]` & ikon `play_circle`, otomatis hover tile video terbaru untuk mengambil `<video src>`, mengunduh via `request.get` (timeout 60 dtk, validasi > 50 KB + MP4), serta memperbarui fallback `[5b-3]` agar mendukung `button[aria-label="Download media"]:visible` (`expect_download(timeout=15000)`).
+    3) **Finalisasi 0 Kredit `PROJECT-20261224-175154`:** Video selesai diunduh (`04_video.mp4`, 3.557.031 bytes), `05_video_audit_frames.png` diekstrak via `cv2` (1.857.083 bytes), seluruh aset diunggah ke Supabase Storage `project-assets/PROJECT-20261224-175154/`, dan event `FLOW_RENDER_READY` (`completed`) dikirim ke bridge.
   - **Auto-Approve Konfirmasi Kredit & Fast Cancel Detection di Google Flow Langkah 5 (`flow_studio_scrapling.py`):**
     1) **Auto-Klik `Approve` (Maks 1x per Klip):** Di dalam `_wait_for_new_flow_video`, menambahkan flag lokal `approved_credit_prompt` yang mendeteksi `div[role="radio"][aria-label="Approve"]` (fallback `[role="radio"]:has-text("Approve"):not(:has-text("Always"))`) saat terlihat, menunggu `0.5` detik, lalu mengkliknya otomatis lewat `human_move_and_click` agar render video Omni 1.2 Flash langsung jalan tanpa kedaluwarsa.
     2) **Deteksi Cepat Pembatalan / Kredit Habis:** Jika panel kanan memunculkan `"confirmation timed out"`, `"generation was cancelled"`, `"not enough credits"`, atau `"insufficient credits"`, loop langsung berhenti dengan `LAST_FLOW_ERROR` + `save_ui_tree_snapshot` tanpa menunggu penuh 300 detik.

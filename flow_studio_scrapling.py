@@ -2622,8 +2622,66 @@ async def _submit_flow_prompt(page, editor_selector: str, prompt_text: str, stag
         return False
 
 
+async def _probe_flow_video_via_filter_hover(page, before_videos: int) -> dict[str, Any] | None:
+    """UI baru Google Flow: klik filter 'Videos' lalu hover tile video terbaru agar <video src> ter-mount di DOM."""
+    try:
+        vbtn = page.locator('button[aria-label="Videos"]').first
+        if await vbtn.count() > 0 and await vbtn.is_visible():
+            cls = (await vbtn.get_attribute("class") or "").lower()
+            if "is-active" not in cls:
+                await vbtn.click(timeout=5000)
+                await page.wait_for_timeout(1500)
+    except Exception:
+        pass
+
+    tile_coords = await page.evaluate(
+        """() => {
+            const cands = Array.from(document.querySelectorAll(
+                'cdk-virtual-scroll-viewport.tiles-container img, ' +
+                'cdk-virtual-scroll-viewport.tiles-container video, ' +
+                '.tiles-container .tile'
+            ));
+            for (const el of cands) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 60 && r.height >= 60 && r.left < 850 && r.top > 70) {
+                    return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) };
+                }
+            }
+            return null;
+        }"""
+    )
+    if not tile_coords:
+        return None
+
+    try:
+        await page.mouse.move(tile_coords["cx"], tile_coords["cy"])
+        await page.wait_for_timeout(1500)
+    except Exception:
+        return None
+
+    vid_info = await page.evaluate(
+        """(coords) => {
+            const videos = Array.from(document.querySelectorAll('cdk-virtual-scroll-viewport.tiles-container video, video'));
+            const valid = videos
+                .map((v) => {
+                    const s = v.currentSrc || v.getAttribute('src') || (v.querySelector('source')?.getAttribute('src') || '');
+                    return {
+                        src: s,
+                        ready: v.readyState || 0,
+                        cx: coords.cx,
+                        cy: coords.cy,
+                    };
+                })
+                .filter((item) => item.src && item.src !== 'about:blank' && item.src.length > 10);
+            return valid.length ? valid[valid.length - 1] : null;
+        }""",
+        tile_coords,
+    )
+    return vid_info
+
+
 async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -> dict[str, Any] | None:
-    print(f"[Google Flow] {stage_label}: Memantau .virtual-scroll-container (maks 300 detik)...")
+    print(f"[Google Flow] {stage_label}: Memantau .virtual-scroll-container & filter Videos (maks 300 detik)...")
     approved_credit_prompt = False
     approve_sel = (
         'div[role="radio"][aria-label="Approve"], '
@@ -2635,6 +2693,15 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
         "not enough credits",
         "insufficient credits",
     )
+
+    try:
+        initial_play_tiles = await page.evaluate(
+            """() => Array.from(document.querySelectorAll('cdk-virtual-scroll-viewport.tiles-container mat-icon')).filter(
+                el => (el.innerText || el.textContent || '').trim().toLowerCase() === 'play_circle'
+            ).length"""
+        )
+    except Exception:
+        initial_play_tiles = 0
 
     for tick in range(150):
         if STOP_REQUESTED:
@@ -2705,6 +2772,32 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
             print(f"[!] [Google Flow] {LAST_FLOW_ERROR['reason']} Menghentikan tunggu lebih awal.")
             await save_ui_tree_snapshot(page, "flow_step5_cancelled_or_error")
             return None
+
+        # Deteksi UI baru Flow: tile video berikon play_circle & tombol filter 'Videos' -> hover tile untuk mount <video src>
+        if (tick + 1) % 4 == 0:
+            try:
+                grid_sig = await page.evaluate(
+                    """() => {
+                        const vbtn = document.querySelector('button[aria-label="Videos"]');
+                        const playCount = Array.from(document.querySelectorAll('cdk-virtual-scroll-viewport.tiles-container mat-icon')).filter(
+                            el => (el.innerText || el.textContent || '').trim().toLowerCase() === 'play_circle'
+                        ).length;
+                        return { has_videos_btn: Boolean(vbtn), play_count: playCount };
+                    }"""
+                )
+            except Exception:
+                grid_sig = {"has_videos_btn": False, "play_count": 0}
+
+            if grid_sig.get("play_count", 0) > initial_play_tiles or (
+                grid_sig.get("has_videos_btn") and tick >= 12
+            ):
+                probed = await _probe_flow_video_via_filter_hover(page, before_videos)
+                if probed and probed.get("src"):
+                    print(
+                        f"[+] [Google Flow] {stage_label}: Video baru terdeteksi via filter Videos + hover tile "
+                        f"({probed['src'][:75]}...)."
+                    )
+                    return probed
 
         if (tick + 1) % 15 == 0:
             print(f"[*] [Google Flow] {stage_label}: Masih menunggu render video ({(tick + 1) * 2} detik)...")
@@ -2782,17 +2875,23 @@ async def _download_flow_video(
         except Exception as exc:
             print(f"[*] [5b] Fallback fetch blob gagal ({exc}), lanjut fallback tombol Download (:visible, 8 dtk)...")
 
-    # [5b-3] Fallback tombol Download (HANYA elemen :visible + timeout pendek 8 detik agar tidak pernah hang 720 dtk)
+    # [5b-3] Fallback tombol Download (:visible + timeout pendek 15 detik, termasuk buka detail /edit/ bila perlu)
     try:
         if vid_info.get("cx", 0) > 0 and vid_info.get("cy", 0) > 0:
             await page.mouse.move(vid_info["cx"], vid_info["cy"])
             await page.wait_for_timeout(600)
-        dl_btn = page.locator(
+        dl_sel = (
+            'button[aria-label="Download media"]:visible, '
             'button[aria-label*="Download" i]:visible, button[aria-label*="Unduh" i]:visible, '
             '.cdk-overlay-container button:has-text("Download"):visible'
-        ).last
+        )
+        dl_btn = page.locator(dl_sel).last
+        if await dl_btn.count() == 0 and vid_info.get("cx", 0) > 0 and vid_info.get("cy", 0) > 0:
+            await page.mouse.click(vid_info["cx"], vid_info["cy"])
+            await page.wait_for_timeout(2000)
+            dl_btn = page.locator(dl_sel).last
         if await dl_btn.count() > 0 and await dl_btn.is_visible():
-            async with page.expect_download(timeout=8000) as dl_info:
+            async with page.expect_download(timeout=15000) as dl_info:
                 await dl_btn.click(timeout=8000)
             dl = await dl_info.value
             await dl.save_as(str(out_video_path))
