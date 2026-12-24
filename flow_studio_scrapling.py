@@ -276,16 +276,15 @@ def build_11panel_environment_prompt(description: str, project_type: str = "affi
 
 def build_11panel_product_prompt(product_hint: str) -> str:
     return (
-        "Using the attached raw product photo as the STRICT visual ground truth, create a hyper-realistic 11-panel "
-        "Product Design Reference Sheet on a clean white studio grid, raw commercial photography, 8k photorealistic, "
-        "100% accurate shape, color, proportions, logo/label, and surface texture.\n"
-        f"Product context: {product_hint.strip() or 'Keep 100% identical to the attached product photo.'}\n"
-        "Include exactly 11 clearly separated panels: "
-        "(1) Front hero view, (2) Back view, (3) Left side view, (4) Right side view, (5) Top-down view, "
-        "(6) Bottom base view, (7) 45-degree 3/4 angle, (8) Macro material & texture close-up, "
-        "(9) Key functional part/lid/mechanism close-up, (10) Scale reference next to human hand in natural daylight, "
-        "(11) Exact color & finish swatch bar. "
-        "Do NOT invent logos, do NOT alter product shape or color."
+        "Create a clean 11-panel studio product catalog reference sheet on a white grid, "
+        "showing accurate product shape, material texture, stitching, colors, and details based on the attached photo, "
+        "isolated studio lighting, no text watermark.\n"
+        f"Product details: {product_hint.strip() or 'Match the attached product photo closely.'}\n"
+        "Include 11 clearly separated catalog views: "
+        "(1) Front view, (2) Back view, (3) Left side view, (4) Right side view, (5) Top-down view, "
+        "(6) Bottom base view, (7) 45-degree 3/4 angle, (8) Material and texture close-up, "
+        "(9) Key functional part or closure close-up, (10) Scale reference held in natural daylight, "
+        "(11) Color and finish swatch bar."
     )
 
 
@@ -1862,45 +1861,43 @@ def sanitize_prompt_for_refusal_retry(prompt_text: str) -> str:
 
 
 def prepare_fallback_product_image(project_dir: Path, failed_files: list[Path] | None) -> Path | None:
-    """Retry 2 khusus 01_product_set.png: cari 00_product_2/3_raw.jpg atau buat crop bagian produk (PIL / cv2)."""
+    """Retry 2 khusus 01_product_set.png: buat crop bersih tengah produk (buang badge/logo tepi atas & bawah) atau pakai 00_product_2/3_raw.jpg."""
+    src = (failed_files[0] if failed_files else (project_dir / "00_product_raw.jpg"))
+    crop_path = project_dir / "_tmp_product_crop.jpg"
+    if src and src.exists():
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(src) as im:
+                w, h = im.size
+                box = (int(w * 0.08), int(h * 0.14), int(w * 0.92), int(h * 0.86))
+                im.crop(box).convert("RGB").save(crop_path, "JPEG", quality=92)
+            if crop_path.exists() and crop_path.stat().st_size > 2000:
+                print(f"[*] [Auto-Recovery REFUSAL Retry 2] Crop bersih tengah produk (PIL) dibuat: {crop_path.name}")
+                return crop_path
+        except Exception:
+            pass
+
+        try:
+            import cv2  # type: ignore
+
+            img = cv2.imread(str(src))
+            if img is not None:
+                h, w = img.shape[:2]
+                cropped = img[int(h * 0.14) : int(h * 0.86), int(w * 0.08) : int(w * 0.92)]
+                cv2.imwrite(str(crop_path), cropped)
+                if crop_path.exists() and crop_path.stat().st_size > 2000:
+                    print(f"[*] [Auto-Recovery REFUSAL Retry 2] Crop bersih tengah produk (cv2) dibuat: {crop_path.name}")
+                    return crop_path
+        except Exception as exc:
+            print(f"[*] Gagal membuat crop produk sementara: {exc}")
+
     failed_names = {p.name.lower() for p in (failed_files or []) if p}
     for cand_name in ("00_product_2_raw.jpg", "00_product_3_raw.jpg", "00_product_2_raw.png", "00_product_3_raw.png"):
         cand = project_dir / cand_name
         if cand.exists() and cand.stat().st_size > 2000 and cand.name.lower() not in failed_names:
             print(f"[*] [Auto-Recovery REFUSAL Retry 2] Memakai foto produk cadangan: {cand.name}")
             return cand
-
-    # Jika hanya 1 foto produk, buat salinan sementara crop bagian produk saja (buang margin atas/tepi)
-    src = (failed_files[0] if failed_files else (project_dir / "00_product_raw.jpg"))
-    if not src or not src.exists():
-        return None
-    crop_path = project_dir / "_tmp_product_crop.jpg"
-    try:
-        from PIL import Image  # type: ignore
-
-        with Image.open(src) as im:
-            w, h = im.size
-            box = (int(w * 0.08), int(h * 0.16), int(w * 0.92), int(h * 0.94))
-            im.crop(box).convert("RGB").save(crop_path, "JPEG", quality=92)
-        if crop_path.exists() and crop_path.stat().st_size > 2000:
-            print(f"[*] [Auto-Recovery REFUSAL Retry 2] Crop produk (PIL) dibuat: {crop_path.name}")
-            return crop_path
-    except Exception:
-        pass
-
-    try:
-        import cv2  # type: ignore
-
-        img = cv2.imread(str(src))
-        if img is not None:
-            h, w = img.shape[:2]
-            cropped = img[int(h * 0.16) : int(h * 0.94), int(w * 0.08) : int(w * 0.92)]
-            cv2.imwrite(str(crop_path), cropped)
-            if crop_path.exists() and crop_path.stat().st_size > 2000:
-                print(f"[*] [Auto-Recovery REFUSAL Retry 2] Crop produk (cv2) dibuat: {crop_path.name}")
-                return crop_path
-    except Exception as exc:
-        print(f"[*] Gagal membuat crop produk sementara: {exc}")
     return None
 
 
@@ -1979,6 +1976,13 @@ REDO_BUTTON_SELECTOR = (
     'button[aria-label*="Coba lagi" i]:visible'
 )
 
+REDO_TRY_AGAIN_SELECTORS = (
+    '[data-test-id="regenerate-option"]',
+    'gem-menu-item:has-text("Try again")',
+    '[role="menuitem"]:has-text("Try again")',
+    '[role="menuitem"]:has-text("Coba lagi")',
+)
+
 
 async def human_move_and_click(page, locator) -> bool:
     """Gerakkan kursor mouse secara manusiawi (8-12 langkah + jitter) ke bounding_box target lalu mouse down/up."""
@@ -2039,13 +2043,64 @@ async def generate_image_on_gemini(
     before_action_count = int(before_state.get("action_count", 0))
 
     clicked_native_retry = False
+    before_last_txt = str(before_state.get("last_text") or "").strip()
     if _use_native_retry_click:
         redo_btn = page.locator(REDO_BUTTON_SELECTOR).last
         if await redo_btn.count() > 0:
             ok_click = await human_move_and_click(page, redo_btn)
             if ok_click:
-                clicked_native_retry = True
-                print(f"[+] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {_retry_attempt}) berhasil untuk {label}.")
+                print(f"[+] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {_retry_attempt}) untuk {label}, mengecek menu 'Try again'...")
+                await asyncio.sleep(random.uniform(0.5, 1.0))
+
+                menu_opt = None
+                for opt_sel in REDO_TRY_AGAIN_SELECTORS:
+                    cand_opt = page.locator(opt_sel).first
+                    try:
+                        if await cand_opt.count() > 0 and await cand_opt.is_visible():
+                            menu_opt = cand_opt
+                            break
+                    except Exception:
+                        continue
+
+                menu_clicked = False
+                if menu_opt is not None:
+                    if not await human_move_and_click(page, menu_opt):
+                        try:
+                            await menu_opt.click(timeout=3000)
+                            menu_clicked = True
+                        except Exception:
+                            menu_clicked = False
+                    else:
+                        menu_clicked = True
+                    if menu_clicked:
+                        print("[+] [Auto-Recovery] Menu 'Try again' (data-test-id=regenerate-option) berhasil diklik.")
+
+                await asyncio.sleep(1.5)
+                still_menu_open = False
+                if menu_opt is not None:
+                    try:
+                        still_menu_open = await menu_opt.is_visible()
+                    except Exception:
+                        still_menu_open = False
+
+                stop_now = await is_stop_active_deep(page)
+                st_after_redo = await inspect_gemini_response_state_deep(page)
+                txt_after_redo = str(st_after_redo.get("last_text") or "").strip()
+                started_regen = stop_now or (txt_after_redo != before_last_txt) or (menu_clicked and not still_menu_open)
+
+                if started_regen:
+                    clicked_native_retry = True
+                    print(
+                        f"[+] [Auto-Recovery] Regenerasi terverifikasi aktif (stop={stop_now}, "
+                        f"menu_closed={not still_menu_open}, text_changed={txt_after_redo != before_last_txt})."
+                    )
+                else:
+                    if still_menu_open:
+                        try:
+                            await page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+                    print(f"[*] Klik Redo -> Try again belum memicu regenerasi, lanjut kirim ulang di sesi baru...")
             else:
                 print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
 
@@ -2152,20 +2207,16 @@ async def generate_image_on_gemini(
             print(f"[!] {error_snippet}")
             break
 
-    # Auto-Recovery Bertingkat (In-Place Redo ↻ sebagai Tahap 1 & 2, lalu Smart Pause 120 detik sebelum Hard-Stop)
+    # Auto-Recovery Bertingkat (In-Place Redo -> Try again sebagai Tahap 1, lalu Crop/Fallback sebelum Smart Pause 120d)
     if error_category:
-        is_soft_refusal_redo = (
-            error_category == "REFUSAL_FILTER"
-            and _retry_attempt == 0
-            and "having a hard time fulfilling" in (error_snippet or "").lower()
-        )
-        if (error_category == "TRANSIENT_ERROR" or is_soft_refusal_redo) and _retry_attempt < 2:
+        is_first_refusal_redo = error_category == "REFUSAL_FILTER" and _retry_attempt == 0
+        if (error_category == "TRANSIENT_ERROR" or is_first_refusal_redo) and _retry_attempt < 2:
             next_attempt = _retry_attempt + 1
             wait_sec = random.uniform(4.0, 5.0) if next_attempt == 1 else 6.0
             await asyncio.sleep(wait_sec)
             has_redo = await page.locator(REDO_BUTTON_SELECTOR).count() > 0
             if has_redo:
-                print(f"[*] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {next_attempt}/2) untuk {label}...")
+                print(f"[*] [Auto-Recovery] Klik 2-langkah Redo (↻) -> Try again di tempat (percobaan {next_attempt}/2) untuk {label}...")
                 return await generate_image_on_gemini(
                     page,
                     prompt_text=prompt_text,
@@ -2211,38 +2262,46 @@ async def generate_image_on_gemini(
                 _skip_images_chip=(next_attempt >= 2),
             )
         elif error_category == "REFUSAL_FILTER" and _retry_attempt < MAX_AUTO_RETRIES:
-            if _retry_attempt == 0:
-                print(f"[*] [Auto-Recovery REFUSAL 1/2] Membuka chat baru & menetralkan prompt katalog studio untuk {label}...")
+            if out_path.name == "01_product_set.png":
+                alt_img = prepare_fallback_product_image(out_path.parent, attach_files)
+                retry_files = [alt_img] if alt_img else attach_files
+                concise_catalog = condense_prompt_for_transient_retry(
+                    prompt_text,
+                    label=label,
+                    require_portrait=require_portrait_9_16,
+                    ultra_short=False,
+                )
+                print(
+                    f"[*] [Auto-Recovery REFUSAL 2/2] Buka chat baru di Notebook dengan foto "
+                    f"({alt_img.name if alt_img else 'asli'}) & prompt katalog ringkas ({len(concise_catalog)} char) untuk {label}..."
+                )
+                await open_fresh_gemini_notebook_turn(page, f"REFUSAL retry 2 crop-catalog {label}")
+                return await generate_image_on_gemini(
+                    page,
+                    prompt_text=concise_catalog,
+                    out_path=out_path,
+                    label=label,
+                    attach_files=retry_files,
+                    _retry_attempt=2,
+                    task_id=task_id,
+                    require_portrait_9_16=require_portrait_9_16,
+                    notify_bridge_on_fail=notify_bridge_on_fail,
+                )
+            else:
+                print(f"[*] [Auto-Recovery REFUSAL 2/2] Membuka chat baru & menetralkan prompt untuk {label}...")
                 neutral_prompt = sanitize_prompt_for_refusal_retry(prompt_text)
-                await open_fresh_gemini_notebook_turn(page, f"REFUSAL retry 1 {label}")
+                await open_fresh_gemini_notebook_turn(page, f"REFUSAL retry 2 {label}")
                 return await generate_image_on_gemini(
                     page,
                     prompt_text=neutral_prompt,
                     out_path=out_path,
                     label=label,
                     attach_files=attach_files,
-                    _retry_attempt=1,
+                    _retry_attempt=2,
                     task_id=task_id,
                     require_portrait_9_16=require_portrait_9_16,
                     notify_bridge_on_fail=notify_bridge_on_fail,
                 )
-            elif _retry_attempt == 1 and out_path.name == "01_product_set.png":
-                alt_img = prepare_fallback_product_image(out_path.parent, attach_files)
-                if alt_img:
-                    print(f"[*] [Auto-Recovery REFUSAL 2/2] Membuka chat baru dengan foto cadangan/crop ({alt_img.name}) untuk {label}...")
-                    neutral_prompt = sanitize_prompt_for_refusal_retry(prompt_text)
-                    await open_fresh_gemini_notebook_turn(page, f"REFUSAL retry 2 alt-photo {label}")
-                    return await generate_image_on_gemini(
-                        page,
-                        prompt_text=neutral_prompt,
-                        out_path=out_path,
-                        label=label,
-                        attach_files=[alt_img],
-                        _retry_attempt=2,
-                        task_id=task_id,
-                        require_portrait_9_16=require_portrait_9_16,
-                        notify_bridge_on_fail=notify_bridge_on_fail,
-                    )
         elif error_category == "TURN_LIMIT" and _retry_attempt < 2:
             print(f"[*] [Auto-Recovery TURN_LIMIT {_retry_attempt + 1}/2] Jeda 12 detik lalu buka chat baru di Notebook untuk {label}...")
             await page.wait_for_timeout(12000)

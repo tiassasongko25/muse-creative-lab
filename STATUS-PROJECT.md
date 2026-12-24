@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 19:53 WIB
+- **Terakhir diperbarui:** 2026-12-24 20:06 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Klik 2-Langkah `Redo -> Try again` & Netralisasi Prompt + Recovery `REFUSAL_FILTER` Produk (`flow_studio_scrapling.py`):**
+    1) **Klik 2-Langkah `Redo -> Try again`:** Setelah `human_move_and_click` pada `button[aria-label="Redo"]` (`.last`), worker menunggu `0.5–1.0` detik, mencari opsi `[data-test-id="regenerate-option"]` (`gem-menu-item:has-text("Try again")` / `[role="menuitem"]:has-text("Try again")`), mengkliknya lewat `human_move_and_click`, lalu memverifikasi `1.5` detik kemudian bahwa menu tertutup / tombol Stop aktif / teks berubah sebelum masuk loop tunggu `<generated-image>` (mencegah menu diam terbuka 180 detik).
+    2) **Prompt Ramah Filter & Recovery `REFUSAL_FILTER` untuk `01_product_set.png`:** Menetralkan `build_11panel_product_prompt` ke bahasa katalog studio bersih (tanpa `"STRICT visual ground truth"`, `"hyper-realistic"`, `"raw commercial photography"`, `"8k photorealistic"`). Saat `REFUSAL_FILTER`, Retry 1 langsung menjalankan klik 2-langkah `Redo -> Try again` di tempat; bila tetap ditolak, Retry 2 membuka chat baru di `GEMINI_NOTEBOOK_URL` memakai foto crop bersih tengah (buang logo/badge tepi atas & bawah via PIL/cv2, fallback `00_product_2_raw.jpg`) dan prompt katalog ringkas sebelum masuk Smart Pause 120 detik.
   - **Opsi B — Anti-Detect Patchright CDP & Clean CDP Detach Smart Pause 120 Detik (`flow_studio_scrapling.py`):**
     1) **Migrasi Koneksi CDP Gemini Web ke `patchright.async_api`:** Menambahkan helper `connect_flowstudio_cdp_stealth()`, `detach_flowstudio_cdp_stealth()`, dan `run_gemini_with_stealth_cdp()` dengan fallback bersih ke `playwright.async_api` (`CDP_ENGINE = "patchright"`), serta menghapus wrapper luar `AsyncRemoteSession` pada `run_render_pipeline` agar tidak ada kebocoran CDP `Runtime.enable` dari Playwright saat mengakses Gemini Web (`/generate-asset`, `NEW:` aset, `01_product_set.png`, `02_storyboard.png`, `03_first_frame.png`, audit video, dan `/screenshot`). Alur Google Flow Langkah 1/5–5/5 tetap terisolasi memakai `AsyncRemoteSession` lokal tanpa perubahan.
     2) **Clean CDP Detach pada Smart Pause 120 Detik:** Bila Gemini Web tetap `TRANSIENT_ERROR` atau soft refusal setelah 2x auto-Redo, worker melepas klien CDP sementara (`browser.close()` + `pw.stop()`, Chrome `:9223` tetap hidup 100% bebas CDP), menyetel `needs_manual_action = True` (`"CDP dilepas sementara — klik Buka Chrome lalu tekan ikon Redo (↻) sekali"`), lalu mengecek kemunculan `<generated-image>` tiap 9 detik secara singkat dan langsung detach lagi jika belum selesai. Begitu gambar muncul, koneksi disambungkan kembali untuk mengunduh resolusi penuh (`=s0`) dan melanjutkan pipeline hingga `04_video.mp4`.
