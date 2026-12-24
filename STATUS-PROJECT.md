@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 17:43 WIB
+- **Terakhir diperbarui:** 2026-12-24 18:01 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Zero-Taskbar Win32 Hide/Show untuk Chrome ShopeeScout (`shopee_scout_scrapling.py`):**
+    - Menambahkan helper Win32 64-bit safe `hide_shopee_window_completely(hwnd, keep_rendered)` (`SW_HIDE` -> `WS_EX_TOOLWINDOW & ~WS_EX_APPWINDOW` via `SetWindowLongPtrW` -> `SetWindowPos` off-screen `-32000,-32000` dengan `SWP_FRAMECHANGED`, opsional `SW_SHOWNOACTIVATE` bila ada job scraping aktif agar DOM tidak di-throttle) dan retry pencarian `Chrome_WidgetWin_1` hingga 8 detik khusus PID profil `C:\ShopeeScout` (`:9222`), sehingga ikon Chrome Shopee lenyap total dari taskbar & Alt+Tab tanpa menyentuh Chrome pribadi.
+    - Menambahkan `show_shopee_window_normally(hwnd)` untuk `POST /show-browser` (`SW_HIDE` -> `WS_EX_APPWINDOW & ~WS_EX_TOOLWINDOW` -> `SetWindowPos(120,80,1280,820)` -> `SW_RESTORE` + `SetForegroundWindow`) tanpa membunuh proses Chrome.
+    - Memperketat `close_chrome_cdp` (auto-close idle 5 menit) agar menutup tuntas seluruh PID milik `--remote-debugging-port=9222` / `ShopeeScout` saat idle dan `needs_manual_action === false`.
   - **Fix Token Pewarisan Background Studio, Shopee Stealth Off-Screen Native Chrome, & Anti-Spam `WinError 10053` (`scripts/start-background-studio.ps1`, `shopee_scout_scrapling.py`, `flow_studio_scrapling.py`, `muse_wake_watcher.py`):**
     1) **Pewarisan Token Aman:** `scripts/start-background-studio.ps1` dan `_load_dotenv_fallback()` di ketiga worker kini otomatis memuat variabel environment secara sunyi dari `.env`, `.env.local`, `start-scout.ps1`, dan `start-flow-studio.ps1` (tanpa pernah mencetak nilai token) serta menambahkan indikator boolean `"token_configured"` di `GET /health` (`:8765`, `:8766`, `:8767`) untuk mengatasi `HTTP 401` / `RLS 42501`.
     2) **Stealth Off-Screen Native Chrome Khusus Shopee (`:8765`):** Mengganti `--headless=new` di `shopee_scout_scrapling.py` menjadi Chrome native non-headless off-screen (`--window-position=-32000,-32000` + `SW_SHOWMINNOACTIVE`) agar terhindar dari `verify/traffic/error`. `POST /show-browser` dan `POST /hide-browser` kini memindahkan/menampilkan jendela Chrome yang sedang hidup lewat Win32 `ctypes.windll.user32` (`SW_RESTORE` + `MoveWindow(120,80,1280,820)` / `SW_MINIMIZE` off-screen) tanpa mematikan proses sehingga job scraping tidak crash saat CAPTCHA diselesaikan. (`:8766` & `:8767` tetap memakai `--headless=new`).

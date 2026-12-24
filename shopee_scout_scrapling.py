@@ -246,7 +246,7 @@ def close_chrome_cdp(reason: str = "idle") -> None:
     try:
         ps_cmd = (
             f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
-            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' }} | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' -or $_.CommandLine -like '*ShopeeScout*' }} | "
             f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
         )
         subprocess.run(
@@ -308,50 +308,123 @@ def _find_shopee_chrome_pids() -> set[int]:
     return pids
 
 
-def set_shopee_chrome_window_visibility(show: bool) -> bool:
-    """Pindahkan & tampilkan/sembunyikan jendela Chrome ShopeeScout yang sedang hidup TANPA mematikan proses."""
+def _get_win32_style_funcs():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+    get_fn = user32.GetWindowLongPtrW if (is_64 and hasattr(user32, "GetWindowLongPtrW")) else user32.GetWindowLongW
+    set_fn = user32.SetWindowLongPtrW if (is_64 and hasattr(user32, "SetWindowLongPtrW")) else user32.SetWindowLongW
+    get_fn.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_fn.restype = ctypes.c_ssize_t
+    set_fn.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    set_fn.restype = ctypes.c_ssize_t
+    return user32, get_fn, set_fn
+
+
+def _find_shopee_chrome_hwnds(wait_sec: float = 0.0) -> list[int]:
+    """Cari HWND jendela utama Chrome_WidgetWin_1 khusus milik PID profil C:\\ShopeeScout (:9222)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    deadline = time.time() + max(0.0, float(wait_sec))
+
+    while True:
+        pids = _find_shopee_chrome_pids()
+        matched_hwnds: list[int] = []
+        if pids:
+            cls_buf = ctypes.create_unicode_buffer(128)
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _enum_cb(hwnd: int, _lparam: int) -> bool:
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if int(pid.value) in pids:
+                    user32.GetClassNameW(hwnd, cls_buf, 128)
+                    if cls_buf.value == "Chrome_WidgetWin_1":
+                        length = user32.GetWindowTextLengthW(hwnd)
+                        if length > 0 or user32.IsWindowVisible(hwnd):
+                            matched_hwnds.append(hwnd)
+                return True
+
+            user32.EnumWindows(_enum_cb, 0)
+
+        if matched_hwnds or time.time() >= deadline:
+            return matched_hwnds
+        time.sleep(0.35)
+
+
+def hide_shopee_window_completely(hwnd: int, keep_rendered: bool = False) -> None:
+    """Hilangkan jendela Chrome ShopeeScout dari desktop, Alt+Tab, dan Windows Taskbar secara bersih."""
+    user32, get_long, set_long = _get_win32_style_funcs()
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    SW_HIDE = 0
+    SW_SHOWNOACTIVATE = 4
+    SWP_FLAGS = 0x0020 | 0x0010 | 0x0004  # SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER
+
+    # a) Wajib SW_HIDE dulu agar Windows Explorer langsung menghapus ikon taskbar
+    user32.ShowWindow(hwnd, SW_HIDE)
+    # b) Ubah GWL_EXSTYLE ke WS_EX_TOOLWINDOW (hapus WS_EX_APPWINDOW)
+    ex_style = int(get_long(hwnd, GWL_EXSTYLE))
+    new_style = (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+    set_long(hwnd, GWL_EXSTYLE, new_style)
+    # c) Pindahkan off-screen & terapkan frame change
+    user32.SetWindowPos(hwnd, 0, -32000, -32000, 1366, 900, SWP_FLAGS)
+    # d) Jika ada job scraping aktif, tampilkan off-screen tanpa aktivasi agar Chromium tidak throttle DOM
+    if keep_rendered:
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+
+
+def show_shopee_window_normally(hwnd: int) -> None:
+    """Kembalikan jendela Chrome ShopeeScout ke style normal + tampilkan di layar (120,80) tanpa kill proses."""
+    user32, get_long, set_long = _get_win32_style_funcs()
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    SW_HIDE = 0
+    SW_RESTORE = 9
+    SWP_FLAGS = 0x0020 | 0x0004  # SWP_FRAMECHANGED | SWP_NOZORDER
+
+    # a) SW_HIDE sesaat untuk refresh taskbar icon
+    user32.ShowWindow(hwnd, SW_HIDE)
+    # b) Kembalikan WS_EX_APPWINDOW & hapus WS_EX_TOOLWINDOW
+    ex_style = int(get_long(hwnd, GWL_EXSTYLE))
+    new_style = (ex_style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+    set_long(hwnd, GWL_EXSTYLE, new_style)
+    # c) Pindahkan ke posisi normal di layar
+    user32.SetWindowPos(hwnd, 0, 120, 80, 1280, 820, SWP_FLAGS)
+    # d) Restore & bawa ke depan
+    user32.ShowWindow(hwnd, SW_RESTORE)
+    try:
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def set_shopee_chrome_window_visibility(show: bool, wait_sec: float = 0.0) -> bool:
+    """Tampilkan atau sembunyikan total (desktop + Alt+Tab + taskbar) jendela Chrome ShopeeScout tanpa kill proses."""
     global BROWSER_STATE
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        pids = _find_shopee_chrome_pids()
-        if not pids:
-            return False
-
-        user32 = ctypes.windll.user32
-        matched_hwnds: list[int] = []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if int(pid.value) in pids:
-                length = user32.GetWindowTextLengthW(hwnd)
-                if length > 0 or user32.IsWindowVisible(hwnd):
-                    matched_hwnds.append(hwnd)
-            return True
-
-        user32.EnumWindows(_enum_cb, 0)
+        matched_hwnds = _find_shopee_chrome_hwnds(wait_sec=wait_sec)
         if not matched_hwnds:
             return False
 
-        SW_RESTORE = 9
-        SW_MINIMIZE = 6
+        keep_rendered = ACTIVE_JOB is not None
         for hwnd in matched_hwnds:
             if show:
-                user32.ShowWindow(hwnd, SW_RESTORE)
-                user32.MoveWindow(hwnd, 120, 80, 1280, 820, True)
-                try:
-                    user32.SetForegroundWindow(hwnd)
-                except Exception:
-                    pass
+                show_shopee_window_normally(hwnd)
             else:
-                user32.MoveWindow(hwnd, -32000, -32000, 1366, 900, True)
-                user32.ShowWindow(hwnd, SW_MINIMIZE)
+                hide_shopee_window_completely(hwnd, keep_rendered=keep_rendered)
 
         BROWSER_STATE = "visible_manual" if show else "headless_running"
-        print(f"[*] Jendela Chrome ShopeeScout {'ditampilkan (120,80)' if show else 'disembunyikan off-screen'} tanpa menutup proses.")
+        print(
+            f"[*] Jendela Chrome ShopeeScout {'ditampilkan normal (120,80)' if show else 'disembunyikan total dari taskbar & Alt+Tab'} "
+            f"({len(matched_hwnds)} hwnd, tanpa menutup proses)."
+        )
         return True
     except Exception as exc:
         print(f"[!] Gagal ubah visibilitas jendela Chrome ShopeeScout: {exc}")
@@ -434,7 +507,7 @@ def ensure_chrome_cdp_running(force_visible: bool | None = None) -> str:
             time.sleep(1.5)
             BROWSER_STATE = desired_state
             if use_offscreen:
-                set_shopee_chrome_window_visibility(False)
+                set_shopee_chrome_window_visibility(False, wait_sec=8.0)
             return cdp_url
         time.sleep(0.5)
 
