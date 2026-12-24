@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Menu, RefreshCw, AlertTriangle, X, OctagonX } from "lucide-react";
+import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play } from "lucide-react";
 import {
   supabase,
   APP_NAME,
@@ -24,6 +24,8 @@ import {
   getProjectFolderMeta,
   generateTimestampProjectId,
   emergencyStopAllAgents,
+  getHibernationStatus,
+  setHibernationStatus,
   loadStudioConfig,
   saveStudioConfig,
 } from "./lib/bridge";
@@ -91,6 +93,8 @@ export default function App() {
   );
   const [toasts, setToasts] = useState([]);
   const [stopBusy, setStopBusy] = useState(false);
+  const [agentsPaused, setAgentsPaused] = useState(false);
+  const [hibernationBusy, setHibernationBusy] = useState(false);
   const [pendingProposal, setPendingProposal] = useState(null);
   const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
 
@@ -98,10 +102,25 @@ export default function App() {
   const initialLoadDoneRef = useRef(false);
   const maxSeenMsgIdRef = useRef(0);
   const soundEnabledRef = useRef(soundEnabled);
+  const agentsPausedRef = useRef(agentsPaused);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
+
+  useEffect(() => {
+    agentsPausedRef.current = agentsPaused;
+  }, [agentsPaused]);
+
+  useEffect(() => {
+    let active = true;
+    getHibernationStatus().then((st) => {
+      if (active && st.ok) setAgentsPaused(Boolean(st.paused));
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasToken]);
 
   // Unlock Web Audio on first user interaction
   useEffect(() => {
@@ -119,8 +138,8 @@ export default function App() {
     [messages, tasksMap, folderOverrides]
   );
   const alerts = useMemo(
-    () => computeAlerts(messages, projects, dismissedAlerts),
-    [messages, projects, dismissedAlerts]
+    () => computeAlerts(messages, projects, dismissedAlerts, { agentsPaused }),
+    [messages, projects, dismissedAlerts, agentsPaused]
   );
 
   const monitorCount = useMemo(() => {
@@ -187,7 +206,10 @@ export default function App() {
 
   useEffect(() => {
     loadAll();
-    const timer = setInterval(loadAll, 10000);
+    const timer = setInterval(() => {
+      if (document.hidden || agentsPausedRef.current) return;
+      loadAll();
+    }, 10000);
 
     const channel = supabase
       .channel("mcl-messages-live")
@@ -527,6 +549,46 @@ export default function App() {
     );
   };
 
+  const handleToggleHibernation = async () => {
+    if (hibernationBusy) return;
+    const nextPaused = !agentsPaused;
+    setHibernationBusy(true);
+    try {
+      const res = await setHibernationStatus(
+        nextPaused,
+        nextPaused ? "Mode Hibernasi Hemat Kuota dari Dashboard Owner" : ""
+      );
+      if (res.needToken) {
+        setSessionModalOpen(true);
+        return;
+      }
+      const id = `hib-${Date.now()}`;
+      if (res.ok) {
+        setAgentsPaused(res.paused);
+        const toastMsg = res.paused
+          ? "Mode Hibernasi ON: seluruh agen tidur hemat kuota 0% token."
+          : "Mode Hibernasi OFF: seluruh agen aktif kembali.";
+        setToasts((prev) => [
+          ...prev.slice(-2),
+          { key: id, id, title: res.paused ? "HIBERNASI AGENT ON" : "AGENT AKTIF KEMBALI", desc: toastMsg, projectId: null },
+        ]);
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, 4500);
+      } else {
+        setToasts((prev) => [
+          ...prev.slice(-2),
+          { key: id, id, title: "GAGAL UBAH HIBERNASI", desc: res.error || "Periksa endpoint /bridge/hibernation.", projectId: null },
+        ]);
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, 5000);
+      }
+    } finally {
+      setHibernationBusy(false);
+    }
+  };
+
   const handleEmergencyStop = async () => {
     if (stopBusy) return;
     setStopBusy(true);
@@ -622,21 +684,65 @@ export default function App() {
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Global Control Strip (1-Click Emergency Stop) */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E4E1DA] bg-white px-4 py-1.5 sm:px-6">
+        {/* Global Control Strip (Hibernation Toggle + 1-Click Emergency Stop) */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E4E1DA] bg-white px-4 py-1.5 sm:px-6">
           <span className="truncate text-[11px] font-medium text-[#5E5A53]">
-            {APP_NAME} &bull; Kontrol Darurat Global
+            {APP_NAME} &bull; Kontrol Global Agen
           </span>
-          <button
-            type="button"
-            disabled={stopBusy}
-            onClick={handleEmergencyStop}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#DC2626] px-3 py-1 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
-          >
-            <OctagonX className="h-3.5 w-3.5" />
-            <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={hibernationBusy}
+              onClick={handleToggleHibernation}
+              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 py-1 text-xs font-bold shadow-xs transition-colors disabled:opacity-60 ${
+                agentsPaused
+                  ? "bg-[#6D28D9] text-white hover:bg-[#5B21B6]"
+                  : "border border-[#D97706] bg-[#FEF3C7] text-[#78350F] hover:bg-[#FDE68A]"
+              }`}
+            >
+              {agentsPaused ? <Play className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span>
+                {hibernationBusy
+                  ? "Menyimpan..."
+                  : agentsPaused
+                    ? "Aktifkan Agent (Mode Hibernasi ON)"
+                    : "Pause Agent"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={stopBusy}
+              onClick={handleEmergencyStop}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#DC2626] px-3 py-1 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
+            >
+              <OctagonX className="h-3.5 w-3.5" />
+              <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
+            </button>
+          </div>
         </div>
+
+        {/* Thin Hibernation Banner */}
+        {agentsPaused && (
+          <div
+            role="status"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#C4B5FD] bg-[#F5F3FF] px-4 py-1.5 text-xs font-medium text-[#4C1D95] sm:px-6"
+          >
+            <div className="flex items-center gap-2">
+              <Moon className="h-3.5 w-3.5 shrink-0 text-[#6D28D9]" />
+              <span>
+                <strong>Mode Hibernasi Aktif:</strong> Seluruh agen sedang tidur hemat kuota 0% token &amp; polling latar belakang dijeda.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={hibernationBusy}
+              onClick={handleToggleHibernation}
+              className="rounded bg-[#6D28D9] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#5B21B6]"
+            >
+              Bangunkan Agent
+            </button>
+          </div>
+        )}
 
         {/* Global Alert Banner */}
         {alerts.length > 0 && (

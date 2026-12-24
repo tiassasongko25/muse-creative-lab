@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 15:56 WIB
+- **Terakhir diperbarui:** 2026-12-24 16:10 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,12 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Kontrol Hibernasi Global UI, Anti-Watchdog Palsu, Penyempurnaan Parser Telemetri, Tombol Generator Aset `#general`, & Badge Render Parsial (`src/lib/bridge.js`, `src/App.jsx`, `src/components/ChatView.jsx`, `src/components/HomeView.jsx`):**
+    1) **Saklar Hibernasi Agent (`App.jsx` & `bridge.js`):** Menambahkan helper `getHibernationStatus()` / `setHibernationStatus(paused, reason)`, tombol toggle **Pause Agent** / **Aktifkan Agent (Mode Hibernasi ON)** di sebelah tombol merah **Stop Semua Agent** + banner tipis Mode Hibernasi Aktif (0% token), serta jeda otomatis polling 10 detik saat `document.hidden === true` atau `agentsPaused === true`.
+    2) **Hilangkan Alarm Watchdog Kuning Palsu (`bridge.js` & `App.jsx`):** `computeAlerts` kini menekan alarm stall saat Mode Hibernasi aktif, saat status task berada di `awaiting_owner_approval`/`completed`/`cancelled`/`flow_video_qa_review`, atau saat pesan terakhir sudah ditutup Manager (`"selesai di tahap approval"`, `"siap untuk produksi"`, `"Keputusan SETUJU diterima"`, `"STOPPED"`).
+    3) **Penyempurnaan Parser Telemetri (`bridge.js` & `HomeView.jsx`):** Mendukung `30B`, `30B token`, `31 miliar`, `31M`, `31000000000` (`31B`), dan `"belum terpakai"`/`"0% terpakai"` (menampilkan `"Belum terpakai"` bersih tanpa `NaN` atau `"Tersisa Belum terpakai Token"`), memperketat blacklist skill (`frame-by-frame`, `RULES.md`, `ATURAN-*`, `AFFILIATE`/`SHORT`/`ANIMATION`/`BAGIAN`), dan mengunci `resetNote` ketat per `sender` agen sendiri tanpa baris kutipan.
+    4) **Tombol Generator Stok Aset di `#general` & Guard Anti Blank Screen (`ChatView.jsx`):** Mengembalikan tombol cepat **Generator Stok Aset** di bilah aksi `#general` dan mengamankan akses properti opsional dengan optional chaining (`?.`).
+    5) **Badge Render Parsial (`bridge.js`, `ChatView.jsx`, `HomeView.jsx`):** Status `incomplete` (`FLOW_RENDER_INCOMPLETE` atau `video_saved: false`) kini tampil sebagai badge merah **"Render Belum Lengkap"** (bukan hijau **"Rendered"**).
   - **Upgrade Edge Function `bridge` — Hibernasi Global, Anti-Wakeup Palsu, Idempotensi 30 Detik, Data Minimization, & Guard Human-in-the-Loop (`supabase/functions/bridge/index.ts`):**
     1) **Saklar Hibernasi Global (`public.app_settings`, key `agent_hibernation`):** Menambahkan route `GET /bridge/hibernation` (Owner & Agent) dan `POST /bridge/hibernation` (khusus Owner). Saat `paused === true`, `POST /bridge/check` dan `GET /bridge/context` bagi agen langsung mengembalikan `{ ok: true, paused: true, messages: [] }` (kecuali ada pesan darurat `[STOP_SEMUA_AGENT]` / `[RESUME_AGENT]`) agar agen langsung tidur tanpa membakar token.
     2) **Filter Anti-Wakeup Palsu & Idempotensi 30 Detik:** `POST /bridge/check` menyaring pesan dari diri sendiri, pesan rutin `METRICS`, dan obrolan `#general` yang tidak ditujukan ke peran agen (kecuali `recipient` sesuai peran, `recipient === "semua"`, `@<Role>`, `@semua`, atau `[STOP_SEMUA_AGENT]`/`[RESUME_AGENT]`). `POST /bridge` mencegah duplikasi pesan identik (`sender` + `task_id` + `body` sama dalam 30 detik terakhir) dan mengembalikan `{ ok: true, deduplicated: true, id }`.

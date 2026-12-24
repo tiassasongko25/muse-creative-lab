@@ -52,10 +52,10 @@ function extractProjectTopicLabel(messages = []) {
   let keyword = "";
   let product = "";
 
-  for (const m of messages) {
-    const body = String(m.body || "");
+  for (const m of messages || []) {
+    const body = String(m?.body || "");
     if (!keyword) {
-      if (m.metadata && typeof m.metadata === "object" && m.metadata.keyword) {
+      if (m?.metadata && typeof m.metadata === "object" && m.metadata?.keyword) {
         keyword = String(m.metadata.keyword).trim();
       } else {
         const kwJson = body.match(/"keyword"\s*:\s*"([^"]+)"/i);
@@ -154,16 +154,16 @@ export default function ChatView({
 
   let visibleMessages = [];
   if (isGeneral) {
-    visibleMessages = allMessages.filter(
-      (m) => !isProjectTaskId(m.task_id) && (showStatusLogs || !isStatusMessage(m))
+    visibleMessages = (allMessages || []).filter(
+      (m) => m && !isProjectTaskId(m?.task_id) && (showStatusLogs || !isStatusMessage(m))
     );
   } else if (projectObj) {
-    visibleMessages = showStatusLogs ? projectObj.messages : projectObj.chatMessages;
+    visibleMessages = showStatusLogs ? projectObj?.messages || [] : projectObj?.chatMessages || [];
   }
 
   if (roleFilter) {
     visibleMessages = visibleMessages.filter(
-      (m) => m.sender === roleFilter || m.recipient === roleFilter || m.recipient === "semua"
+      (m) => m?.sender === roleFilter || m?.recipient === roleFilter || m?.recipient === "semua"
     );
   }
 
@@ -171,10 +171,10 @@ export default function ChatView({
     const q = searchText.trim().toLowerCase();
     visibleMessages = visibleMessages.filter(
       (m) =>
-        (m.body || "").toLowerCase().includes(q) ||
-        (m.sender || "").toLowerCase().includes(q) ||
-        formatDisplayName(m.sender).toLowerCase().includes(q) ||
-        String(m.id).includes(q)
+        (m?.body || "").toLowerCase().includes(q) ||
+        (m?.sender || "").toLowerCase().includes(q) ||
+        formatDisplayName(m?.sender).toLowerCase().includes(q) ||
+        String(m?.id || "").includes(q)
     );
   }
 
@@ -282,7 +282,7 @@ export default function ChatView({
   async function handleSendScout(e) {
     e.preventDefault();
     const val = scoutInput.trim();
-    const tid = isGeneral ? null : projectObj.id;
+    const tid = isGeneral ? null : projectObj?.id || null;
 
     if (scoutMode === "discover") {
       if (!val) {
@@ -391,7 +391,7 @@ export default function ChatView({
       return;
     }
     const recipient = detected.recipient;
-    const tid = isGeneral ? null : projectObj.id;
+    const tid = isGeneral ? null : projectObj?.id || null;
     const blocks = pending.map(buildAttachmentBlock).join("\n");
     const core = raw && blocks ? `${raw}\n${blocks}` : raw || blocks;
 
@@ -495,14 +495,14 @@ export default function ChatView({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="truncate text-base font-bold text-[#1A1917]">
-              {isGeneral ? "# general" : `# ${projectObj.id}`}
+              {isGeneral ? "# general" : `# ${projectObj?.id || ""}`}
             </h2>
             {!isGeneral && projectObj && onMoveProjectFolder && (
               <label className="inline-flex items-center gap-1 rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 text-[11px] font-semibold text-[#16533F]">
                 <FolderKanban className="h-3 w-3 text-[#1E6B52]" />
                 <select
                   value={currentProjectType}
-                  onChange={(e) => onMoveProjectFolder(projectObj.id, e.target.value)}
+                  onChange={(e) => onMoveProjectFolder(projectObj?.id, e.target.value)}
                   aria-label="Pindahkan folder proyek"
                   className="cursor-pointer bg-transparent font-semibold text-[#16533F] focus:outline-none"
                 >
@@ -514,11 +514,19 @@ export default function ChatView({
                 </select>
               </label>
             )}
-            {!isGeneral && projectObj?.isDone && (
+            {!isGeneral && projectObj?.stageKey === "incomplete" ? (
+              <span className="rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-2.5 py-0.5 text-[11px] font-semibold text-[#991B1B]">
+                Render Belum Lengkap
+              </span>
+            ) : !isGeneral && projectObj?.stageKey === "rendered" ? (
+              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                Rendered
+              </span>
+            ) : !isGeneral && projectObj?.isDone ? (
               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                 Lolos Audit QA
               </span>
-            )}
+            ) : null}
           </div>
           {!isGeneral && projectTopicLabel && (
             <p className="mt-0.5 truncate text-xs font-semibold text-[#1E6B52]">
@@ -536,7 +544,7 @@ export default function ChatView({
           {!isGeneral && projectObj && (
             <div className="hidden items-center gap-1.5 xl:flex">
               {["RnD", "Manager", "Eksekusi", "QA"].map((role, i) => {
-                const done = projectObj.rolesDone[role];
+                const done = Boolean(projectObj?.rolesDone?.[role]);
                 return (
                   <span
                     key={role}
@@ -797,6 +805,22 @@ export default function ChatView({
                 >
                   <Sparkles className="h-3 w-3" />
                   <span>+ Ide Animasi 3D</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoutMode((m) => (m === "asset" ? null : "asset"));
+                    setScoutInput("");
+                    setAssetFilename("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    scoutMode === "asset"
+                      ? "border-[#1E6B52] bg-[#1E6B52] text-white"
+                      : "border-[#C3DFD2] bg-[#EDF5F1] text-[#1E6B52] hover:bg-[#E0EFE7]"
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>Generator Stok Aset</span>
                 </button>
                 <button
                   type="button"
@@ -1210,7 +1234,7 @@ export default function ChatView({
             placeholder={
               isGeneral
                 ? "Ketik @RnD, @Manager, @Eksekusi, @QA, atau @semua lalu tulis pesan... (Ctrl+Enter kirim)"
-                : `Ketik @Manager atau peran tujuan di #${projectObj.id}... (default: @Manager)`
+                : `Ketik @Manager atau peran tujuan di #${projectObj?.id || ""}... (default: @Manager)`
             }
             className="max-h-40 min-h-11 flex-1 resize-y rounded-lg border border-[#CFCBC2] bg-white px-3 py-2 text-sm text-[#1A1917]"
           />

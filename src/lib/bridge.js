@@ -276,14 +276,16 @@ export function parseMentionRecipient(text, fallback = "semua") {
 }
 
 export function formatBillionTokens(rawVal) {
-  if (rawVal === null || rawVal === undefined) return { label: "-", numericB: null };
+  if (rawVal === null || rawVal === undefined) return { label: "-", numericB: null, isUnused: false };
   const str = String(rawVal).trim();
-  if (
-    !str ||
-    str === "-" ||
-    /^(belum\s+terpakai|tidak\s+ada|kosong|none|null|n\/a|0)$/i.test(str)
-  ) {
-    return { label: "-", numericB: null };
+  if (!str || str === "-" || /^(tidak\s+ada|kosong|none|null|n\/a)$/i.test(str)) {
+    return { label: "-", numericB: null, isUnused: false };
+  }
+  if (/^(?:belum\s+terpakai|0%\s*terpakai)$/i.test(str) || (/belum\s+terpakai/i.test(str) && !/\d+\s*(?:b|m|miliar|milyar|juta)/i.test(str))) {
+    return { label: "Belum terpakai", numericB: null, isUnused: true };
+  }
+  if (str === "0") {
+    return { label: "-", numericB: null, isUnused: false };
   }
 
   // Strip trailing parenthetical notes or "token" suffix so raw values like "30000000 (30 miliar)" parse cleanly
@@ -292,13 +294,13 @@ export function formatBillionTokens(rawVal) {
     .replace(/\btoken\b/gi, "")
     .trim();
 
-  // Already has B / miliar suffix like "30B", "31B", "31.5 B"
+  // Already has B / miliar suffix like "30B", "31B", "31.5 B", "31 miliar"
   const matchB = primary.match(/^(\d+(?:[.,]\d+)?)\s*(?:b|miliar|milyar)\b/i);
   if (matchB) {
     const num = parseFloat(matchB[1].replace(",", "."));
-    if (!Number.isNaN(num)) {
+    if (Number.isFinite(num)) {
       const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
-      return { label: `${formatted}B Token`, numericB: num };
+      return { label: `${formatted}B Token`, numericB: num, isUnused: false };
     }
   }
 
@@ -306,9 +308,9 @@ export function formatBillionTokens(rawVal) {
   const matchM = primary.match(/^(\d+(?:[.,]\d+)?)\s*(?:m|juta)\b/i);
   if (matchM) {
     const num = parseFloat(matchM[1].replace(",", "."));
-    if (!Number.isNaN(num)) {
+    if (Number.isFinite(num)) {
       const formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)));
-      return { label: `${formatted}M Token`, numericB: num / 1000 };
+      return { label: `${formatted}M Token`, numericB: num / 1000, isUnused: false };
     }
   }
 
@@ -321,18 +323,18 @@ export function formatBillionTokens(rawVal) {
       if (num >= 1_000_000_000) {
         const bVal = num / 1_000_000_000;
         const formatted = Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
-        return { label: `${formatted}B Token`, numericB: bVal };
+        return { label: `${formatted}B Token`, numericB: bVal, isUnused: false };
       }
       if (num >= 1_000_000) {
         const mVal = num / 1_000_000;
         const formatted = Number.isInteger(mVal) ? String(mVal) : mVal.toFixed(1);
-        return { label: `${formatted}M Token`, numericB: num / 1_000_000_000 };
+        return { label: `${formatted}M Token`, numericB: num / 1_000_000_000, isUnused: false };
       }
-      return { label: `${num} Token`, numericB: num / 1_000_000_000 };
+      return { label: `${num} Token`, numericB: num / 1_000_000_000, isUnused: false };
     }
   }
 
-  return { label: "-", numericB: null };
+  return { label: "-", numericB: null, isUnused: false };
 }
 
 function parsePercentNumber(rawVal) {
@@ -346,7 +348,7 @@ function parsePercentNumber(rawVal) {
 }
 
 const SKILL_BLACKLIST_RE =
-  /^(RULES\.md|BAGIAN|AFFILIATE|SHORT|ANIMATION|STATUS|METRICS|METRIKS|OWNER|MANAGER|RND|EKSEKUSI|QA|GENERAL|ATURAN-[A-Z0-9_-]+|PROJECT-[A-Z0-9_-]+|TEST-[A-Z0-9_-]+)$/i;
+  /^(RULES\.md|BAGIAN|AFFILIATE|SHORT|ANIMATION|STATUS|METRICS|METRIKS|OWNER|MANAGER|RND|EKSEKUSI|QA|GENERAL|frame-by-frame|one-shot|split-layout|first-frame|real-time|anti-bot|auto-approve|follow-up|check-in|hand-off|voice-over|on-screen|ATURAN-[A-Z0-9_-]+|PROJECT-[A-Z0-9_-]+|TEST-[A-Z0-9_-]+)$/i;
 
 function isTelemetryMessage(body) {
   const txt = String(body || "");
@@ -483,16 +485,24 @@ export function extractAgentTelemetry(messages, agentName) {
       tokenInfo = formatBillionTokens(mTokenStruct[1]);
     } else if (mTokenNat) {
       tokenInfo = formatBillionTokens(mTokenNat[1]);
-    } else if (/token(?:\s+tambahan)?\s+belum\s+terpakai/i.test(body)) {
-      tokenInfo = { label: "-", numericB: null };
+    } else if (
+      /(?:token(?:\s+tambahan)?[^.\n]{0,25}(?:belum\s+terpakai|0%\s*terpakai)|(?:belum\s+terpakai|0%\s*terpakai)[^.\n]{0,25}token)/i.test(
+        body
+      )
+    ) {
+      tokenInfo = { label: "Belum terpakai", numericB: null, isUnused: true };
     }
 
-    // Ekstrak catatan reset
+    // Ekstrak catatan reset (hanya dari pesan sender agen ini sendiri, tanpa baris kutipan >)
+    const ownBodyLines = body
+      .split("\n")
+      .filter((line) => !line.trim().startsWith(">"))
+      .join("\n");
     if (mLimStruct) {
       const parenReset = mLimStruct[1].match(/\(([^)]+)\)/);
       if (parenReset) resetNote = parenReset[1].trim();
     }
-    const natReset = body.match(/\b(reset\s+[^,\n]+?(?:WIB|WITA|WIT))/i);
+    const natReset = ownBodyLines.match(/\b(reset\s+[^,\n;()]{3,36}?(?:WIB|WITA|WIT))\b/i);
     if (natReset) {
       resetNote = natReset[1].replace(/[.,;\s]+$/, "").trim();
     }
@@ -673,6 +683,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         doneTimeIso: null,
         isDone: false,
         isRendered: false,
+        isIncomplete: false,
         hasVisualBoard: false,
         hasEnriched: false,
         isOwnerApproved: false,
@@ -689,8 +700,19 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
     const p = map.get(tid);
     p.messages.push(m);
     const rawBody = m.body || "";
-    if (/FLOW_RENDER_READY|FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
+    const msgMeta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+    if (/FLOW_RENDER_INCOMPLETE/i.test(rawBody)) {
+      p.isIncomplete = true;
+    } else if (/FLOW_RENDER_READY/i.test(rawBody)) {
+      if (msgMeta && msgMeta.video_saved === false) {
+        p.isIncomplete = true;
+      } else {
+        p.isRendered = true;
+        p.isIncomplete = false;
+      }
+    } else if (/FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
       p.isRendered = true;
+      p.isIncomplete = false;
     }
     if (/FLOW_VISUAL_ASSETS_READY/i.test(rawBody)) {
       p.hasVisualBoard = true;
@@ -798,6 +820,15 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       if (dbStatus === "cancelled") {
         stageKey = "cancelled";
         stageLabel = "Dibatalkan";
+      } else if (
+        dbStatus === "incomplete" ||
+        (p.isIncomplete && !p.isRendered && dbStatus !== "completed")
+      ) {
+        stageKey = "incomplete";
+        stageLabel = "Render Belum Lengkap";
+      } else if (dbStatus === "flow_video_qa_review") {
+        stageKey = "flow_video_qa_review";
+        stageLabel = "Audit Video QA";
       } else if (p.isRendered || dbStatus === "completed" || dbStatus === "flow_render_ready") {
         stageKey = "rendered";
         stageLabel = "Rendered";
@@ -869,6 +900,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
 
       return {
         ...p,
+        dbStatus,
         projectType,
         folderLabel: folderMeta.label,
         monetizationModel,
@@ -925,7 +957,18 @@ export function computeTypingAgents(messages, isGeneral, projectId) {
   return Array.from(typingMap.entries()).map(([agent, label]) => ({ agent, label }));
 }
 
-export function computeAlerts(messages, projects, dismissedSet) {
+const STALL_CLOSED_PHRASES_RE =
+  /(?:selesai\s+di\s+tahap\s+approval|siap\s+untuk\s+produksi|keputusan\s+setuju\s+diterima|\bstopped\b|stop_semua_agent)/i;
+
+const STALL_SUPPRESSED_STATUSES = new Set([
+  "awaiting_owner_approval",
+  "completed",
+  "cancelled",
+  "flow_video_qa_review",
+]);
+
+export function computeAlerts(messages, projects, dismissedSet, options = {}) {
+  const { agentsPaused = false } = options || {};
   const alerts = [];
   const now = Date.now();
 
@@ -946,29 +989,39 @@ export function computeAlerts(messages, projects, dismissedSet) {
     });
   });
 
-  projects.forEach((p) => {
-    if (p.isDone || !p.lastMessage) return;
-    const last = p.lastMessage;
-    const ageMin = (now - new Date(last.created_at).getTime()) / 60000;
-    if (ageMin < STALL_MINUTES || ageMin > STALL_WINDOW_MINUTES) return;
+  // Jangan tampilkan alarm watchdog stall saat Mode Hibernasi aktif
+  if (!agentsPaused) {
+    projects.forEach((p) => {
+      if (p.isDone || !p.lastMessage) return;
+      const dbSt = String(p.dbStatus || "").trim().toLowerCase();
+      if (STALL_SUPPRESSED_STATUSES.has(dbSt)) return;
+      if (["approval", "rendered", "cancelled", "done", "flow_video_qa_review"].includes(p.stageKey)) {
+        return;
+      }
+      const last = p.lastMessage;
+      if (STALL_CLOSED_PHRASES_RE.test(String(last.body || ""))) return;
 
-    const targetAgent = isStatusMessage(last) ? last.sender : last.recipient;
-    if (!AGENTS.some((a) => a.name === targetAgent)) return;
+      const ageMin = (now - new Date(last.created_at).getTime()) / 60000;
+      if (ageMin < STALL_MINUTES || ageMin > STALL_WINDOW_MINUTES) return;
 
-    const key = `stall-${p.id}-${last.id}`;
-    if (dismissedSet.has(key)) return;
+      const targetAgent = isStatusMessage(last) ? last.sender : last.recipient;
+      if (!AGENTS.some((a) => a.name === targetAgent)) return;
 
-    alerts.push({
-      key,
-      type: "stall",
-      projectId: p.id,
-      agent: targetAgent,
-      title: `${targetAgent} terhenti lebih dari ${Math.floor(ageMin)} menit di #${p.id}`,
-      desc: `Belum ada lanjutan setelah pesan #${last.id}. Cek layar Needs review (Allow/Deny) di chat utama akun ${targetAgent}.`,
-      timeIso: last.created_at,
-      msgId: last.id,
+      const key = `stall-${p.id}-${last.id}`;
+      if (dismissedSet.has(key)) return;
+
+      alerts.push({
+        key,
+        type: "stall",
+        projectId: p.id,
+        agent: targetAgent,
+        title: `${targetAgent} terhenti lebih dari ${Math.floor(ageMin)} menit di #${p.id}`,
+        desc: `Belum ada lanjutan setelah pesan #${last.id}. Cek layar Needs review (Allow/Deny) di chat utama akun ${targetAgent}.`,
+        timeIso: last.created_at,
+        msgId: last.id,
+      });
     });
-  });
+  }
 
   return alerts.sort(
     (a, b) => new Date(b.timeIso).getTime() - new Date(a.timeIso).getTime()
@@ -1377,6 +1430,86 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
   ];
 
   return sections.join("\n");
+}
+
+export async function getHibernationStatus() {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) {
+    try {
+      const res = await fetch(`${BRIDGE_URL}/hibernation`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        return {
+          ok: true,
+          paused: Boolean(data?.paused),
+          reason: String(data?.reason || ""),
+          updated_at: String(data?.updated_at || ""),
+        };
+      }
+    } catch {
+      // fallback ke baca tabel app_settings
+    }
+  }
+  try {
+    const { data, error } = await supabase
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", "agent_hibernation")
+      .maybeSingle();
+    if (!error && data) {
+      const val = data.value && typeof data.value === "object" ? data.value : {};
+      return {
+        ok: true,
+        paused: val.paused === true || data.value === true,
+        reason: String(val.reason || ""),
+        updated_at: String(data.updated_at || ""),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { ok: false, paused: false, reason: "", updated_at: "" };
+}
+
+export async function setHibernationStatus(paused, reason = "") {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return {
+      ok: false,
+      needToken: true,
+      error: `Isi dan simpan Token ${OWNER_DISPLAY_NAME} dulu di Sesi ${OWNER_DISPLAY_NAME}.`,
+    };
+  }
+  try {
+    const res = await fetch(`${BRIDGE_URL}/hibernation`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ paused: Boolean(paused), reason: String(reason || "") }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data?.error || `HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      paused: Boolean(data?.paused),
+      reason: String(data?.reason || ""),
+      updated_at: String(data?.updated_at || ""),
+    };
+  } catch {
+    return { ok: false, error: "Gagal menghubungi endpoint /bridge/hibernation." };
+  }
 }
 
 export async function emergencyStopAllAgents() {

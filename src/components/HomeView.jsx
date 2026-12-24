@@ -197,7 +197,7 @@ export default function HomeView({
         <section aria-label="Ringkasan 3 Pilar Proyek" className="mb-6 grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {PROJECT_FOLDERS.map((folder) => {
             const list = projects.filter((p) => (p.projectType || "affiliate") === folder.id);
-            const doneCount = list.filter((p) => p.isDone || p.isRendered).length;
+            const doneCount = list.filter((p) => (p.isDone || p.isRendered) && p.stageKey !== "incomplete").length;
             const activeCount = list.length - doneCount;
             const IconComp =
               folder.id === "short" ? Film : folder.id === "animation" ? Sparkles : ShoppingBag;
@@ -274,11 +274,11 @@ export default function HomeView({
                 const tel = extractAgentTelemetry(messages, ag.name);
                 const avatarSrc = ROLE_AVATARS[ag.name];
 
-                const usedPct = tel.usedPct !== null ? tel.usedPct : 0;
-                const leftPct = tel.leftPct !== null ? tel.leftPct : null;
+                const usedPct = Number.isFinite(tel.usedPct) ? tel.usedPct : 0;
+                const leftPct = Number.isFinite(tel.leftPct) ? tel.leftPct : null;
                 // Token bar: assume 31B free grant baseline if numericB <= 31, else 100%
                 const tokenFillPct =
-                  tel.tokenNumericB !== null
+                  Number.isFinite(tel.tokenNumericB) && tel.tokenNumericB > 0
                     ? Math.max(4, Math.min(100, Math.round((tel.tokenNumericB / 31) * 100)))
                     : 0;
 
@@ -362,9 +362,11 @@ export default function HomeView({
                           <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-[#1A1917]">Cadangan Token</span>
                             <span className="font-mono text-[11px] font-semibold text-[#1E6B52]">
-                              {tel.tokenLeftLabel !== "-"
-                                ? `Tersisa ${tel.tokenLeftLabel}`
-                                : "-"}
+                              {tel.tokenLeftLabel === "Belum terpakai"
+                                ? "Belum terpakai"
+                                : tel.tokenLeftLabel !== "-"
+                                  ? `Tersisa ${tel.tokenLeftLabel}`
+                                  : "-"}
                             </span>
                           </div>
                           <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
@@ -479,7 +481,15 @@ export default function HomeView({
                                 {p.stageLabel || p.countryLabel}
                               </span>
                             </div>
-                            {p.isDone ? (
+                            {p.stageKey === "incomplete" || p.dbStatus === "incomplete" ? (
+                              <span className="rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-2.5 py-0.5 text-[11px] font-semibold text-[#991B1B]">
+                                Render Belum Lengkap
+                              </span>
+                            ) : p.stageKey === "rendered" ? (
+                              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
+                                Rendered
+                              </span>
+                            ) : p.isDone ? (
                               <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
                                 Lolos Audit QA
                               </span>
