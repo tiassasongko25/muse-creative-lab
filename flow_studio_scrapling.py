@@ -623,7 +623,6 @@ def ensure_flow_chrome_running(force_visible: bool | None = None) -> str:
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-blink-features=AutomationControlled",
     ]
     startupinfo = None
     if use_offscreen:
@@ -1891,6 +1890,52 @@ def _get_image_dimensions(img_path: Path, fallback_w: int = 0, fallback_h: int =
     return int(fallback_w or 0), int(fallback_h or 0)
 
 
+REDO_BUTTON_SELECTOR = (
+    'button[aria-label="Redo"]:visible, '
+    'button[aria-label*="Redo" i]:visible, '
+    'button[aria-label*="Retry" i]:visible, '
+    'button[aria-label*="Regenerate" i]:visible, '
+    'button[aria-label*="Try again" i]:visible, '
+    'button[aria-label*="Ulangi" i]:visible, '
+    'button[aria-label*="Coba lagi" i]:visible'
+)
+
+
+async def human_move_and_click(page, locator) -> bool:
+    """Gerakkan kursor mouse secara manusiawi (8-12 langkah + jitter) ke bounding_box target lalu mouse down/up."""
+    try:
+        try:
+            await locator.scroll_into_view_if_needed(timeout=4000)
+        except Exception:
+            pass
+        box = await locator.bounding_box(timeout=5000)
+        if not box or box.get("width", 0) < 2 or box.get("height", 0) < 2:
+            return False
+
+        tx = float(box["x"]) + float(box["width"]) * random.uniform(0.36, 0.64)
+        ty = float(box["y"]) + float(box["height"]) * random.uniform(0.36, 0.64)
+
+        sx = max(10.0, tx + random.uniform(-160.0, 160.0))
+        sy = max(10.0, ty + random.uniform(-110.0, 110.0))
+        steps = random.randint(8, 12)
+        for i in range(1, steps + 1):
+            frac = i / float(steps)
+            jitter_x = random.uniform(-3.0, 3.0) if i < steps else 0.0
+            jitter_y = random.uniform(-3.0, 3.0) if i < steps else 0.0
+            cx = sx + (tx - sx) * frac + jitter_x
+            cy = sy + (ty - sy) * frac + jitter_y
+            await page.mouse.move(cx, cy)
+            await asyncio.sleep(random.uniform(0.015, 0.038))
+
+        await page.mouse.down()
+        await asyncio.sleep(random.uniform(0.08, 0.14))
+        await page.mouse.up()
+        return True
+    except Exception as exc:
+        print(f"[*] human_move_and_click fallback gagal ({exc}).")
+        return False
+
+
 async def generate_image_on_gemini(
     page,
     prompt_text: str,
@@ -1904,10 +1949,11 @@ async def generate_image_on_gemini(
     notify_bridge_on_fail: bool = True,
     _skip_images_chip: bool = False,
 ) -> bool:
+    global NEEDS_MANUAL_ACTION, MANUAL_REASON
     MAX_AUTO_RETRIES = 2
     print(f"[Gemini Web] Menyiapkan prompt {label} (percobaan {_retry_attempt + 1}/{MAX_AUTO_RETRIES + 1})...")
 
-    # Catat state DOM sebelum mengirim prompt / klik Retry
+    # Catat state DOM sebelum mengirim prompt / klik Redo
     before_gen_count = await count_generated_images_deep(page)
     before_state = await inspect_gemini_response_state_deep(page)
     before_resp_count = int(before_state.get("resp_count", 0))
@@ -1915,19 +1961,18 @@ async def generate_image_on_gemini(
 
     clicked_native_retry = False
     if _use_native_retry_click:
-        retry_btn = page.locator(
-            'button[aria-label*="Retry" i]:visible, button[aria-label*="Regenerate" i]:visible, '
-            'button[aria-label*="Try again" i]:visible, button[aria-label*="Coba lagi" i]:visible'
-        ).last
-        if await retry_btn.count() > 0:
-            try:
-                await retry_btn.click(timeout=6000)
+        redo_btn = page.locator(REDO_BUTTON_SELECTOR).last
+        if await redo_btn.count() > 0:
+            ok_click = await human_move_and_click(page, redo_btn)
+            if ok_click:
                 clicked_native_retry = True
-                print(f"[*] [Auto-Recovery TRANSIENT] Tombol Retry/Regenerate bawaan diklik untuk {label}.")
-            except Exception as exc:
-                print(f"[*] Klik tombol Retry bawaan gagal ({exc}), lanjut kirim ulang di chat baru...")
+                print(f"[+] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {_retry_attempt}) berhasil untuk {label}.")
+            else:
+                print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
 
     if not clicked_native_retry:
+        # Jeda alami setelah halaman siap agar tidak terdeteksi interaksi instan
+        await asyncio.sleep(random.uniform(1.2, 2.0))
         images_chip_status = "skipped_retry2" if _skip_images_chip else await ensure_gemini_images_tool_active(page)
         if attach_files:
             await upload_files_to_gemini(page, attach_files)
@@ -1961,16 +2006,19 @@ async def generate_image_on_gemini(
             await save_ui_tree_snapshot(page, f"gemini_no_editor_{label}")
             return False
 
-        await editor.click()
-        await page.wait_for_timeout(300)
+        if not await human_move_and_click(page, editor):
+            await editor.click()
+        await asyncio.sleep(random.uniform(0.25, 0.45))
         await page.keyboard.press("Control+A")
         await page.keyboard.press("Backspace")
         await editor.fill(final_prompt)
-        await page.wait_for_timeout(400)
+        # Jeda alami 0.8-1.5 detik setelah teks prompt dimasukkan sebelum klik Kirim
+        await asyncio.sleep(random.uniform(0.8, 1.5))
 
-        send_btn = page.locator('button[aria-label*="Send"], button[aria-label*="Kirim"], button.send-button').first
+        send_btn = page.locator('button[aria-label*="Send" i]:visible, button[aria-label*="Kirim" i]:visible, button.send-button:visible').first
         if await send_btn.count() > 0:
-            await send_btn.click()
+            if not await human_move_and_click(page, send_btn):
+                await page.keyboard.press("Enter")
         else:
             await page.keyboard.press("Enter")
 
@@ -2025,9 +2073,65 @@ async def generate_image_on_gemini(
             print(f"[!] {error_snippet}")
             break
 
-    # Auto-Recovery Bertingkat (maks 2 retry otomatis)
+    # Auto-Recovery Bertingkat (In-Place Redo ↻ sebagai Tahap 1 & 2, lalu Smart Pause 120 detik sebelum Hard-Stop)
     if error_category:
-        if error_category == "REFUSAL_FILTER" and _retry_attempt < MAX_AUTO_RETRIES:
+        is_soft_refusal_redo = (
+            error_category == "REFUSAL_FILTER"
+            and _retry_attempt == 0
+            and "having a hard time fulfilling" in (error_snippet or "").lower()
+        )
+        if (error_category == "TRANSIENT_ERROR" or is_soft_refusal_redo) and _retry_attempt < 2:
+            next_attempt = _retry_attempt + 1
+            wait_sec = random.uniform(4.0, 5.0) if next_attempt == 1 else 6.0
+            await asyncio.sleep(wait_sec)
+            has_redo = await page.locator(REDO_BUTTON_SELECTOR).count() > 0
+            if has_redo:
+                print(f"[*] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {next_attempt}/2) untuk {label}...")
+                return await generate_image_on_gemini(
+                    page,
+                    prompt_text=prompt_text,
+                    out_path=out_path,
+                    label=label,
+                    attach_files=attach_files,
+                    _retry_attempt=next_attempt,
+                    task_id=task_id,
+                    _use_native_retry_click=True,
+                    require_portrait_9_16=require_portrait_9_16,
+                    notify_bridge_on_fail=notify_bridge_on_fail,
+                    _skip_images_chip=_skip_images_chip,
+                )
+            # Fallback bila tombol Redo tidak ditemukan: buka /u/0/app dengan prompt ringkas
+            fallback_url = "https://gemini.google.com/u/0/app"
+            concise_prompt = condense_prompt_for_transient_retry(
+                prompt_text,
+                label=label,
+                require_portrait=require_portrait_9_16,
+                ultra_short=(next_attempt >= 2),
+            )
+            print(
+                f"[*] [Auto-Recovery {next_attempt}/2] Tombol Redo tidak ditemukan -> pindah ke {fallback_url} "
+                f"dengan prompt ringkas ({len(concise_prompt)} char) untuk {label}..."
+            )
+            await open_fresh_gemini_notebook_turn(
+                page,
+                f"TRANSIENT fallback {next_attempt}/2 {label}",
+                target_url=fallback_url,
+                allow_app_fallback=True,
+            )
+            return await generate_image_on_gemini(
+                page,
+                prompt_text=concise_prompt,
+                out_path=out_path,
+                label=label,
+                attach_files=attach_files,
+                _retry_attempt=next_attempt,
+                task_id=task_id,
+                _use_native_retry_click=False,
+                require_portrait_9_16=require_portrait_9_16,
+                notify_bridge_on_fail=notify_bridge_on_fail,
+                _skip_images_chip=(next_attempt >= 2),
+            )
+        elif error_category == "REFUSAL_FILTER" and _retry_attempt < MAX_AUTO_RETRIES:
             if _retry_attempt == 0:
                 print(f"[*] [Auto-Recovery REFUSAL 1/2] Membuka chat baru & menetralkan prompt katalog studio untuk {label}...")
                 neutral_prompt = sanitize_prompt_for_refusal_retry(prompt_text)
@@ -2075,71 +2179,67 @@ async def generate_image_on_gemini(
                 require_portrait_9_16=require_portrait_9_16,
                 notify_bridge_on_fail=notify_bridge_on_fail,
             )
-        elif error_category == "TRANSIENT_ERROR" and _retry_attempt < 2:
-            next_attempt = _retry_attempt + 1
-            is_retry2 = next_attempt >= 2
-            fallback_url = "https://gemini.google.com/u/0/app"
-            concise_prompt = condense_prompt_for_transient_retry(
-                prompt_text,
-                label=label,
-                require_portrait=require_portrait_9_16,
-                ultra_short=is_retry2,
+
+        # Jaring Pengaman "Smart Pause 120 Detik" sebelum Hard-Stop (beri kesempatan 1 klik Redo manual)
+        recovered_manually = False
+        if error_category in ("TRANSIENT_ERROR", "REFUSAL_FILTER"):
+            NEEDS_MANUAL_ACTION = True
+            MANUAL_REASON = (
+                "Gemini butuh 1 klik Redo (↻) manual di Chrome FlowStudio — "
+                "klik Buka Chrome lalu tekan ikon Redo"
             )
             print(
-                f"[*] [Auto-Recovery TRANSIENT {next_attempt}/2] Alasan='{error_snippet[:100]}' | Jeda 6 detik -> "
-                f"pindah ke {fallback_url} | chip_Images={'SKIP' if is_retry2 else 'ON'} | "
-                f"prompt ringkas ({len(concise_prompt)} char) untuk {label}..."
+                f"[!] [SMART PAUSE 120d] {label} masih {error_category} setelah auto-Redo. "
+                f"Menunggu 1 klik Redo (↻) manual di Chrome FlowStudio (maks 120 detik)..."
             )
-            await page.wait_for_timeout(6000)
-            await open_fresh_gemini_notebook_turn(
-                page,
-                f"TRANSIENT retry {next_attempt}/2 {label}",
-                target_url=fallback_url,
-                allow_app_fallback=True,
-            )
-            return await generate_image_on_gemini(
-                page,
-                prompt_text=concise_prompt,
-                out_path=out_path,
-                label=label,
-                attach_files=attach_files,
-                _retry_attempt=next_attempt,
-                task_id=task_id,
-                _use_native_retry_click=False,
-                require_portrait_9_16=require_portrait_9_16,
-                notify_bridge_on_fail=notify_bridge_on_fail,
-                _skip_images_chip=is_retry2,
-            )
+            for sec_wait in range(1, 121):
+                if STOP_REQUESTED:
+                    break
+                await page.wait_for_timeout(1000)
+                if await count_generated_images_deep(page) > before_gen_count:
+                    recovered_manually = True
+                    print(
+                        f"[+] [SMART PAUSE] Gambar baru terdeteksi pada detik ke-{sec_wait} setelah Redo manual! "
+                        f"Melanjutkan unduh & pipeline..."
+                    )
+                    break
+                if sec_wait % 20 == 0:
+                    print(f"[*] [SMART PAUSE] Masih menunggu Redo manual untuk {label} ({sec_wait}/120 detik)...")
+            NEEDS_MANUAL_ACTION = False
+            MANUAL_REASON = ""
+            if recovered_manually and HEADLESS_MODE and BROWSER_STATE == "visible_manual":
+                set_flow_chrome_window_visibility(False)
 
-        # Fail-Safe: semua retry habis -> simpan screenshot, log error, dan kirim notifikasi singkat ke bridge
-        reason_str = f"{error_category}: {error_snippet or 'Gagal generate gambar di Gemini Web'}"
-        LAST_GEMINI_ERROR.update({"category": error_category, "reason": reason_str, "snippet": error_snippet})
-        debug_shot = Path(__file__).resolve().parent / "debug_gemini_asset.png"
-        try:
-            await page.screenshot(path=str(debug_shot), full_page=False)
-            await save_ui_tree_snapshot(page, f"gemini_{error_category.lower()}_{label}")
-            print(f"[!] [FAIL-SAFE] {label} gagal setelah auto-recovery ({reason_str}). Screenshot: {debug_shot}")
-        except Exception as exc_ss:
-            print(f"[!] [FAIL-SAFE] {label} gagal ({reason_str}); gagal simpan screenshot: {exc_ss}")
-        if task_id and notify_bridge_on_fail:
-            post_to_muse_bridge(
-                sender="FlowWorker",
-                recipient="Manager",
-                task_id=task_id,
-                event_type="FLOW_GEMINI_ERROR",
-                content=(
-                    f"[FLOW_GEMINI_ERROR] Gagal generate {label} pada Gemini Web setelah auto-recovery.\n"
-                    f"Kategori: {error_category}\n"
-                    f"Respons Gemini: {error_snippet or '(kosong)'}"
-                ),
-                metadata={
-                    "stage": "gemini_error",
-                    "label": label,
-                    "gemini_error_category": error_category,
-                    "gemini_error_reason": reason_str,
-                },
-            )
-        return False
+        if not recovered_manually:
+            # Fail-Safe: semua retry + Smart Pause habis -> simpan screenshot, log error, dan kirim notifikasi singkat ke bridge
+            reason_str = f"{error_category}: {error_snippet or 'Gagal generate gambar di Gemini Web'}"
+            LAST_GEMINI_ERROR.update({"category": error_category, "reason": reason_str, "snippet": error_snippet})
+            debug_shot = Path(__file__).resolve().parent / "debug_gemini_asset.png"
+            try:
+                await page.screenshot(path=str(debug_shot), full_page=False)
+                await save_ui_tree_snapshot(page, f"gemini_{error_category.lower()}_{label}")
+                print(f"[!] [FAIL-SAFE] {label} gagal setelah auto-recovery & Smart Pause ({reason_str}). Screenshot: {debug_shot}")
+            except Exception as exc_ss:
+                print(f"[!] [FAIL-SAFE] {label} gagal ({reason_str}); gagal simpan screenshot: {exc_ss}")
+            if task_id and notify_bridge_on_fail:
+                post_to_muse_bridge(
+                    sender="FlowWorker",
+                    recipient="Manager",
+                    task_id=task_id,
+                    event_type="FLOW_GEMINI_ERROR",
+                    content=(
+                        f"[FLOW_GEMINI_ERROR] Gagal generate {label} pada Gemini Web setelah auto-recovery.\n"
+                        f"Kategori: {error_category}\n"
+                        f"Respons Gemini: {error_snippet or '(kosong)'}"
+                    ),
+                    metadata={
+                        "stage": "gemini_error",
+                        "label": label,
+                        "gemini_error_category": error_category,
+                        "gemini_error_reason": reason_str,
+                    },
+                )
+            return False
 
     # Tunggu <img> valid (complete === true & naturalWidth >= 300) di dalam <generated-image> terbaru
     print(f"[Gemini Web] Menunggu <img src> resolusi penuh di dalam <generated-image> terbaru...")
@@ -3273,7 +3373,7 @@ async def run_render_pipeline(
         need_new_char = False
         if want_new_char:
             if has_valid_file(new_char_path):
-                print(f"[SKIP] File aset sudah tersedia, memakai file lokal: {new_char_path}")
+                print(f"[SKIP] Menggunakan aset lokal yang sudah tersedia: {new_char_path}")
                 char_path = new_char_path
                 char_paths = [new_char_path]
             else:
@@ -3282,7 +3382,7 @@ async def run_render_pipeline(
         need_new_env = False
         if want_new_env:
             if has_valid_file(new_env_path):
-                print(f"[SKIP] File aset sudah tersedia, memakai file lokal: {new_env_path}")
+                print(f"[SKIP] Menggunakan aset lokal yang sudah tersedia: {new_env_path}")
                 env_path = new_env_path
             else:
                 need_new_env = True

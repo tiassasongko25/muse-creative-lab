@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 19:06 WIB
+- **Terakhir diperbarui:** 2026-12-24 19:31 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Clean Chrome `:9223`, Klik Manusiawi (`human_move_and_click`), Auto-Recovery In-Place `Redo (↻)`, & Smart Pause 120 Detik (`flow_studio_scrapling.py`):**
+    1) Menghapus flag `--disable-blink-features=AutomationControlled` dari peluncuran Chrome `C:\FlowStudio` (`:9223`) agar banner peringatan hilang, serta menambahkan `human_move_and_click(page, locator)` (8–12 langkah mouse dengan jitter + `mouse.down`/`up` 0.08–0.14 dtk) dan jeda alami 1.2–2.0 dtk (halaman siap) + 0.8–1.5 dtk (sebelum kirim).
+    2) Mengubah auto-recovery `TRANSIENT_ERROR` (dan soft refusal `"having a hard time fulfilling"`) menjadi **In-Place Redo (`button[aria-label="Redo"]`)**: Retry 1 tunggu 4–5 dtk lalu klik `Redo (↻)` di tempat lewat `human_move_and_click`, Retry 2 tunggu 6 dtk lalu klik `Redo (↻)` kedua (fallback `/u/0/app` bila tombol tidak ditemukan).
+    3) Menambahkan jaring pengaman **Smart Pause 120 Detik** sebelum `HARD-STOP`: menyetel `needs_manual_action = True` dengan instruksi klik `Redo (↻)` manual di web app sambil memantau `<generated-image>` tiap 1 dtk; begitu gambar muncul, otomatis reset status, sembunyikan jendela Chrome lagi, dan lanjutkan seluruh pipeline sampai `04_video.mp4`.
+    4) Memperjelas log Smart Resume `[SKIP]` untuk aset `NEW Character-Set` / `NEW Environment-Set` yang sudah ada (> 10 KB) di Drive.
   - **Prompt Ringkas 2x2 (<= 320 char), Fallback Pasti `/u/0/app`, & Retry 2 Tanpa Chip `Images` (`flow_studio_scrapling.py`):**
     1) Merombak `condense_prompt_for_transient_retry()` + `_extract_core_visual_desc()` agar benar-benar menyederhanakan template 11-panel menjadi format 2x2 bersih: `Environment` / `Character` / `Product` <= 320 char (Retry 1) dan <= 250 char (Retry 2), serta `Storyboard` / `First Frame` <= 450 char.
     2) Memperbaiki bug fallback URL pada `TRANSIENT_ERROR` (sebelumnya `/u/0/app/<chat_id>` memicu balik ke `GEMINI_NOTEBOOK_URL`): menambahkan `allow_app_fallback=True` pada `open_fresh_gemini_notebook_turn` agar Retry 1 & Retry 2 selalu langsung membuka `https://gemini.google.com/u/0/app` dan mencetak `page.url` aktual.
