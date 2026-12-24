@@ -2,18 +2,21 @@ import argparse
 import asyncio
 import json
 import os
+import queue
 import random
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 from urllib.request import Request, urlopen
 
 from scrapling.fetchers import AsyncRemoteSession
@@ -128,25 +131,145 @@ DETECTED_MESSAGE_SCHEMA: dict[str, str] = {
 
 
 # ==============================================================================
-# MANAJEMEN CHROME CDP (AUTO-HEAL PROFIL SHOPEESCOUT)
+# MANAJEMEN CHROME CDP (ON-DEMAND HEADLESS + AUTO-CLOSE IDLE + LIVE MONITORING)
 # ==============================================================================
+HEADLESS_MODE = os.getenv("HEADLESS_MODE", "false").strip().lower() in ("1", "true", "yes")
+IDLE_CLOSE_SEC = int(os.getenv("SCOUT_IDLE_CLOSE_SEC", "300"))
+STUDIO_LOG_FILE = os.getenv("STUDIO_LOG_FILE", "").strip()
+
+LOG_BUFFER: deque[dict[str, Any]] = deque(maxlen=200)
+LOG_LOCK = threading.Lock()
+SSE_SUBSCRIBERS: set[queue.Queue[dict[str, Any]]] = set()
+
+BROWSER_STATE = "stopped"  # stopped | headless_running | visible_manual
+ACTIVE_JOB: dict[str, Any] | None = None
+NEEDS_MANUAL_ACTION = False
+MANUAL_REASON = ""
+LAST_ACTIVITY_TS = 0.0
+CHROME_PROC: subprocess.Popen[Any] | None = None
+
+
+def emit_worker_log(message: str, level: str = "info") -> None:
+    txt = str(message).strip()
+    if not txt:
+        return
+    lvl = level
+    if txt.startswith("[!]"):
+        lvl = "warn"
+    elif txt.startswith("[+]"):
+        lvl = "info"
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "worker": "shopee_scout",
+        "role": "ShopeeScout",
+        "level": lvl,
+        "message": txt,
+    }
+    with LOG_LOCK:
+        LOG_BUFFER.append(entry)
+        dead: list[queue.Queue[dict[str, Any]]] = []
+        for q in SSE_SUBSCRIBERS:
+            try:
+                q.put_nowait(entry)
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            SSE_SUBSCRIBERS.discard(q)
+    if STUDIO_LOG_FILE:
+        try:
+            lp = Path(STUDIO_LOG_FILE)
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            with lp.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{datetime.now().strftime('%H:%M:%S')}] {txt}\n")
+        except Exception:
+            pass
+
+
+class _StdoutLogTee:
+    def __init__(self, orig: Any) -> None:
+        self._orig = orig
+        self._buf = ""
+
+    def write(self, data: str) -> int:
+        if self._orig is not None:
+            try:
+                self._orig.write(data)
+            except Exception:
+                pass
+        self._buf += data
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                emit_worker_log(line)
+        return len(data)
+
+    def flush(self) -> None:
+        if self._orig is not None:
+            try:
+                self._orig.flush()
+            except Exception:
+                pass
+
+
 def is_port_open(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(1.0)
         return sock.connect_ex((host, port)) == 0
 
 
-def ensure_chrome_cdp_running() -> str:
+def close_chrome_cdp(reason: str = "idle") -> None:
+    global BROWSER_STATE, CHROME_PROC
+    port = CONFIG["cdp_port"]
+    if CHROME_PROC is not None:
+        try:
+            if CHROME_PROC.poll() is None:
+                CHROME_PROC.terminate()
+                try:
+                    CHROME_PROC.wait(timeout=4)
+                except Exception:
+                    CHROME_PROC.kill()
+        except Exception:
+            pass
+        CHROME_PROC = None
+    try:
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' }} | "
+            f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+    BROWSER_STATE = "stopped"
+    print(f"[*] Chrome ShopeeScout CDP :{port} ditutup ({reason}).")
+
+
+def ensure_chrome_cdp_running(force_visible: bool | None = None) -> str:
     """
     Memastikan Chrome dengan profil C:\\ShopeeScout berjalan di port 9222.
-    Membersihkan lockfile sisa crash sebelum meluncurkan ulang Chrome.
+    Mendukung on-demand --headless=new saat HEADLESS_MODE=true serta mode visible manual.
     """
+    global BROWSER_STATE, LAST_ACTIVITY_TS, CHROME_PROC
     port = CONFIG["cdp_port"]
     cdp_url = f"http://127.0.0.1:{port}"
+    use_headless = (not force_visible) if force_visible is not None else HEADLESS_MODE
+    desired_state = "headless_running" if use_headless else "visible_manual"
+    LAST_ACTIVITY_TS = time.time()
 
     if is_port_open("127.0.0.1", port):
-        print(f"[*] Port {port} sudah aktif (terhubung ke Chrome yang sudah terbuka).")
-        return cdp_url
+        if force_visible is None or BROWSER_STATE == desired_state:
+            if BROWSER_STATE == "stopped":
+                BROWSER_STATE = desired_state
+            print(f"[*] Port {port} sudah aktif (terhubung ke Chrome yang sudah terbuka).")
+            return cdp_url
+        close_chrome_cdp("ganti mode headless/visible")
+        time.sleep(0.8)
 
     chrome_exe = CONFIG["chrome_exe"]
     if not Path(chrome_exe).exists():
@@ -165,27 +288,71 @@ def ensure_chrome_cdp_running() -> str:
             except OSError:
                 pass
 
-    print(f"[*] Membuka Chrome profil '{profile_dir}' pada CDP port {port}...")
-    subprocess.Popen(
-        [
-            chrome_exe,
-            f"--remote-debugging-port={port}",
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "https://shopee.co.id",
-        ],
+    args = [
+        chrome_exe,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1366,900",
+    ]
+    if use_headless:
+        args.append("--headless=new")
+    else:
+        args.append("--new-window")
+    args.append("https://shopee.co.id")
+
+    print(f"[*] Membuka Chrome profil '{profile_dir}' ({'headless' if use_headless else 'terlihat'}) pada CDP port {port}...")
+    CHROME_PROC = subprocess.Popen(
+        args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if use_headless else 0,
     )
 
-    for _ in range(20):
+    for _ in range(25):
         if is_port_open("127.0.0.1", port):
             time.sleep(1.5)
+            BROWSER_STATE = desired_state
             return cdp_url
         time.sleep(0.5)
 
     raise RuntimeError(f"Gagal membuka Chrome CDP di port {port}. Pastikan tidak ada proses Chrome terkunci.")
+
+
+async def capture_scout_screenshot() -> bytes | None:
+    port = CONFIG["cdp_port"]
+    if not is_port_open("127.0.0.1", port):
+        return None
+    cdp_url = f"http://127.0.0.1:{port}"
+    shot: bytes | None = None
+    try:
+        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+            async def grab(page):
+                nonlocal shot
+                pages = page.context.pages
+                target = pages[-1] if pages else page
+                shot = await target.screenshot(type="png", full_page=False)
+
+            await session.fetch("https://shopee.co.id", page_action=grab, network_idle=False, timeout=15000)
+    except Exception as exc:
+        print(f"[!] Gagal ambil screenshot ShopeeScout: {exc}")
+    return shot
+
+
+async def idle_chrome_reaper() -> None:
+    """Tutup Chrome headless ShopeeScout jika idle > 5 menit dan tidak butuh aksi manual."""
+    while True:
+        await asyncio.sleep(30)
+        if (
+            BROWSER_STATE == "headless_running"
+            and ACTIVE_JOB is None
+            and not NEEDS_MANUAL_ACTION
+            and LAST_ACTIVITY_TS > 0
+            and (time.time() - LAST_ACTIVITY_TS) > IDLE_CLOSE_SEC
+        ):
+            close_chrome_cdp(f"idle > {IDLE_CLOSE_SEC // 60} menit")
 
 
 # ==============================================================================
@@ -415,7 +582,10 @@ async def inspect_and_wait_human_check(page, timeout_sec: int = 120) -> None:
     has_captcha = "/verify/" in current_url or await page.locator(SELECTORS["captcha_wall"]).count() > 0
 
     if has_login or has_captcha:
+        global NEEDS_MANUAL_ACTION, MANUAL_REASON
         status = "Form Login" if has_login else "Verifikasi / CAPTCHA"
+        NEEDS_MANUAL_ACTION = True
+        MANUAL_REASON = "Login / CAPTCHA Shopee terdeteksi"
         print(f"\n[!] Terdeteksi {status} pada: {page.url}")
         print("[!] Selesaikan secara manual di jendela Chrome profil ShopeeScout...")
 
@@ -428,6 +598,8 @@ async def inspect_and_wait_human_check(page, timeout_sec: int = 120) -> None:
             still_captcha = "/verify/" in url_now or await page.locator(SELECTORS["captcha_wall"]).count() > 0
 
             if not still_login and not still_captcha:
+                NEEDS_MANUAL_ACTION = False
+                MANUAL_REASON = ""
                 print("[+] Login/verifikasi selesai! Melanjutkan pipeline...\n")
                 await page.wait_for_timeout(1500)
                 return
@@ -1500,9 +1672,13 @@ async def supabase_queue_poller() -> None:
 
 async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
     """Menjalankan HTTP Bridge lokal (:8765) untuk Web App + opsional Supabase Poller."""
+    sys.stdout = _StdoutLogTee(sys.stdout)  # type: ignore[assignment]
     main_loop = asyncio.get_running_loop()
 
     class MuseLocalHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
         def _send_json(self, code: int, data: dict[str, Any]) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             try:
@@ -1523,50 +1699,160 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
             self.end_headers()
 
         def do_GET(self):
-            if self.path == "/health":
-                self._send_json(200, {"status": "ok", "cdp_port": CONFIG["cdp_port"]})
+            global BROWSER_STATE
+            route = urlparse(self.path).path.rstrip("/")
+            if route == "/health":
+                if not is_port_open("127.0.0.1", CONFIG["cdp_port"]) and BROWSER_STATE != "stopped":
+                    BROWSER_STATE = "stopped"
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "cdp_port": CONFIG["cdp_port"],
+                        "headless_mode": HEADLESS_MODE,
+                        "browser_state": BROWSER_STATE,
+                        "active_job": ACTIVE_JOB,
+                        "needs_manual_action": NEEDS_MANUAL_ACTION,
+                        "manual_reason": MANUAL_REASON,
+                    },
+                )
+            elif route == "/logs":
+                with LOG_LOCK:
+                    items = list(LOG_BUFFER)[-100:]
+                self._send_json(200, {"ok": True, "logs": items})
+            elif route == "/live-logs":
+                q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=250)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    with LOG_LOCK:
+                        snapshot = list(LOG_BUFFER)[-100:]
+                        SSE_SUBSCRIBERS.add(q)
+                    for item in snapshot:
+                        self.wfile.write(f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            item = q.get(timeout=15)
+                            self.wfile.write(f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (ConnectionAbortedError, BrokenPipeError, OSError):
+                    pass
+                finally:
+                    with LOG_LOCK:
+                        SSE_SUBSCRIBERS.discard(q)
+            elif route == "/screenshot":
+                if not is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                    self._send_json(404, {"ok": False, "error": "Chrome ShopeeScout sedang tidur/mati."})
+                    return
+                fut = asyncio.run_coroutine_threadsafe(capture_scout_screenshot(), main_loop)
+                try:
+                    png = fut.result(timeout=18)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                if not png:
+                    self._send_json(404, {"ok": False, "error": "Screenshot ShopeeScout tidak tersedia."})
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.end_headers()
+                    self.wfile.write(png)
+                except (ConnectionAbortedError, BrokenPipeError):
+                    pass
             else:
                 self._send_json(404, {"error": "Not found"})
 
         def do_POST(self):
+            global STOP_REQUESTED, NEEDS_MANUAL_ACTION, MANUAL_REASON, ACTIVE_JOB, LAST_ACTIVITY_TS
+            route = urlparse(self.path).path.rstrip("/")
             length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(length).decode("utf-8") if length else "{}"
             try:
-                body = json.loads(raw_body)
+                body = json.loads(raw_body) if raw_body.strip() else {}
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
             try:
-                if self.path == "/stop-all":
+                if route == "/stop-all":
                     trigger_emergency_stop("HTTP POST /stop-all")
+                    ACTIVE_JOB = None
+                    if body.get("close_browsers"):
+                        close_chrome_cdp("stop-all")
                     self._send_json(200, {"ok": True, "stopped": True, "worker": "shopee_scout"})
 
-                elif self.path == "/discover":
-                    global STOP_REQUESTED
+                elif route == "/show-browser":
+                    ensure_chrome_cdp_running(force_visible=True)
+                    self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE})
+
+                elif route == "/hide-browser":
+                    NEEDS_MANUAL_ACTION = False
+                    MANUAL_REASON = ""
+                    close_chrome_cdp("hide-browser")
+                    self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE, "needs_manual_action": False})
+
+                elif route == "/discover":
                     STOP_REQUESTED = False
-                    fut = asyncio.run_coroutine_threadsafe(
-                        run_stage1_discover(
-                            keyword=body["keyword"],
-                            max_products=int(body.get("max_products", 20)),
-                            task_id=body.get("task_id"),
-                        ),
-                        main_loop,
-                    )
+                    LAST_ACTIVITY_TS = time.time()
+
+                    async def _wrapped_discover():
+                        global ACTIVE_JOB, LAST_ACTIVITY_TS
+                        ACTIVE_JOB = {
+                            "task_id": body.get("task_id") or "discover",
+                            "stage": "discover",
+                            "percent": 25,
+                            "detail": f"Scout Terlaris: {body['keyword']}",
+                        }
+                        try:
+                            return await run_stage1_discover(
+                                keyword=body["keyword"],
+                                max_products=int(body.get("max_products", 20)),
+                                task_id=body.get("task_id"),
+                            )
+                        finally:
+                            ACTIVE_JOB = None
+                            LAST_ACTIVITY_TS = time.time()
+
+                    fut = asyncio.run_coroutine_threadsafe(_wrapped_discover(), main_loop)
                     ACTIVE_FUTURES.add(fut)
                     fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                     self._send_json(202, {"ok": True, "queued": True, "keyword": body["keyword"], "task_id": body.get("task_id")})
 
-                elif self.path == "/qa-approved":
+                elif route == "/qa-approved":
                     STOP_REQUESTED = False
+                    LAST_ACTIVITY_TS = time.time()
                     approved = body if isinstance(body, list) else body.get("approved_products", [])
-                    fut = asyncio.run_coroutine_threadsafe(
-                        run_stage2_enrich_for_eksekusi(
-                            approved_items=approved,
-                            task_id=body.get("task_id") if isinstance(body, dict) else None,
-                        ),
-                        main_loop,
-                    )
+
+                    async def _wrapped_enrich():
+                        global ACTIVE_JOB, LAST_ACTIVITY_TS
+                        ACTIVE_JOB = {
+                            "task_id": (body.get("task_id") if isinstance(body, dict) else None) or "enrich",
+                            "stage": "qa_enrich",
+                            "percent": 50,
+                            "detail": f"Tarik detail {len(approved)} produk Shopee",
+                        }
+                        try:
+                            return await run_stage2_enrich_for_eksekusi(
+                                approved_items=approved,
+                                task_id=body.get("task_id") if isinstance(body, dict) else None,
+                            )
+                        finally:
+                            ACTIVE_JOB = None
+                            LAST_ACTIVITY_TS = time.time()
+
+                    fut = asyncio.run_coroutine_threadsafe(_wrapped_enrich(), main_loop)
                     ACTIVE_FUTURES.add(fut)
                     fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                     self._send_json(202, {"ok": True, "queued": True, "count": len(approved)})
@@ -1575,20 +1861,30 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 
-    server = HTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseLocalHandler)
+    server = ThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), MuseLocalHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"[*] Muse Creative Lab Local Scout Bridge aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']}")
+    print(
+        f"[*] Muse Creative Lab Local Scout Bridge aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']} "
+        f"(HEADLESS_MODE={HEADLESS_MODE}, Auto-Close Idle={IDLE_CLOSE_SEC}s)"
+    )
 
-    try:
-        ensure_chrome_cdp_running()
-        print(f"[+] Chrome profil ShopeeScout siap di port {CONFIG['cdp_port']}.")
-    except Exception as exc:
-        print(f"[!] Gagal membuka Chrome otomatis saat startup: {exc}")
-
-    if enable_supabase_poll and CONFIG["supabase_key"]:
-        await supabase_queue_poller()
+    if not HEADLESS_MODE:
+        try:
+            ensure_chrome_cdp_running(force_visible=True)
+            print(f"[+] Chrome profil ShopeeScout siap di port {CONFIG['cdp_port']}.")
+        except Exception as exc:
+            print(f"[!] Gagal membuka Chrome otomatis saat startup: {exc}")
     else:
-        await asyncio.Event().wait()
+        print("[*] Mode On-Demand Headless aktif: Chrome ShopeeScout standby (belum dibuka hingga ada job).")
+
+    reaper_task = asyncio.create_task(idle_chrome_reaper())
+    try:
+        if enable_supabase_poll and CONFIG["supabase_key"]:
+            await supabase_queue_poller()
+        else:
+            await asyncio.Event().wait()
+    finally:
+        reaper_task.cancel()
 
 
 # ==============================================================================

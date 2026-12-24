@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 16:15 WIB
+- **Terakhir diperbarui:** 2026-12-24 17:06 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Zero-Window Background Studio + On-Demand Headless + Live SSE Monitoring (`muse_wake_watcher.py`, `shopee_scout_scrapling.py`, `flow_studio_scrapling.py`, `start-background-studio.vbs`, `scripts/start-background-studio.ps1`, `scripts/stop-background-studio.ps1`, `scripts/pasang-autostart-windows.ps1`, `.gitignore`):**
+    1) **`muse_wake_watcher.py` (`:8767`):** Watcher baru untuk 4 akun Muse (`Manager :9224`, `RnD :9225`, `Eksekusi :9226`, `QA :9227`) memakai profil Chrome login permanen (`%LOCALAPPDATA%\MuseCreativeLab\ChromeProfiles\<Role>`). Startup 0 Chrome (on-demand `--headless=new` + warm headless < 2 dtk + auto-close idle 10 menit), listener Supabase Realtime WebSocket + fallback REST 10 dtk (backoff + jitter), cek hibernasi global (`GET /bridge/hibernation`), filter ketat penerima, serta endpoint HTTP lengkap (`/health`, `/live-logs` SSE, `/logs`, `/screenshot?role=...`, `/wake`, `/show-browser`, `/hide-browser`, `/stop-all`).
+    2) **Upgrade Headless On-Demand & Live Monitoring (`shopee_scout_scrapling.py :8765` & `flow_studio_scrapling.py :8766`):** Upgrade `ThreadingHTTPServer`, dukungan `HEADLESS_MODE=true` (on-demand `--headless=new` + auto-close idle 5 menit), status `needs_manual_action`/`manual_reason` saat login/CAPTCHA Shopee, `_StdoutLogTee` ring-buffer 200 log, dan endpoint standar (`/health` lengkap dengan `browser_state`/`active_job`/`needs_manual_action`, `/live-logs` SSE, `/logs`, `/screenshot`, `/show-browser`, `/hide-browser`) tanpa mengubah alur Gemini Web, `<generated-image>`, Google Flow, atau Smart Resume `[SKIP]`.
+    3) **Silent Launcher & Autostart Windows:** Menambahkan `start-background-studio.vbs` (0 kedipan jendela), `scripts/start-background-studio.ps1` (anti-duplikat port + rotasi log di `logs/`), `scripts/stop-background-studio.ps1` (hanya tutup worker & Chrome studio port `9222-9227`, Chrome pribadi aman), dan `scripts/pasang-autostart-windows.ps1` (`MuseCreativeLabBackground.lnk` di Windows Startup).
   - **Hardening Worker Lokal — Startup Healthcheck, Exponential Backoff + Jitter, Cek Hibernasi Global, & Guard QA/Flow (`flow_studio_scrapling.py`, `shopee_scout_scrapling.py`):**
     1) **Startup Dependency Check & `/health` (`:8766`):** Menambahkan `check_media_dependencies()` (`cv2_ready`, `ffmpeg_ready`) yang dicetak saat startup dan disertakan pada respons `GET /health`.
     2) **Parser Draf Eksekusi & Retry `TURN_LIMIT` (`:8766`):** Memastikan `fetch_latest_eksekusi_draft` selalu mengabaikan pesan dari `QA`, menaikkan auto-recovery `TURN_LIMIT` menjadi maks 2x retry di sesi baru `GEMINI_NOTEBOOK_URL`, dan menyimpan screenshot `debug_google_flow.png` pada hard-stop gagal upload Langkah 3/5 Google Flow.

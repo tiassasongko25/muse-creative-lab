@@ -4,19 +4,23 @@ import base64
 import json
 import mimetypes
 import os
+import queue
 import random
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
-from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from collections import deque
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from scrapling.fetchers import AsyncRemoteSession
@@ -306,20 +310,139 @@ def build_split_storyboard_prompt(
 
 
 # ==============================================================================
-# MANAJEMEN CHROME CDP (PROFIL C:\FlowStudio DI PORT 9223)
+# MANAJEMEN CHROME CDP (PROFIL C:\FlowStudio DI PORT 9223 — ON-DEMAND HEADLESS)
 # ==============================================================================
+HEADLESS_MODE = os.getenv("HEADLESS_MODE", "false").strip().lower() in ("1", "true", "yes")
+IDLE_CLOSE_SEC = int(os.getenv("FLOW_IDLE_CLOSE_SEC", "300"))
+STUDIO_LOG_FILE = os.getenv("STUDIO_LOG_FILE", "").strip()
+
+LOG_BUFFER: deque[dict[str, Any]] = deque(maxlen=200)
+LOG_LOCK = threading.Lock()
+SSE_SUBSCRIBERS: set[queue.Queue[dict[str, Any]]] = set()
+
+BROWSER_STATE = "stopped"  # stopped | headless_running | visible_manual
+ACTIVE_JOB: dict[str, Any] | None = None
+NEEDS_MANUAL_ACTION = False
+MANUAL_REASON = ""
+LAST_ACTIVITY_TS = 0.0
+CHROME_PROC: subprocess.Popen[Any] | None = None
+
+
+def emit_worker_log(message: str, level: str = "info") -> None:
+    txt = str(message).strip()
+    if not txt:
+        return
+    lvl = level
+    if txt.startswith("[!]"):
+        lvl = "warn"
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "worker": "flow_studio",
+        "role": "FlowStudio",
+        "level": lvl,
+        "message": txt,
+    }
+    with LOG_LOCK:
+        LOG_BUFFER.append(entry)
+        dead: list[queue.Queue[dict[str, Any]]] = []
+        for q in SSE_SUBSCRIBERS:
+            try:
+                q.put_nowait(entry)
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            SSE_SUBSCRIBERS.discard(q)
+    if STUDIO_LOG_FILE:
+        try:
+            lp = Path(STUDIO_LOG_FILE)
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            with lp.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{datetime.now().strftime('%H:%M:%S')}] {txt}\n")
+        except Exception:
+            pass
+
+
+class _StdoutLogTee:
+    def __init__(self, orig: Any) -> None:
+        self._orig = orig
+        self._buf = ""
+
+    def write(self, data: str) -> int:
+        if self._orig is not None:
+            try:
+                self._orig.write(data)
+            except Exception:
+                pass
+        self._buf += data
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                emit_worker_log(line)
+        return len(data)
+
+    def flush(self) -> None:
+        if self._orig is not None:
+            try:
+                self._orig.flush()
+            except Exception:
+                pass
+
+
 def is_port_open(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(1.0)
         return sock.connect_ex((host, port)) == 0
 
 
-def ensure_flow_chrome_running() -> str:
+def close_flow_chrome(reason: str = "idle") -> None:
+    global BROWSER_STATE, CHROME_PROC
+    port = CONFIG["cdp_port"]
+    if CHROME_PROC is not None:
+        try:
+            if CHROME_PROC.poll() is None:
+                CHROME_PROC.terminate()
+                try:
+                    CHROME_PROC.wait(timeout=4)
+                except Exception:
+                    CHROME_PROC.kill()
+        except Exception:
+            pass
+        CHROME_PROC = None
+    try:
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' }} | "
+            f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+    BROWSER_STATE = "stopped"
+    print(f"[*] Chrome FlowStudio CDP :{port} ditutup ({reason}).")
+
+
+def ensure_flow_chrome_running(force_visible: bool | None = None) -> str:
+    global BROWSER_STATE, LAST_ACTIVITY_TS, CHROME_PROC
     port = CONFIG["cdp_port"]
     cdp_url = f"http://127.0.0.1:{port}"
+    use_headless = (not force_visible) if force_visible is not None else HEADLESS_MODE
+    desired_state = "headless_running" if use_headless else "visible_manual"
+    LAST_ACTIVITY_TS = time.time()
+
     if is_port_open("127.0.0.1", port):
-        print(f"[*] Port {port} sudah aktif (terhubung ke Chrome FlowStudio yang terbuka).")
-        return cdp_url
+        if force_visible is None or BROWSER_STATE == desired_state:
+            if BROWSER_STATE == "stopped":
+                BROWSER_STATE = desired_state
+            print(f"[*] Port {port} sudah aktif (terhubung ke Chrome FlowStudio yang terbuka).")
+            return cdp_url
+        close_flow_chrome("ganti mode headless/visible")
+        time.sleep(0.8)
 
     chrome_exe = CONFIG["chrome_exe"]
     if not Path(chrome_exe).exists():
@@ -337,27 +460,71 @@ def ensure_flow_chrome_running() -> str:
             except OSError:
                 pass
 
-    print(f"[*] Membuka Chrome profil '{profile_dir}' pada CDP port {port}...")
-    subprocess.Popen(
-        [
-            chrome_exe,
-            f"--remote-debugging-port={port}",
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            CONFIG["gemini_url"],
-        ],
+    args = [
+        chrome_exe,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1366,900",
+    ]
+    if use_headless:
+        args.append("--headless=new")
+    else:
+        args.append("--new-window")
+    args.append(CONFIG["gemini_url"])
+
+    print(f"[*] Membuka Chrome profil '{profile_dir}' ({'headless' if use_headless else 'terlihat'}) pada CDP port {port}...")
+    CHROME_PROC = subprocess.Popen(
+        args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if use_headless else 0,
     )
 
     for _ in range(25):
         if is_port_open("127.0.0.1", port):
             time.sleep(1.5)
+            BROWSER_STATE = desired_state
             return cdp_url
         time.sleep(0.5)
 
     raise RuntimeError(f"Gagal membuka Chrome FlowStudio CDP di port {port}.")
+
+
+async def capture_flow_screenshot() -> bytes | None:
+    port = CONFIG["cdp_port"]
+    if not is_port_open("127.0.0.1", port):
+        return None
+    cdp_url = f"http://127.0.0.1:{port}"
+    shot: bytes | None = None
+    try:
+        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+            async def grab(page):
+                nonlocal shot
+                pages = page.context.pages
+                target = pages[-1] if pages else page
+                shot = await target.screenshot(type="png", full_page=False)
+
+            await session.fetch(CONFIG["gemini_url"], page_action=grab, network_idle=False, timeout=15000)
+    except Exception as exc:
+        print(f"[!] Gagal ambil screenshot FlowStudio: {exc}")
+    return shot
+
+
+async def idle_flow_chrome_reaper() -> None:
+    """Tutup Chrome headless FlowStudio jika idle > 5 menit dan tidak butuh aksi manual."""
+    while True:
+        await asyncio.sleep(30)
+        if (
+            BROWSER_STATE == "headless_running"
+            and ACTIVE_JOB is None
+            and not NEEDS_MANUAL_ACTION
+            and LAST_ACTIVITY_TS > 0
+            and (time.time() - LAST_ACTIVITY_TS) > IDLE_CLOSE_SEC
+        ):
+            close_flow_chrome(f"idle > {IDLE_CLOSE_SEC // 60} menit")
 
 
 # ==============================================================================
@@ -3121,9 +3288,13 @@ async def run_render_pipeline(
 # LOCAL HTTP SERVER (:8766)
 # ==============================================================================
 async def run_daemon() -> None:
+    sys.stdout = _StdoutLogTee(sys.stdout)  # type: ignore[assignment]
     main_loop = asyncio.get_running_loop()
 
     class FlowStudioHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
         def _send_json(self, code: int, data: dict[str, Any]) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             try:
@@ -3144,7 +3315,11 @@ async def run_daemon() -> None:
             self.end_headers()
 
         def do_GET(self):
-            if self.path == "/health":
+            global BROWSER_STATE
+            route = urlparse(self.path).path.rstrip("/")
+            if route == "/health":
+                if not is_port_open("127.0.0.1", CONFIG["cdp_port"]) and BROWSER_STATE != "stopped":
+                    BROWSER_STATE = "stopped"
                 self._send_json(
                     200,
                     {
@@ -3153,29 +3328,105 @@ async def run_daemon() -> None:
                         "output_root": str(CONFIG["output_root"]),
                         "cv2_ready": DEPS_STATUS["cv2_ready"],
                         "ffmpeg_ready": DEPS_STATUS["ffmpeg_ready"],
+                        "headless_mode": HEADLESS_MODE,
+                        "browser_state": BROWSER_STATE,
+                        "active_job": ACTIVE_JOB,
+                        "needs_manual_action": NEEDS_MANUAL_ACTION,
+                        "manual_reason": MANUAL_REASON,
                         "assets": list_asset_stocks(),
                     },
                 )
-            elif self.path == "/assets":
+            elif route == "/assets":
                 self._send_json(200, {"ok": True, "assets": list_asset_stocks()})
+            elif route == "/logs":
+                with LOG_LOCK:
+                    items = list(LOG_BUFFER)[-100:]
+                self._send_json(200, {"ok": True, "logs": items})
+            elif route == "/live-logs":
+                q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=250)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    with LOG_LOCK:
+                        snapshot = list(LOG_BUFFER)[-100:]
+                        SSE_SUBSCRIBERS.add(q)
+                    for item in snapshot:
+                        self.wfile.write(f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            item = q.get(timeout=15)
+                            self.wfile.write(f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (ConnectionAbortedError, BrokenPipeError, OSError):
+                    pass
+                finally:
+                    with LOG_LOCK:
+                        SSE_SUBSCRIBERS.discard(q)
+            elif route == "/screenshot":
+                if not is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                    self._send_json(404, {"ok": False, "error": "Chrome FlowStudio sedang tidur/mati."})
+                    return
+                fut = asyncio.run_coroutine_threadsafe(capture_flow_screenshot(), main_loop)
+                try:
+                    png = fut.result(timeout=18)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                if not png:
+                    self._send_json(404, {"ok": False, "error": "Screenshot FlowStudio tidak tersedia."})
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.end_headers()
+                    self.wfile.write(png)
+                except (ConnectionAbortedError, BrokenPipeError):
+                    pass
             else:
                 self._send_json(404, {"error": "Not found"})
 
         def do_POST(self):
+            global STOP_REQUESTED, NEEDS_MANUAL_ACTION, MANUAL_REASON, ACTIVE_JOB, LAST_ACTIVITY_TS
+            route = urlparse(self.path).path.rstrip("/")
             length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(length).decode("utf-8") if length else "{}"
             try:
-                body = json.loads(raw_body)
+                body = json.loads(raw_body) if raw_body.strip() else {}
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
-            if self.path == "/stop-all":
+            if route == "/stop-all":
                 trigger_emergency_stop("HTTP POST /stop-all")
+                ACTIVE_JOB = None
+                if body.get("close_browsers"):
+                    close_flow_chrome("stop-all")
                 self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio"})
-            elif self.path == "/generate-asset":
-                global STOP_REQUESTED
+            elif route == "/show-browser":
+                try:
+                    ensure_flow_chrome_running(force_visible=True)
+                    self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+            elif route == "/hide-browser":
+                NEEDS_MANUAL_ACTION = False
+                MANUAL_REASON = ""
+                close_flow_chrome("hide-browser")
+                self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE, "needs_manual_action": False})
+            elif route == "/generate-asset":
                 STOP_REQUESTED = False
+                LAST_ACTIVITY_TS = time.time()
                 asset_type = str(body.get("type") or "").strip().lower()
                 description = str(body.get("description") or "").strip()
                 filename = str(body.get("filename") or "").strip()
@@ -3183,15 +3434,27 @@ async def run_daemon() -> None:
                 if asset_type not in ("character", "environment") or not description:
                     self._send_json(400, {"error": "type ('character'|'environment') dan description wajib diisi"})
                     return
-                fut = asyncio.run_coroutine_threadsafe(
-                    run_generate_asset(
-                        asset_type=asset_type,
-                        description=description,
-                        filename=filename,
-                        project_type=asset_project_type,
-                    ),
-                    main_loop,
-                )
+
+                async def _wrapped_asset():
+                    global ACTIVE_JOB, LAST_ACTIVITY_TS
+                    ACTIVE_JOB = {
+                        "task_id": filename or f"{asset_type}-asset",
+                        "stage": "generate_asset",
+                        "percent": 30,
+                        "detail": f"Generate 11-panel {asset_type}",
+                    }
+                    try:
+                        return await run_generate_asset(
+                            asset_type=asset_type,
+                            description=description,
+                            filename=filename,
+                            project_type=asset_project_type,
+                        )
+                    finally:
+                        ACTIVE_JOB = None
+                        LAST_ACTIVITY_TS = time.time()
+
+                fut = asyncio.run_coroutine_threadsafe(_wrapped_asset(), main_loop)
                 ACTIVE_FUTURES.add(fut)
                 fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                 target_dir = CONFIG["char_assets_dir"] if asset_type == "character" else CONFIG["env_assets_dir"]
@@ -3205,24 +3468,37 @@ async def run_daemon() -> None:
                         "target_dir": str(target_dir),
                     },
                 )
-            elif self.path == "/render-pipeline":
+            elif route == "/render-pipeline":
                 STOP_REQUESTED = False
+                LAST_ACTIVITY_TS = time.time()
                 req_project_type = normalize_project_type(
                     str(body.get("project_type") or ""),
                     str(body.get("raw_draft") or ""),
                 )
-                fut = asyncio.run_coroutine_threadsafe(
-                    run_render_pipeline(
-                        task_id=body.get("task_id"),
-                        raw_draft=body.get("raw_draft", ""),
-                        storyboard_prompt=body.get("storyboard_prompt", ""),
-                        first_frame_prompt=body.get("first_frame_prompt", ""),
-                        flow_prompt=body.get("flow_prompt", ""),
-                        force_regenerate=bool(body.get("force_regenerate", False)),
-                        project_type=req_project_type,
-                    ),
-                    main_loop,
-                )
+
+                async def _wrapped_render():
+                    global ACTIVE_JOB, LAST_ACTIVITY_TS
+                    ACTIVE_JOB = {
+                        "task_id": body.get("task_id") or "render",
+                        "stage": "render_pipeline",
+                        "percent": 20,
+                        "detail": f"Pipeline {req_project_type} ({body.get('task_id') or '-'})",
+                    }
+                    try:
+                        return await run_render_pipeline(
+                            task_id=body.get("task_id"),
+                            raw_draft=body.get("raw_draft", ""),
+                            storyboard_prompt=body.get("storyboard_prompt", ""),
+                            first_frame_prompt=body.get("first_frame_prompt", ""),
+                            flow_prompt=body.get("flow_prompt", ""),
+                            force_regenerate=bool(body.get("force_regenerate", False)),
+                            project_type=req_project_type,
+                        )
+                    finally:
+                        ACTIVE_JOB = None
+                        LAST_ACTIVITY_TS = time.time()
+
+                fut = asyncio.run_coroutine_threadsafe(_wrapped_render(), main_loop)
                 ACTIVE_FUTURES.add(fut)
                 fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
                 self._send_json(
@@ -3239,9 +3515,12 @@ async def run_daemon() -> None:
                 self._send_json(404, {"error": f"Unknown route: {self.path}"})
 
     deps = check_media_dependencies()
-    server = HTTPServer((CONFIG["local_host"], CONFIG["local_port"]), FlowStudioHandler)
+    server = ThreadingHTTPServer((CONFIG["local_host"], CONFIG["local_port"]), FlowStudioHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"[*] Muse Flow Studio Worker aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']}")
+    print(
+        f"[*] Muse Flow Studio Worker aktif di http://{CONFIG['local_host']}:{CONFIG['local_port']} "
+        f"(HEADLESS_MODE={HEADLESS_MODE}, Auto-Close Idle={IDLE_CLOSE_SEC}s)"
+    )
     print(f"[*] Folder proyek Drive: {CONFIG['output_root']}")
     print(f"[*] Folder stok aset: {CONFIG['char_assets_dir']} & {CONFIG['env_assets_dir']}")
     print(
@@ -3249,11 +3528,16 @@ async def run_daemon() -> None:
         f"ffmpeg={'READY' if deps['ffmpeg_ready'] else 'MISSING'}"
     )
 
-    try:
-        ensure_flow_chrome_running()
-        print(f"[+] Chrome profil FlowStudio siap di port {CONFIG['cdp_port']}.")
-    except Exception as exc:
-        print(f"[!] Gagal membuka Chrome FlowStudio saat startup: {exc}")
+    if not HEADLESS_MODE:
+        try:
+            ensure_flow_chrome_running(force_visible=True)
+            print(f"[+] Chrome profil FlowStudio siap di port {CONFIG['cdp_port']}.")
+        except Exception as exc:
+            print(f"[!] Gagal membuka Chrome FlowStudio saat startup: {exc}")
+    else:
+        print("[*] Mode On-Demand Headless aktif: Chrome FlowStudio standby (belum dibuka hingga ada job).")
+
+    reaper_task = asyncio.create_task(idle_flow_chrome_reaper())
 
     # Poller Supabase untuk [STOP_SEMUA_AGENT], cek hibernasi global, dan auto-trigger [RUN_FLOW_RENDER: <TASK_ID>]
     if CONFIG["supabase_key"]:
