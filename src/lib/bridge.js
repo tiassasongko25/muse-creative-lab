@@ -1213,6 +1213,7 @@ export async function triggerQaApproveEnrich({ taskId = null, approvedProducts =
 }
 
 export const LOCAL_FLOW_URL = "http://127.0.0.1:8766";
+export const MUSE_WATCHER_URL = "http://127.0.0.1:8767";
 
 export function resolveTaskIdFromMessage(taskId, rawText = "") {
   if (isProjectTaskId(taskId)) return taskId.trim();
@@ -1512,6 +1513,170 @@ export async function setHibernationStatus(paused, reason = "") {
   }
 }
 
+export async function fetchAllLocalWorkersHealth() {
+  const probe = async (key, name, url) => {
+    try {
+      const res = await fetch(`${url}/health`, {
+        method: "GET",
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!res.ok) {
+        return {
+          key,
+          name,
+          url,
+          online: false,
+          browser_state: "stopped",
+          active_job: null,
+          needs_manual_action: false,
+          manual_reason: "",
+          data: null,
+        };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        key,
+        name,
+        url,
+        online: true,
+        browser_state: data?.browser_state || "stopped",
+        active_job: data?.active_job || null,
+        needs_manual_action: Boolean(data?.needs_manual_action),
+        manual_reason: String(data?.manual_reason || ""),
+        data,
+      };
+    } catch {
+      return {
+        key,
+        name,
+        url,
+        online: false,
+        browser_state: "stopped",
+        active_job: null,
+        needs_manual_action: false,
+        manual_reason: "",
+        data: null,
+      };
+    }
+  };
+
+  const [scout, flow, muse] = await Promise.all([
+    probe("scout", "Shopee Scout (:8765)", LOCAL_SCOUT_URL),
+    probe("flow", "Flow Studio (:8766)", LOCAL_FLOW_URL),
+    probe("muse", "Muse Wake Watcher (:8767)", MUSE_WATCHER_URL),
+  ]);
+
+  const manualAlerts = [];
+  if (scout.online && scout.needs_manual_action) {
+    manualAlerts.push({
+      id: "scout-manual",
+      workerName: "Shopee Scout",
+      url: LOCAL_SCOUT_URL,
+      role: null,
+      reason: scout.manual_reason || "Login / CAPTCHA Shopee terdeteksi",
+    });
+  }
+  if (flow.online && flow.needs_manual_action) {
+    manualAlerts.push({
+      id: "flow-manual",
+      workerName: "Flow Studio",
+      url: LOCAL_FLOW_URL,
+      role: null,
+      reason: flow.manual_reason || "Perlu verifikasi manual di Chrome FlowStudio",
+    });
+  }
+  if (muse.online && muse.data?.agents && typeof muse.data.agents === "object") {
+    Object.entries(muse.data.agents).forEach(([role, info]) => {
+      if (info?.status === "needs_login") {
+        manualAlerts.push({
+          id: `muse-${role}`,
+          workerName: `Muse (${role})`,
+          url: MUSE_WATCHER_URL,
+          role,
+          reason: info?.last_error || `Akun Muse ${role} perlu login ulang`,
+        });
+      }
+    });
+  }
+
+  const onlineCount = [scout, flow, muse].filter((w) => w.online).length;
+  return { scout, flow, muse, onlineCount, totalCount: 3, manualAlerts };
+}
+
+export function openWorkerLogStream(baseUrl, onEntry, onError) {
+  if (typeof window === "undefined" || typeof window.EventSource === "undefined") {
+    if (onError) onError(new Error("EventSource tidak didukung browser."));
+    return () => {};
+  }
+  let es = null;
+  try {
+    es = new EventSource(`${baseUrl}/live-logs`);
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        if (onEntry) onEntry(parsed);
+      } catch {
+        // abaikan komentar/keepalive
+      }
+    };
+    es.onerror = (err) => {
+      if (onError) onError(err);
+    };
+  } catch (err) {
+    if (onError) onError(err);
+  }
+  return () => {
+    try {
+      if (es) es.close();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export async function controlWorkerBrowser(baseUrl, action, role = null) {
+  const endpoint =
+    action === "show" || action === "show-browser"
+      ? "show-browser"
+      : action === "hide" || action === "hide-browser"
+        ? "hide-browser"
+        : String(action || "").replace(/^\/+/, "");
+  const payload = role ? { role } : {};
+  try {
+    const res = await fetch(`${baseUrl}/${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, ...data };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Worker tidak merespons" };
+  }
+}
+
+export async function triggerManualWakeAgent(role = "semua") {
+  try {
+    const res = await fetch(`${MUSE_WATCHER_URL}/wake`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, ...data };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Muse Wake Watcher (:8767) offline" };
+  }
+}
+
+export function getWorkerScreenshotUrl(baseUrl, role = null) {
+  const qs = new URLSearchParams({ t: String(Date.now()) });
+  if (role) qs.set("role", role);
+  return `${baseUrl}/screenshot?${qs.toString()}`;
+}
+
 export async function emergencyStopAllAgents() {
   const stopBody =
     "[DARURAT: STOP_SEMUA_AGENT] [DARI: Owner] [UNTUK: semua] Hentikan paksa semua antrean task yang sedang berjalan, pending, maupun error sekarang juga dan fokus standby untuk task selanjutnya.";
@@ -1546,11 +1711,12 @@ export async function emergencyStopAllAgents() {
     }
   };
 
-  const [bridgeRes, tasksRes, scoutStop, flowStop] = await Promise.all([
+  const [bridgeRes, tasksRes, scoutStop, flowStop, museStop] = await Promise.all([
     postBridgeMessage("semua", stopBody, null),
     cancelPendingTasks(),
     callLocalStop(LOCAL_SCOUT_URL),
     callLocalStop(LOCAL_FLOW_URL),
+    callLocalStop(MUSE_WATCHER_URL),
   ]);
 
   return {
@@ -1559,5 +1725,6 @@ export async function emergencyStopAllAgents() {
     tasks: tasksRes,
     scout: scoutStop,
     flow: flowStop,
+    muse: museStop,
   };
 }

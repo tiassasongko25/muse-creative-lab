@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play } from "lucide-react";
+import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play, Monitor, EyeOff } from "lucide-react";
 import {
   supabase,
   APP_NAME,
@@ -26,6 +26,8 @@ import {
   emergencyStopAllAgents,
   getHibernationStatus,
   setHibernationStatus,
+  fetchAllLocalWorkersHealth,
+  controlWorkerBrowser,
   loadStudioConfig,
   saveStudioConfig,
 } from "./lib/bridge";
@@ -95,6 +97,8 @@ export default function App() {
   const [stopBusy, setStopBusy] = useState(false);
   const [agentsPaused, setAgentsPaused] = useState(false);
   const [hibernationBusy, setHibernationBusy] = useState(false);
+  const [workersHealth, setWorkersHealth] = useState(null);
+  const [manualBannerBusy, setManualBannerBusy] = useState(false);
   const [pendingProposal, setPendingProposal] = useState(null);
   const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
 
@@ -111,6 +115,40 @@ export default function App() {
   useEffect(() => {
     agentsPausedRef.current = agentsPaused;
   }, [agentsPaused]);
+
+  const refreshWorkersHealth = useCallback(async () => {
+    const h = await fetchAllLocalWorkersHealth();
+    setWorkersHealth(h);
+    return h;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let timerId = null;
+
+    const isLocalHost =
+      typeof window !== "undefined" &&
+      ["localhost", "127.0.0.1"].includes(window.location.hostname);
+
+    const tick = async () => {
+      if (!active) return;
+      if (document.hidden) {
+        timerId = setTimeout(tick, 20000);
+        return;
+      }
+      const h = await fetchAllLocalWorkersHealth();
+      if (!active) return;
+      setWorkersHealth(h);
+      const nextMs = !isLocalHost && h.onlineCount === 0 ? 20000 : 6000;
+      timerId = setTimeout(tick, nextMs);
+    };
+
+    tick();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -589,6 +627,25 @@ export default function App() {
     }
   };
 
+  const handleManualActionBanner = async (alertItem, action) => {
+    if (!alertItem || manualBannerBusy) return;
+    setManualBannerBusy(true);
+    try {
+      await controlWorkerBrowser(alertItem.url, action, alertItem.role);
+      await refreshWorkersHealth();
+    } finally {
+      setManualBannerBusy(false);
+    }
+  };
+
+  const activeBgJobLabel = useMemo(() => {
+    const fJob = workersHealth?.flow?.active_job;
+    if (fJob) return `Flow: ${fJob.stage || "Render"} ${fJob.percent ? `${fJob.percent}%` : ""}`.trim();
+    const sJob = workersHealth?.scout?.active_job;
+    if (sJob) return `Shopee: ${sJob.stage || "Scout"} ${sJob.percent ? `${sJob.percent}%` : ""}`.trim();
+    return "";
+  }, [workersHealth]);
+
   const handleEmergencyStop = async () => {
     if (stopBusy) return;
     setStopBusy(true);
@@ -684,11 +741,38 @@ export default function App() {
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Global Control Strip (Hibernation Toggle + 1-Click Emergency Stop) */}
+        {/* Global Control Strip (BG Studio Pill + Hibernation Toggle + 1-Click Emergency Stop) */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E4E1DA] bg-white px-4 py-1.5 sm:px-6">
-          <span className="truncate text-[11px] font-medium text-[#5E5A53]">
-            {APP_NAME} &bull; Kontrol Global Agen
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-[11px] font-medium text-[#5E5A53]">
+              {APP_NAME} &bull; Kontrol Global Agen
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSwitchView("monitor")}
+              title="Buka Live Background Studio di Monitor Progres"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                activeBgJobLabel
+                  ? "border-[#D97706] bg-[#FEF3C7] text-[#78350F]"
+                  : (workersHealth?.onlineCount || 0) > 0
+                    ? "border-[#C3DFD2] bg-[#EDF5F1] text-[#16533F] hover:bg-[#E0EFE7]"
+                    : "border-[#E4E1DA] bg-[#F7F6F2] text-[#5E5A53] hover:bg-[#ECE9E2]"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  activeBgJobLabel
+                    ? "animate-pulse bg-[#D97706]"
+                    : (workersHealth?.onlineCount || 0) > 0
+                      ? "bg-[#16A34A]"
+                      : "bg-[#9CA3AF]"
+                }`}
+              />
+              <span>
+                {activeBgJobLabel || `Studio BG: ${workersHealth?.onlineCount || 0}/3`}
+              </span>
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -741,6 +825,42 @@ export default function App() {
             >
               Bangunkan Agent
             </button>
+          </div>
+        )}
+
+        {/* Automatic Manual Action Banner (CAPTCHA / Login Detected) */}
+        {(workersHealth?.manualAlerts?.length || 0) > 0 && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#EA580C] bg-[#FFEDD5] px-4 py-2 text-xs font-medium text-[#7C2D12] sm:px-6"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#C2410C]" />
+              <span>
+                <strong>Perlu Aksi Manual ({workersHealth.manualAlerts[0].workerName}):</strong>{" "}
+                {workersHealth.manualAlerts[0].reason}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={manualBannerBusy}
+                onClick={() => handleManualActionBanner(workersHealth.manualAlerts[0], "show-browser")}
+                className="inline-flex min-h-7 items-center gap-1 rounded-md bg-[#C2410C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9A3412] disabled:opacity-60"
+              >
+                <Monitor className="h-3 w-3" />
+                <span>Buka Jendela Chrome Sebentar</span>
+              </button>
+              <button
+                type="button"
+                disabled={manualBannerBusy}
+                onClick={() => handleManualActionBanner(workersHealth.manualAlerts[0], "hide-browser")}
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-[#C2410C] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#7C2D12] hover:bg-[#FFF7ED] disabled:opacity-60"
+              >
+                <EyeOff className="h-3 w-3" />
+                <span>Sudah Beres, Sembunyikan Lagi</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -848,6 +968,8 @@ export default function App() {
               onToggleSound={handleToggleSound}
               onOpenProject={handleOpenProject}
               onDismissAlert={handleDismissAlert}
+              workersHealth={workersHealth}
+              onRefreshWorkersHealth={refreshWorkersHealth}
             />
           )}
           {activeView === "autopilot" && (
