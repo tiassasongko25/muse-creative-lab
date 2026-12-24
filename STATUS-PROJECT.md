@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 20:33 WIB
+- **Terakhir diperbarui:** 2026-12-24 20:43 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Klik `Add to prompt` & Pengaman Anti-Backdrop Google Flow (`flow_studio_scrapling.py`):**
+    1) **Akhir Langkah 3/5 (`[3d]`–`[3e]`):** Setelah `03_first_frame.png` terunggah, worker menunggu tombol `.cdk-overlay-container button:has-text("Add to prompt")` (maks 10 dtk, dengan auto-klik item pertama pada `cdk-virtual-scroll-viewport[aria-label="Asset list"] button[role="option"]` bila belum terpilih), mengkliknya lewat `human_move_and_click`, lalu memastikan `.cdk-overlay-backdrop.cdk-overlay-backdrop-showing` benar-benar hilang (`Escape` + fallback klik `button[aria-label="Add ingredients to the prompt box"]`).
+    2) **Pengaman Anti-Backdrop Awal Langkah 4/5 (`_submit_flow_prompt`):** Mengecek visibilitas `.cdk-overlay-backdrop.cdk-overlay-backdrop-showing` tepat sebelum klik `ProseMirror` dan menekan `Escape` bila masih menghalangi.
   - **Fix Beranda Baru Google Flow (`Projects -> New project`) & Patchright CDP Seragam (`flow_studio_scrapling.py`, `inspect_flow_scrapling.py`):**
     1) **Inspeksi Live DOM Google Flow (`inspect_flow_scrapling.py`):** Dimigrasi ke `connect_flowstudio_cdp_stealth()` (Patchright) untuk memanen beranda baru `https://flow.google.com/` (0 kredit Flow) -> terverifikasi tombol `"New project"` kini berada di dalam tab `button[role="tab"]:has-text("Projects")`, membuka `/project/<uuid>` dengan editor `div.ProseMirror[aria-label="What do you want to create?"]`, tombol `button.add-menu-trigger[aria-label="Add ingredients to the prompt box"]` -> `button:has-text("Upload media")`, dan `button[type="submit"][aria-label="Start generation"]`.
     2) **Fix Langkah 1/5 & Patchright CDP Google Flow (`flow_studio_scrapling.py`):** Menambahkan `run_flow_with_stealth_cdp()` agar sesi Google Flow juga memakai Patchright anti-detect seragam dengan Gemini Web. Menghapus selector generik beranda (`"Create"`, `"add"`) yang salah klik, menggantinya dengan navigasi pasti `button[role="tab"]:has-text("Projects")` -> `button:has-text("New project"):visible` -> tunggu `/project/` & `ProseMirror`, serta memprioritaskan `.cdk-overlay-container button:has-text("Upload media")` pada Langkah 3/5. Seluruh fungsi Gemini Web (Patchright, `Redo -> Try again`, Smart Resume `[SKIP]`) tidak diubah.

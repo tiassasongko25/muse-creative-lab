@@ -2578,6 +2578,13 @@ def split_flow_prompt_mode(raw_prompt: str) -> dict[str, str]:
 
 async def _submit_flow_prompt(page, editor_selector: str, prompt_text: str, stage_label: str) -> bool:
     try:
+        # Pengaman anti-backdrop: pastikan tidak ada overlay CDK yang menghalangi klik editor ProseMirror
+        backdrop = page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").first
+        if await backdrop.count() > 0 and await backdrop.is_visible():
+            print(f"[*] [Google Flow] Backdrop overlay masih terlihat sebelum {stage_label}, menekan Escape...")
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(500)
+
         editor = page.locator(editor_selector).first
         await editor.wait_for(state="visible", timeout=25000)
         await editor.click()
@@ -3005,14 +3012,68 @@ async def generate_video_on_flow(
                             print("[+] [Google Flow] [3c] Thumbnail First Frame berhasil ditautkan ke slot 'Start'.")
 
             if uploaded:
-                print(f"[+] [Google Flow] [3d] Terlampir 1/1 ({target_first_frame.name}), menunggu thumbnail & menutup modal aset (4 detik)...")
-                await page.wait_for_timeout(4000)
-                close_overlay_btn = page.locator('.cdk-overlay-container button.close-button[aria-label="Close"]').first
-                if await close_overlay_btn.count() > 0 and await close_overlay_btn.is_visible():
+                print(f"[+] [Google Flow] [3d] Terlampir 1/1 ({target_first_frame.name}), menunggu tombol 'Add to prompt' (maks 10 detik)...")
+                add_to_prompt_sel = (
+                    '.cdk-overlay-container button:has-text("Add to prompt"), '
+                    'button:has-text("Add to prompt"):visible'
+                )
+                add_to_prompt_btn = page.locator(add_to_prompt_sel).first
+                add_to_prompt_ready = False
+                clicked_asset_opt = False
+
+                for tick in range(20):
                     try:
-                        await close_overlay_btn.click(timeout=4000)
+                        if await add_to_prompt_btn.count() > 0 and await add_to_prompt_btn.is_visible():
+                            add_to_prompt_ready = True
+                            break
                     except Exception:
-                        await page.keyboard.press("Escape")
+                        pass
+                    # Jika setelah 2.5 detik belum muncul, klik item pertama di Asset list agar terpilih
+                    if tick == 5 and not clicked_asset_opt:
+                        asset_opt = page.locator(
+                            'cdk-virtual-scroll-viewport[aria-label="Asset list"] button[role="option"]'
+                        ).first
+                        try:
+                            if await asset_opt.count() > 0 and await asset_opt.is_visible():
+                                await asset_opt.click(timeout=4000)
+                                clicked_asset_opt = True
+                                print("[*] [Google Flow] [3d] Opsi pertama di Asset list diklik untuk memunculkan 'Add to prompt'.")
+                        except Exception:
+                            pass
+                    await page.wait_for_timeout(500)
+
+                if add_to_prompt_ready:
+                    ok_atp = await human_move_and_click(page, add_to_prompt_btn)
+                    if not ok_atp:
+                        await add_to_prompt_btn.click(timeout=5000)
+                    print(
+                        f"[+] [Google Flow] [3e] Tombol 'Add to prompt' diklik agar {target_first_frame.name} masuk ke kotak prompt."
+                    )
+                    await page.wait_for_timeout(1500)
+                else:
+                    print("[*] [Google Flow] [3e] Tombol 'Add to prompt' tidak muncul dalam 10 detik, menutup overlay aset...")
+                    await page.wait_for_timeout(1500)
+
+                # Pastikan .cdk-overlay-backdrop-showing benar-benar hilang sebelum Langkah 4/5
+                backdrop = page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").first
+                if await backdrop.count() > 0 and await backdrop.is_visible():
+                    await page.keyboard.press("Escape")
+                    await page.wait_for_timeout(800)
+                if await backdrop.count() > 0 and await backdrop.is_visible():
+                    close_ing_btn = page.locator('button[aria-label="Add ingredients to the prompt box"]').first
+                    if await close_ing_btn.count() > 0 and await close_ing_btn.is_visible():
+                        try:
+                            await close_ing_btn.click(timeout=4000)
+                            await page.wait_for_timeout(500)
+                        except Exception:
+                            pass
+                    else:
+                        close_overlay_btn = page.locator('.cdk-overlay-container button.close-button[aria-label="Close"]').first
+                        if await close_overlay_btn.count() > 0 and await close_overlay_btn.is_visible():
+                            try:
+                                await close_overlay_btn.click(timeout=4000)
+                            except Exception:
+                                await page.keyboard.press("Escape")
             else:
                 await save_ui_tree_snapshot(page, "flow_step3_upload_failed")
                 LAST_FLOW_ERROR["reason"] = f"Langkah 3/5 gagal mengunggah First Frame ({target_first_frame.name}) ke slot Start/Upload Google Flow."
