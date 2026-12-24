@@ -1365,24 +1365,82 @@ def clean_new_asset_description(raw_desc: str, max_chars: int = 350) -> str:
     return (cut[:last_space] if last_space > int(max_chars * 0.6) else cut).strip(" ,;:-")
 
 
+def _extract_core_visual_desc(prompt_text: str, max_chars: int = 120) -> str:
+    """Ambil deskripsi visual inti dari prompt 11-panel/storyboard tanpa boilerplate."""
+    txt = re.sub(r"(?i)^generate\s+an\s+image\s*:\s*", "", (prompt_text or "").strip())
+    for pat in (
+        r"(?i)(?:environment\s+details|location\s+details|character\s+details|subject\s+details|product\s+details|product\s+hint|scene\s*1\s+still\s+composition)\s*:\s*([^\n]+)",
+        r"(?i)(?:setting|location|environment|character|product)\s*:\s*([^\n]+)",
+    ):
+        m = re.search(pat, txt)
+        if m and m.group(1).strip():
+            return clean_new_asset_description(m.group(1).strip(), max_chars=max_chars)
+    # Fallback: ambil kalimat bersih pertama yang bukan instruksi template 11-panel
+    cleaned = re.sub(
+        r"(?i)create\s+a[^.\n]*(?:11[- ]?panel|reference\s+sheet|storyboard)[^.\n]*\.?",
+        "",
+        txt,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return clean_new_asset_description(cleaned, max_chars=max_chars)
+
+
 def condense_prompt_for_transient_retry(
     prompt_text: str,
     label: str = "",
     require_portrait: bool = False,
+    ultra_short: bool = False,
 ) -> str:
-    """Buat versi prompt yang lebih ringkas & langsung ke poin visual untuk retry TRANSIENT_ERROR."""
+    """Sederhanakan total prompt saat TRANSIENT_ERROR: <=300 char (2x2) untuk aset, <=450 char untuk Storyboard/FF, <=250 char untuk Retry 2."""
+    lbl = (label or "").lower()
+    if "environment" in lbl:
+        if ultra_short:
+            core = _extract_core_visual_desc(prompt_text, max_chars=95) or "modern Indonesian indoor room"
+            out = f"2x2 photographic location sheet (4 consistent angles) of: {core}. Natural daylight, realistic photo, empty location, no people, no text."
+            return out[:248].strip()
+        core = _extract_core_visual_desc(prompt_text, max_chars=100) or "modern Indonesian indoor room"
+        out = (
+            "Create a clean 2x2 photographic location reference sheet showing 4 consistent angles "
+            f"(wide shot, side angle, floor/pavement texture, lighting overview) of: {core}. "
+            "Natural authentic daylight, realistic photography, empty location with no people, no text labels."
+        )
+        return out[:318].strip()
+
+    if "character" in lbl:
+        if ultra_short:
+            core = _extract_core_visual_desc(prompt_text, max_chars=95) or "young Indonesian adult in casual outfit"
+            out = f"2x2 realistic character reference sheet (front, side, 3/4, close-up face) of: {core}. Natural daylight, authentic skin, no text."
+            return out[:248].strip()
+        core = _extract_core_visual_desc(prompt_text, max_chars=105) or "young Indonesian adult in casual outfit"
+        out = (
+            "Create a clean 2x2 photographic character reference sheet (front full-body, side profile, 3/4 view, face close-up) "
+            f"of: {core}. Natural authentic daylight, realistic skin texture, neutral background, no text labels."
+        )
+        return out[:318].strip()
+
+    if "product" in lbl:
+        if ultra_short:
+            core = _extract_core_visual_desc(prompt_text, max_chars=95) or "featured product"
+            out = f"2x2 studio product reference sheet (front, side, back, close-up) of attached item: {core}. Neutral studio background, no hands, no text."
+            return out[:248].strip()
+        core = _extract_core_visual_desc(prompt_text, max_chars=100) or "featured product"
+        out = (
+            "Create a clean 2x2 studio product reference sheet (front, side, back, material close-up) "
+            f"of the attached product: {core}. Crisp natural studio lighting, isolated neutral background, no human body parts, no text labels."
+        )
+        return out[:318].strip()
+
+    # Storyboard atau First Frame: pangkas instruksi berulang ke inti adegan + gaya visual
     txt = re.sub(r"(?i)^generate\s+an\s+image\s*:\s*", "", (prompt_text or "").strip())
-    # Hapus blok catatan kurung/pengulangan panjang
-    txt = re.sub(r"\([^)]{90,}\)", "", txt)
-    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
-    compact = "\n".join(lines)
-    max_len = 850
-    if len(compact) > max_len:
-        cut = compact[:max_len]
-        last_sp = cut.rfind(" ")
-        compact = (cut[:last_sp] if last_sp > 500 else cut).strip(" ,;:-")
-    orient = "Vertical 9:16 portrait single frame. " if require_portrait else ""
-    return f"Generate an image: {orient}{compact}".strip()
+    txt = re.sub(r"\([^)]{60,}\)", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    limit = 225 if ultra_short else 420
+    if len(txt) > limit:
+        cut = txt[:limit]
+        sp = cut.rfind(" ")
+        txt = (cut[:sp] if sp > int(limit * 0.65) else cut).strip(" ,;:-")
+    orient = "Vertical 9:16 portrait. " if require_portrait else ""
+    return f"{orient}{txt}".strip()
 
 
 async def ensure_gemini_images_tool_active(page) -> str:
@@ -1803,14 +1861,19 @@ async def open_fresh_gemini_notebook_turn(
     page,
     reason: str,
     target_url: str | None = None,
+    allow_app_fallback: bool = False,
 ) -> None:
-    """Buka sesi/chat baru di Notebook Gemini (atau URL fallback seperti /u/0/app) agar sesi/tool ter-reset."""
-    dest_url = target_url or GEMINI_NOTEBOOK_URL
+    """Buka sesi/chat baru di Notebook Gemini (atau langsung https://gemini.google.com/u/0/app bila allow_app_fallback=True)."""
+    if allow_app_fallback:
+        dest_url = target_url or "https://gemini.google.com/u/0/app"
+    else:
+        dest_url = target_url or GEMINI_NOTEBOOK_URL
     print(f"[Gemini Web] Membuka sesi chat baru ({reason}) -> {dest_url}...")
     await page.goto(dest_url, wait_until="domcontentloaded", timeout=60000)
     await wait_if_google_login(page, "Gemini Web")
     await page.wait_for_timeout(2500)
     await select_gemini_model_helium_high(page, set_thinking_high=False)
+    print(f"[Gemini Web] Sesi baru siap pada URL aktual: {page.url}")
 
 
 def _get_image_dimensions(img_path: Path, fallback_w: int = 0, fallback_h: int = 0) -> tuple[int, int]:
@@ -1839,6 +1902,7 @@ async def generate_image_on_gemini(
     _use_native_retry_click: bool = False,
     require_portrait_9_16: bool = False,
     notify_bridge_on_fail: bool = True,
+    _skip_images_chip: bool = False,
 ) -> bool:
     MAX_AUTO_RETRIES = 2
     print(f"[Gemini Web] Menyiapkan prompt {label} (percobaan {_retry_attempt + 1}/{MAX_AUTO_RETRIES + 1})...")
@@ -1864,7 +1928,7 @@ async def generate_image_on_gemini(
                 print(f"[*] Klik tombol Retry bawaan gagal ({exc}), lanjut kirim ulang di chat baru...")
 
     if not clicked_native_retry:
-        images_chip_status = await ensure_gemini_images_tool_active(page)
+        images_chip_status = "skipped_retry2" if _skip_images_chip else await ensure_gemini_images_tool_active(page)
         if attach_files:
             await upload_files_to_gemini(page, attach_files)
 
@@ -2011,31 +2075,40 @@ async def generate_image_on_gemini(
                 require_portrait_9_16=require_portrait_9_16,
                 notify_bridge_on_fail=notify_bridge_on_fail,
             )
-        elif error_category == "TRANSIENT_ERROR" and _retry_attempt < 1:
-            cur_u = (page.url or "").lower()
-            fallback_url = "https://gemini.google.com/u/0/app" if "/notebook/" in cur_u else GEMINI_NOTEBOOK_URL
+        elif error_category == "TRANSIENT_ERROR" and _retry_attempt < 2:
+            next_attempt = _retry_attempt + 1
+            is_retry2 = next_attempt >= 2
+            fallback_url = "https://gemini.google.com/u/0/app"
             concise_prompt = condense_prompt_for_transient_retry(
                 prompt_text,
                 label=label,
                 require_portrait=require_portrait_9_16,
+                ultra_short=is_retry2,
             )
             print(
-                f"[*] [Auto-Recovery TRANSIENT 1/1] Alasan='{error_snippet[:100]}' | Jeda 6 detik -> "
-                f"buka sesi bersih {fallback_url} dengan prompt ringkas ({len(concise_prompt)} char) untuk {label}..."
+                f"[*] [Auto-Recovery TRANSIENT {next_attempt}/2] Alasan='{error_snippet[:100]}' | Jeda 6 detik -> "
+                f"pindah ke {fallback_url} | chip_Images={'SKIP' if is_retry2 else 'ON'} | "
+                f"prompt ringkas ({len(concise_prompt)} char) untuk {label}..."
             )
             await page.wait_for_timeout(6000)
-            await open_fresh_gemini_notebook_turn(page, f"TRANSIENT adaptive retry {label}", target_url=fallback_url)
+            await open_fresh_gemini_notebook_turn(
+                page,
+                f"TRANSIENT retry {next_attempt}/2 {label}",
+                target_url=fallback_url,
+                allow_app_fallback=True,
+            )
             return await generate_image_on_gemini(
                 page,
                 prompt_text=concise_prompt,
                 out_path=out_path,
                 label=label,
                 attach_files=attach_files,
-                _retry_attempt=_retry_attempt + 1,
+                _retry_attempt=next_attempt,
                 task_id=task_id,
                 _use_native_retry_click=False,
                 require_portrait_9_16=require_portrait_9_16,
                 notify_bridge_on_fail=notify_bridge_on_fail,
+                _skip_images_chip=is_retry2,
             )
 
         # Fail-Safe: semua retry habis -> simpan screenshot, log error, dan kirim notifikasi singkat ke bridge

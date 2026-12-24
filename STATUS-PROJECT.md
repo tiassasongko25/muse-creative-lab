@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 18:59 WIB
+- **Terakhir diperbarui:** 2026-12-24 19:06 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Prompt Ringkas 2x2 (<= 320 char), Fallback Pasti `/u/0/app`, & Retry 2 Tanpa Chip `Images` (`flow_studio_scrapling.py`):**
+    1) Merombak `condense_prompt_for_transient_retry()` + `_extract_core_visual_desc()` agar benar-benar menyederhanakan template 11-panel menjadi format 2x2 bersih: `Environment` / `Character` / `Product` <= 320 char (Retry 1) dan <= 250 char (Retry 2), serta `Storyboard` / `First Frame` <= 450 char.
+    2) Memperbaiki bug fallback URL pada `TRANSIENT_ERROR` (sebelumnya `/u/0/app/<chat_id>` memicu balik ke `GEMINI_NOTEBOOK_URL`): menambahkan `allow_app_fallback=True` pada `open_fresh_gemini_notebook_turn` agar Retry 1 & Retry 2 selalu langsung membuka `https://gemini.google.com/u/0/app` dan mencetak `page.url` aktual.
+    3) Menaikkan retry `TRANSIENT_ERROR` menjadi 2 tahap (maks 3 percobaan): Percobaan 1 Notebook + chip `Images` + prompt normal, Retry 1 `/u/0/app` + chip `Images` + prompt ringkas <= 320 char, Retry 2 `/u/0/app` + `_skip_images_chip=True` + awalan `"Generate an image: "` + prompt ultra-ringkas <= 250 char.
   - **Aktivasi Tool `Images`, Mode `Neon` Tanpa `Thinking: High`, Pembersih Deskripsi `NEW:`, & Adaptive Retry `TRANSIENT_ERROR` (`flow_studio_scrapling.py`):**
     1) Menambahkan `ensure_gemini_images_tool_active(page)` untuk mendeteksi/mengaktifkan chip `Images` / `Create images` di kotak input Gemini Web sebelum mengirim prompt gambar, serta menonaktifkan paksaan `Thinking: High` untuk generasi gambar (`select_gemini_model_helium_high(page, set_thinking_high=False)`) agar bebas error internal `I seem to be encountering an error`.
     2) Menambahkan `clean_new_asset_description()` untuk membersihkan catatan kurung internal agen (seperti `(Stok environment yang tersedia ...)`) pada `CHARACTER: NEW:` & `ENVIRONMENT: NEW:` serta membatasi deskripsi visual inti maks ~350 karakter utuh.
