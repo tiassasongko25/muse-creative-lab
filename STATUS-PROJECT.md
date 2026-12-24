@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-20 12:18 WIB
+- **Terakhir diperbarui:** 2026-12-24 15:56 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,7 +84,16 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-20)
+### Perubahan Terbaru (2026-12-24)
+- **Diubah/Dibuat:**
+  - **Upgrade Edge Function `bridge` — Hibernasi Global, Anti-Wakeup Palsu, Idempotensi 30 Detik, Data Minimization, & Guard Human-in-the-Loop (`supabase/functions/bridge/index.ts`):**
+    1) **Saklar Hibernasi Global (`public.app_settings`, key `agent_hibernation`):** Menambahkan route `GET /bridge/hibernation` (Owner & Agent) dan `POST /bridge/hibernation` (khusus Owner). Saat `paused === true`, `POST /bridge/check` dan `GET /bridge/context` bagi agen langsung mengembalikan `{ ok: true, paused: true, messages: [] }` (kecuali ada pesan darurat `[STOP_SEMUA_AGENT]` / `[RESUME_AGENT]`) agar agen langsung tidur tanpa membakar token.
+    2) **Filter Anti-Wakeup Palsu & Idempotensi 30 Detik:** `POST /bridge/check` menyaring pesan dari diri sendiri, pesan rutin `METRICS`, dan obrolan `#general` yang tidak ditujukan ke peran agen (kecuali `recipient` sesuai peran, `recipient === "semua"`, `@<Role>`, `@semua`, atau `[STOP_SEMUA_AGENT]`/`[RESUME_AGENT]`). `POST /bridge` mencegah duplikasi pesan identik (`sender` + `task_id` + `body` sama dalam 30 detik terakhir) dan mengembalikan `{ ok: true, deduplicated: true, id }`.
+    3) **Data Minimization `GET /bridge/context`:** Membatasi `recent_messages` maksimal 5 pesan terakhir (maks 600 karakter/pesan, bebas blok ```json ... ``` & redaksi token `Bearer`).
+    4) **State Machine & Status `tasks` Akurat:** `FLOW_VIDEO_QA_CHECK` memetakan status ke `flow_video_qa_review`; `FLOW_RENDER_READY` hanya mengubah status ke `completed` bila `metadata.video_saved === true` (selain itu `incomplete`); `QA_APPROVED_PRODUCTS` tetap diverifikasi ketat hanya bila ada array `approved_products` non-kosong.
+    5) **Human-in-the-Loop Guard:** Menolak (HTTP 400) pesan dari `QA` yang menyertakan `[RUN_FLOW_RENDER:...]` apabila status `public.tasks` belum disetujui Owner (`OWNER_APPROVED` / `rendering` / `approved_ready_render`), melengkapi validasi anti-prompt kaku (`affiliate`) & anti-`#affiliate`/iPhone (`animation`).
+
+### Perubahan Sebelumnya (2026-12-20)
 - **Diubah/Dibuat:**
   - **Model Neon (Thinking High), Fix Upload First Frame Flow Langkah 3/5 (Hard-Stop), Validasi Rasio Portrait 9:16, & Guard Audit Video (`flow_studio_scrapling.py`, `inspect_ui_scrapling.py`):**
     - `inspect_ui_scrapling.py`: Memperbaiki selector tombol mode picker ke `button[data-test-id="bard-mode-menu-button"]` dan memanen elemen menu lintas DOM/ShadowRoot; terverifikasi langsung pada Chrome CDP `9223` bahwa opsi Neon berlabel `"Deeper analysis Neon"` (`gem-menu-item[role="menuitemradio"]`) dan mendukung submenu `"Thinking level"` (`Low`, `Medium`, `High Extra thorough`) di dalam notebook `"Hasil Generate Content"` (`/u/0/notebook/dade7c7a-e7a1-4a91-b0ea-712804259f93`).

@@ -10,9 +10,64 @@ const EVENT_STATUS_MAP: Record<string, string> = {
   SHOPEE_CANDIDATES_READY: "drafting",
   SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched",
   FLOW_VISUAL_ASSETS_READY: "rendering",
-  FLOW_VIDEO_QA_CHECK: "qa_review",
+  FLOW_VIDEO_QA_CHECK: "flow_video_qa_review",
   FLOW_RENDER_READY: "completed",
+  FLOW_RENDER_INCOMPLETE: "incomplete",
 };
+
+interface HibernationState {
+  paused: boolean;
+  reason: string;
+  updated_at: string;
+}
+
+async function getHibernationState(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+): Promise<HibernationState> {
+  try {
+    const { data, error } = await supabase
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", "agent_hibernation")
+      .maybeSingle();
+    if (error || !data) {
+      return { paused: false, reason: "", updated_at: "" };
+    }
+    const rawVal = data.value;
+    let paused = false;
+    let reason = "";
+    if (typeof rawVal === "boolean") {
+      paused = rawVal;
+    } else if (rawVal && typeof rawVal === "object") {
+      const obj = rawVal as Record<string, unknown>;
+      paused = obj.paused === true;
+      reason = typeof obj.reason === "string" ? obj.reason : "";
+    } else if (typeof rawVal === "string") {
+      try {
+        const parsed = JSON.parse(rawVal);
+        if (typeof parsed === "boolean") paused = parsed;
+        else if (parsed && typeof parsed === "object") {
+          paused = (parsed as Record<string, unknown>).paused === true;
+          reason = String((parsed as Record<string, unknown>).reason || "");
+        }
+      } catch {
+        paused = rawVal.toLowerCase() === "true";
+      }
+    }
+    return {
+      paused,
+      reason,
+      updated_at: typeof data.updated_at === "string" ? data.updated_at : "",
+    };
+  } catch {
+    return { paused: false, reason: "", updated_at: "" };
+  }
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function buildRoleGuidance(role: string, projectType: string): string {
   const r = (role || "").trim().toLowerCase();
@@ -226,9 +281,10 @@ function extractMetaFromRow(row: Record<string, unknown>): Record<string, unknow
   return null;
 }
 
-function cleanRecentMessageBody(rawBody: string, maxLen = 700): string {
+function cleanRecentMessageBody(rawBody: string, maxLen = 600): string {
   const withoutJson = (rawBody || "")
     .replace(/```json\s*[\s\S]*?```/gi, "")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, "Bearer [REDACTED]")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   if (withoutJson.length <= maxLen) return withoutJson;
@@ -302,8 +358,71 @@ Deno.serve(async (req) => {
 
   const urlObj = new URL(req.url);
   const path = urlObj.pathname.replace(/\/+$/, "");
+  const isOwnerCaller =
+    isServiceAuth || member?.name?.trim().toLowerCase() === "owner";
+
+  // 1) Route Saklar Pause / Hibernasi Global (public.app_settings, key = agent_hibernation)
+  if (req.method === "GET" && path.endsWith("/hibernation")) {
+    const state = await getHibernationState(supabase);
+    return json({
+      ok: true,
+      paused: state.paused,
+      reason: state.reason,
+      updated_at: state.updated_at,
+    });
+  }
+
+  if (req.method === "POST" && path.endsWith("/hibernation")) {
+    if (!isOwnerCaller) {
+      return json(
+        {
+          ok: false,
+          error: "Akses ditolak: hanya Owner yang dapat mengubah status hibernasi global.",
+        },
+        403,
+      );
+    }
+    const body = await req.json().catch(() => ({}));
+    if (typeof body.paused !== "boolean") {
+      return json(
+        { ok: false, error: "Field 'paused' (boolean) wajib diisi." },
+        400,
+      );
+    }
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    const nowIso = new Date().toISOString();
+    const { error: upErr } = await supabase.from("app_settings").upsert(
+      {
+        key: "agent_hibernation",
+        value: { paused: body.paused, reason },
+        updated_at: nowIso,
+      },
+      { onConflict: "key" },
+    );
+    if (upErr) {
+      return json({ ok: false, error: upErr.message }, 500);
+    }
+    return json({
+      ok: true,
+      paused: body.paused,
+      reason,
+      updated_at: nowIso,
+    });
+  }
 
   if (req.method === "GET" && path.endsWith("/context")) {
+    // Jika hibernasi global aktif & pemanggil adalah agen (bukan Owner), langsung kembalikan respons super ringkas
+    if (!isOwnerCaller) {
+      const hib = await getHibernationState(supabase);
+      if (hib.paused) {
+        return json({
+          ok: true,
+          paused: true,
+          reason: hib.reason,
+          messages: [],
+        });
+      }
+    }
     const rawTidParam = urlObj.searchParams.get("task_id");
     if (!rawTidParam || !rawTidParam.trim()) {
       return json(
@@ -545,7 +664,7 @@ Deno.serve(async (req) => {
       if (foundProductSource && foundAssets) break;
     }
 
-    // Maksimal 6 pesan terakhir (kronologis lama -> baru), bebas blok JSON panjang & reaksi
+    // Maksimal 5 pesan terakhir (kronologis lama -> baru), bebas blok JSON panjang & reaksi (maks 600 char/pesan)
     const filteredMsgs = roomRows
       .filter((r) => {
         const b = String(r.body || "").trim();
@@ -554,7 +673,7 @@ Deno.serve(async (req) => {
         if (/^\[STATUS:\s*METRICS\]/i.test(b)) return false;
         return true;
       })
-      .slice(0, 6)
+      .slice(0, 5)
       .reverse()
       .map((r) => {
         const meta = extractMetaFromRow(r);
@@ -564,7 +683,7 @@ Deno.serve(async (req) => {
           recipient: r.recipient,
           created_at: r.created_at,
           event_type: extractMessageEventType(r, meta),
-          body: cleanRecentMessageBody(String(r.body || "")),
+          body: cleanRecentMessageBody(String(r.body || ""), 600),
         };
       });
 
@@ -595,17 +714,80 @@ Deno.serve(async (req) => {
     if (!member) {
       return json({ error: "endpoint /check wajib memakai token member" }, 401);
     }
-    const { since_id = 0 } = await req.json().catch(() => ({}));
+    const checkPayload = await req.json().catch(() => ({}));
+    const since_id = Number(checkPayload.since_id ?? 0);
+    const effectiveRole =
+      typeof checkPayload.role === "string" && checkPayload.role.trim()
+        ? checkPayload.role.trim()
+        : member.name;
+    const roleLower = effectiveRole.toLowerCase();
+    const memberLower = member.name.toLowerCase();
+
     const { data } = await supabase
       .from("messages")
       .select("id, sender, recipient, body, task_id, created_at")
-      .gt("id", Number(since_id))
+      .gt("id", since_id)
       .order("id", { ascending: true })
       .limit(100);
-    const messages = (data ?? [])
-      .filter((m) => m.recipient === member!.name || m.recipient === "semua")
-      .filter((m) => m.sender !== member!.name);
-    return json({ messages });
+
+    const rawList = data ?? [];
+    const emergencyRegex = /\[(STOP_SEMUA_AGENT|RESUME_AGENT)\b/i;
+
+    // Cek saklar hibernasi global untuk agen (bukan Owner)
+    if (!isOwnerCaller) {
+      const hib = await getHibernationState(supabase);
+      if (hib.paused) {
+        const emergencyMsgs = rawList.filter((m) => {
+          const sLow = String(m.sender || "").trim().toLowerCase();
+          if (sLow === memberLower || sLow === roleLower) return false;
+          return emergencyRegex.test(String(m.body || ""));
+        });
+        return json({
+          ok: true,
+          paused: true,
+          reason: hib.reason,
+          messages: emergencyMsgs,
+        });
+      }
+    }
+
+    const roleMentionRe = new RegExp(`@${escapeRegExp(effectiveRole)}\\b`, "i");
+    const memberMentionRe = new RegExp(`@${escapeRegExp(member.name)}\\b`, "i");
+
+    const messages = rawList.filter((m) => {
+      const sLow = String(m.sender || "").trim().toLowerCase();
+      const rLow = String(m.recipient || "").trim().toLowerCase();
+      const tid = String(m.task_id || "").trim();
+      const tidLower = tid.toLowerCase();
+      const bodyStr = String(m.body || "");
+
+      // Jangan kembalikan pesan sendiri
+      if (sLow === memberLower || sLow === roleLower) return false;
+
+      // Selalu loloskan perintah darurat STOP / RESUME
+      if (emergencyRegex.test(bodyStr)) return true;
+
+      // Abaikan pesan rutin METRICS
+      if (tid.toUpperCase() === "METRICS" || /^\[STATUS:\s*METRICS\]/i.test(bodyStr.trim())) {
+        return false;
+      }
+
+      const isDirectRecipient = rLow === roleLower || rLow === memberLower;
+      const isBroadcast = rLow === "semua";
+      const hasMention =
+        roleMentionRe.test(bodyStr) ||
+        memberMentionRe.test(bodyStr) ||
+        /@semua\b/i.test(bodyStr);
+
+      // Filter #general agar tidak memicu wakeup palsu pada peran yang tidak dituju
+      if (!tid || tidLower === "general") {
+        return isDirectRecipient || isBroadcast || hasMention;
+      }
+
+      return isDirectRecipient || isBroadcast || hasMention;
+    });
+
+    return json({ ok: true, paused: false, messages });
   }
 
   const isPostRoute =
@@ -871,7 +1053,70 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Human-in-the-Loop Guard: tolak bila QA mengirim [RUN_FLOW_RENDER:...] sebelum proyek disetujui Owner
+    if (
+      sender.trim().toLowerCase() === "qa" &&
+      /\[RUN_FLOW_RENDER:/i.test(rawText)
+    ) {
+      const mRunGuard = rawText.match(
+        /\[RUN_FLOW_RENDER:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i,
+      );
+      const guardTid = mRunGuard ? mRunGuard[1].trim() : taskId;
+      let ownerApproved = false;
+      if (guardTid && /^PROJECT-/i.test(guardTid)) {
+        const { data: gTask } = await supabase
+          .from("tasks")
+          .select("status, last_event")
+          .eq("task_id", guardTid)
+          .maybeSingle();
+        if (gTask) {
+          const st = String(gTask.status || "").trim().toLowerCase();
+          const le = String(gTask.last_event || "").trim().toUpperCase();
+          if (
+            ["rendering", "approved_ready_render", "flow_video_qa_review", "completed"].includes(
+              st,
+            ) ||
+            le === "OWNER_APPROVED"
+          ) {
+            ownerApproved = true;
+          }
+        }
+      }
+      if (!ownerApproved) {
+        return json(
+          {
+            ok: false,
+            error:
+              "Human-in-the-Loop Guard: QA tidak diizinkan memicu [RUN_FLOW_RENDER] sebelum proyek disetujui Owner.",
+            resolution:
+              "Kirim hasil audit QA ke Manager/Owner tanpa tag [RUN_FLOW_RENDER:...], lalu tunggu [KEPUTUSAN: PROJECT-...] SETUJU dari Owner sebelum render berbayar berjalan.",
+          },
+          400,
+        );
+      }
+    }
+
     const finalBody = buildMessageBody(rawText, eventType || undefined, metadata);
+
+    // Idempotensi / Anti-Duplikasi (30 detik terakhir untuk sender + task_id + body identik)
+    const dedupCutoff = new Date(Date.now() - 30_000).toISOString();
+    let dedupQuery = supabase
+      .from("messages")
+      .select("id")
+      .eq("sender", sender)
+      .eq("body", finalBody)
+      .gte("created_at", dedupCutoff)
+      .order("id", { ascending: false })
+      .limit(1);
+    dedupQuery = taskId === null ? dedupQuery.is("task_id", null) : dedupQuery.eq("task_id", taskId);
+    const { data: existingDup } = await dedupQuery;
+    if (existingDup && existingDup.length > 0) {
+      return json({
+        ok: true,
+        deduplicated: true,
+        id: existingDup[0].id,
+      });
+    }
 
     const baseRow = {
       sender,
@@ -933,12 +1178,12 @@ Deno.serve(async (req) => {
     if (targetStateTid && eventType && EVENT_STATUS_MAP[eventType]) {
       if (eventType === "FLOW_RENDER_READY") {
         nextTaskStatus =
-          metadata && metadata.video_saved === true ? "completed" : "rendering";
+          metadata && metadata.video_saved === true ? "completed" : "incomplete";
       } else {
         nextTaskStatus = EVENT_STATUS_MAP[eventType];
       }
     } else if (targetStateTid && eventType === "FLOW_RENDER_INCOMPLETE") {
-      nextTaskStatus = "rendering";
+      nextTaskStatus = "incomplete";
       nextTaskEvent = "FLOW_RENDER_INCOMPLETE";
     } else if (targetStateTid && isProdDraft && recipient.toLowerCase() === "qa") {
       nextTaskStatus = "qa_review";
