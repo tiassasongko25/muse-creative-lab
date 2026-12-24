@@ -118,6 +118,47 @@ WAKE_PROMPT_NATURAL = (
     "Halo, ada pesan baru untukmu di bridge. "
     "Tolong jalankan cek bridge sekarang dan proses sesuai tugasmu ya."
 )
+WAKE_DEBOUNCE_SEC = float(os.getenv("MUSE_WAKE_DEBOUNCE_SEC", "4"))
+WAKE_COOLDOWN_SEC = float(os.getenv("MUSE_WAKE_COOLDOWN_SEC", "25"))
+
+PENDING_WAKE_QUEUE: dict[str, list[dict[str, Any]]] = {r: [] for r in ROLES_ORDER}
+PENDING_WAKE_TIMERS: dict[str, asyncio.Task[Any] | None] = {r: None for r in ROLES_ORDER}
+LAST_WAKE_SENT_TS: dict[str, float] = {r: 0.0 for r in ROLES_ORDER}
+
+
+def build_smart_wake_prompt(items: list[dict[str, Any]]) -> str:
+    """Bangun teks pemicu natural Bahasa Indonesia (tanpa tanda kurung siku) lengkap dengan nomor pesan, pengirim, & task_id."""
+    if not items:
+        return WAKE_PROMPT_NATURAL
+
+    seen_ids_order: list[str] = []
+    for it in items:
+        mid_str = str(it.get("id") or "").strip()
+        if mid_str and mid_str not in seen_ids_order:
+            seen_ids_order.append(mid_str)
+    ids_label = ", ".join(seen_ids_order) if seen_ids_order else "terbaru"
+
+    latest_sender = str(items[-1].get("sender") or "tim").strip()
+    # Bersihkan kurung siku bila ada agar 100% aman dari filter Muse
+    latest_sender = re.sub(r"[\[\]]", "", latest_sender) or "tim"
+
+    chosen_tid = ""
+    for it in reversed(items):
+        tid_cand = re.sub(r"[\[\]]", "", str(it.get("task_id") or "").strip())
+        if tid_cand and tid_cand.lower() not in ("general", "null", "none"):
+            chosen_tid = tid_cand
+            break
+
+    if chosen_tid:
+        return (
+            f"Halo, ada pesan baru nomor {ids_label} dari {latest_sender} untuk ruang proyek {chosen_tid}. "
+            f"Tolong jalankan cek bridge dan baca paket konteks ruang {chosen_tid} lewat /bridge/context, "
+            f"lalu proses sesuai tugasmu ya."
+        )
+    return (
+        f"Halo, ada pesan baru nomor {ids_label} dari {latest_sender} di ruang general. "
+        f"Tolong jalankan cek bridge sekarang dan proses sesuai tugasmu ya."
+    )
 
 # ==============================================================================
 # RING-BUFFER LOGGER & SSE STREAMING
@@ -303,12 +344,18 @@ def close_agent_chrome(role: str, reason: str = "idle") -> None:
 # ==============================================================================
 # WAKE AGENT VIA CDP + LIVE SCREENSHOT
 # ==============================================================================
-async def wake_agent(role: str, reason: str = "bridge_message") -> dict[str, Any]:
+async def wake_agent(
+    role: str,
+    reason: str = "bridge_message",
+    prompt_text: str | None = None,
+) -> dict[str, Any]:
     if role not in AGENT_STATE:
         return {"ok": False, "error": f"Role tidak dikenal: {role}"}
 
     if role not in AGENT_LOCKS:
         AGENT_LOCKS[role] = asyncio.Lock()
+
+    final_prompt = re.sub(r"[\[\]]", "", (prompt_text or WAKE_PROMPT_NATURAL).strip()) or WAKE_PROMPT_NATURAL
 
     async with AGENT_LOCKS[role]:
         st = AGENT_STATE[role]
@@ -372,9 +419,9 @@ async def wake_agent(role: str, reason: str = "bridge_message") -> dict[str, Any
                     await editor.click()
                     await page.wait_for_timeout(200)
                     try:
-                        await editor.fill(WAKE_PROMPT_NATURAL)
+                        await editor.fill(final_prompt)
                     except Exception:
-                        await page.keyboard.insert_text(WAKE_PROMPT_NATURAL)
+                        await page.keyboard.insert_text(final_prompt)
                     await page.wait_for_timeout(300)
 
                     send_btn = page.locator(
@@ -531,6 +578,69 @@ def resolve_target_roles(row: dict[str, Any]) -> list[str]:
     return targets
 
 
+def clear_pending_wake_queues() -> None:
+    for r in ROLES_ORDER:
+        PENDING_WAKE_QUEUE[r].clear()
+        tm = PENDING_WAKE_TIMERS.get(r)
+        if tm is not None and not tm.done():
+            tm.cancel()
+        PENDING_WAKE_TIMERS[r] = None
+
+
+async def _flush_role_wake_queue(role: str) -> None:
+    """Tunggu debounce 4 detik (+ sisa cooldown 25 detik per role) lalu gabungkan semua pesan ke 1x wake."""
+    try:
+        since_last = time.time() - float(LAST_WAKE_SENT_TS.get(role, 0.0))
+        wait_sec = max(WAKE_DEBOUNCE_SEC, WAKE_COOLDOWN_SEC - since_last)
+        if wait_sec > WAKE_DEBOUNCE_SEC:
+            emit_log(
+                f"Coalescing/cooldown {role}: menunggu {wait_sec:.1f} dtk sebelum mengirim 1x wake gabungan...",
+                role=role,
+                level="info",
+            )
+        await asyncio.sleep(wait_sec)
+
+        items = list(PENDING_WAKE_QUEUE[role])
+        PENDING_WAKE_QUEUE[role].clear()
+        if not items or STOP_REQUESTED:
+            return
+        if check_global_hibernation():
+            return
+
+        smart_prompt = build_smart_wake_prompt(items)
+        ids_summary = ",".join(str(i.get("id")) for i in items if i.get("id") is not None)
+        LAST_WAKE_SENT_TS[role] = time.time()
+        await wake_agent(role, reason=f"coalesced msg #{ids_summary}", prompt_text=smart_prompt)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        PENDING_WAKE_TIMERS[role] = None
+        # Jika ada pesan baru masuk tepat saat wake berlangsung, jadwalkan flush berikutnya
+        if PENDING_WAKE_QUEUE[role] and not STOP_REQUESTED:
+            nxt = asyncio.create_task(_flush_role_wake_queue(role))
+            PENDING_WAKE_TIMERS[role] = nxt
+            ACTIVE_WAKE_TASKS.add(nxt)
+            nxt.add_done_callback(lambda fut: ACTIVE_WAKE_TASKS.discard(fut))
+
+
+def enqueue_role_wake(role: str, row: dict[str, Any]) -> None:
+    if role not in PENDING_WAKE_QUEUE:
+        return
+    PENDING_WAKE_QUEUE[role].append(
+        {
+            "id": row.get("id"),
+            "sender": row.get("sender"),
+            "task_id": row.get("task_id"),
+        }
+    )
+    existing_timer = PENDING_WAKE_TIMERS.get(role)
+    if existing_timer is None or existing_timer.done():
+        t = asyncio.create_task(_flush_role_wake_queue(role))
+        PENDING_WAKE_TIMERS[role] = t
+        ACTIVE_WAKE_TASKS.add(t)
+        t.add_done_callback(lambda fut: ACTIVE_WAKE_TASKS.discard(fut))
+
+
 async def handle_incoming_message_row(row: dict[str, Any], seen_ids: set[Any]) -> None:
     global STOP_REQUESTED, STOP_CUTOFF_TS
     mid = row.get("id")
@@ -548,6 +658,7 @@ async def handle_incoming_message_row(row: dict[str, Any], seen_ids: set[Any]) -
         if row_ts >= STOP_CUTOFF_TS:
             STOP_CUTOFF_TS = row_ts
         emit_log(f"Menerima [STOP_SEMUA_AGENT] (#{mid}). Membatalkan antrean wake.", level="warn")
+        clear_pending_wake_queues()
         for t in list(ACTIVE_WAKE_TASKS):
             if not t.done():
                 t.cancel()
@@ -565,12 +676,13 @@ async def handle_incoming_message_row(row: dict[str, Any], seen_ids: set[Any]) -
         return
 
     STOP_REQUESTED = False
-    emit_log(f"Pesan baru #{mid} ({row.get('sender')} -> {targets}), memicu wake paralel...", level="info")
-    tasks = [asyncio.create_task(wake_agent(r, reason=f"msg #{mid}")) for r in targets]
-    for t in tasks:
-        ACTIVE_WAKE_TASKS.add(t)
-        t.add_done_callback(lambda fut: ACTIVE_WAKE_TASKS.discard(fut))
-    await asyncio.gather(*tasks, return_exceptions=True)
+    tid_log = str(row.get("task_id") or "general").strip() or "general"
+    emit_log(
+        f"Pesan baru #{mid} ({row.get('sender')} -> {targets} | ruang: {tid_log}), antre coalescing {int(WAKE_DEBOUNCE_SEC)}d/cooldown {int(WAKE_COOLDOWN_SEC)}d...",
+        level="info",
+    )
+    for r in targets:
+        enqueue_role_wake(r, row)
 
 
 async def idle_reaper_loop() -> None:
@@ -880,6 +992,7 @@ async def run_daemon() -> None:
             elif route == "/stop-all":
                 global STOP_REQUESTED
                 STOP_REQUESTED = True
+                clear_pending_wake_queues()
                 for t in list(ACTIVE_WAKE_TASKS):
                     if not t.done():
                         t.cancel()

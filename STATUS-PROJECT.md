@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 18:01 WIB
+- **Terakhir diperbarui:** 2026-12-24 18:26 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Smart Context Wake & Coalescing 25 Detik Per-Role (`muse_wake_watcher.py`):**
+    - Menambahkan `build_smart_wake_prompt(items)` yang menyertakan `msg_id` (atau daftar gabungan nomor pesan), `sender`, dan `task_id` secara natural dalam Bahasa Indonesia tanpa tanda kurung siku `[...]`, mengarahkan agen langsung membaca `/bridge/context` untuk ruang `PROJECT-...` (tetap aman bila kursor `last_id` VM sempat bergeser).
+    - Menambahkan per-role debounce 4 detik + cooldown 25 detik (`enqueue_role_wake`, `_flush_role_wake_queue`, `clear_pending_wake_queues`) sehingga rentetan pesan berdekatan (mis. `#806, #807, #808`) digabung menjadi 1 kali wake saja.
+    - Verifikasi `POST /bridge/check` di `supabase/functions/bridge/index.ts`: filter penerima sudah case-insensitive dan tidak pernah menyaring keluar pesan ruang `#PROJECT-...` untuk peran yang cocok (tidak perlu perubahan/redeploy).
   - **Zero-Taskbar Win32 Hide/Show untuk Chrome ShopeeScout (`shopee_scout_scrapling.py`):**
     - Menambahkan helper Win32 64-bit safe `hide_shopee_window_completely(hwnd, keep_rendered)` (`SW_HIDE` -> `WS_EX_TOOLWINDOW & ~WS_EX_APPWINDOW` via `SetWindowLongPtrW` -> `SetWindowPos` off-screen `-32000,-32000` dengan `SWP_FRAMECHANGED`, opsional `SW_SHOWNOACTIVATE` bila ada job scraping aktif agar DOM tidak di-throttle) dan retry pencarian `Chrome_WidgetWin_1` hingga 8 detik khusus PID profil `C:\ShopeeScout` (`:9222`), sehingga ikon Chrome Shopee lenyap total dari taskbar & Alt+Tab tanpa menyentuh Chrome pribadi.
     - Menambahkan `show_shopee_window_normally(hwnd)` untuk `POST /show-browser` (`SW_HIDE` -> `WS_EX_APPWINDOW & ~WS_EX_TOOLWINDOW` -> `SetWindowPos(120,80,1280,820)` -> `SW_RESTORE` + `SetForegroundWindow`) tanpa membunuh proses Chrome.
