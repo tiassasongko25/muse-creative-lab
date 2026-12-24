@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 20:43 WIB
+- **Terakhir diperbarui:** 2026-12-24 20:57 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Auto-Approve Konfirmasi Kredit & Fast Cancel Detection di Google Flow Langkah 5 (`flow_studio_scrapling.py`):**
+    1) **Auto-Klik `Approve` (Maks 1x per Klip):** Di dalam `_wait_for_new_flow_video`, menambahkan flag lokal `approved_credit_prompt` yang mendeteksi `div[role="radio"][aria-label="Approve"]` (fallback `[role="radio"]:has-text("Approve"):not(:has-text("Always"))`) saat terlihat, menunggu `0.5` detik, lalu mengkliknya otomatis lewat `human_move_and_click` agar render video Omni 1.2 Flash langsung jalan tanpa kedaluwarsa.
+    2) **Deteksi Cepat Pembatalan / Kredit Habis:** Jika panel kanan memunculkan `"confirmation timed out"`, `"generation was cancelled"`, `"not enough credits"`, atau `"insufficient credits"`, loop langsung berhenti dengan `LAST_FLOW_ERROR` + `save_ui_tree_snapshot` tanpa menunggu penuh 300 detik.
   - **Fix Klik `Add to prompt` & Pengaman Anti-Backdrop Google Flow (`flow_studio_scrapling.py`):**
     1) **Akhir Langkah 3/5 (`[3d]`–`[3e]`):** Setelah `03_first_frame.png` terunggah, worker menunggu tombol `.cdk-overlay-container button:has-text("Add to prompt")` (maks 10 dtk, dengan auto-klik item pertama pada `cdk-virtual-scroll-viewport[aria-label="Asset list"] button[role="option"]` bila belum terpilih), mengkliknya lewat `human_move_and_click`, lalu memastikan `.cdk-overlay-backdrop.cdk-overlay-backdrop-showing` benar-benar hilang (`Escape` + fallback klik `button[aria-label="Add ingredients to the prompt box"]`).
     2) **Pengaman Anti-Backdrop Awal Langkah 4/5 (`_submit_flow_prompt`):** Mengecek visibilitas `.cdk-overlay-backdrop.cdk-overlay-backdrop-showing` tepat sebelum klik `ProseMirror` dan menekan `Escape` bila masih menghalangi.

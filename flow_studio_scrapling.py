@@ -2624,6 +2624,18 @@ async def _submit_flow_prompt(page, editor_selector: str, prompt_text: str, stag
 
 async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -> dict[str, Any] | None:
     print(f"[Google Flow] {stage_label}: Memantau .virtual-scroll-container (maks 300 detik)...")
+    approved_credit_prompt = False
+    approve_sel = (
+        'div[role="radio"][aria-label="Approve"], '
+        '[role="radio"]:has-text("Approve"):not(:has-text("Always"))'
+    )
+    cancel_phrases = (
+        "confirmation timed out",
+        "generation was cancelled",
+        "not enough credits",
+        "insufficient credits",
+    )
+
     for tick in range(150):
         if STOP_REQUESTED:
             print(f"[!] [Google Flow] {stage_label} dihentikan oleh STOP_SEMUA_AGENT.")
@@ -2658,6 +2670,42 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
         if vid_info and vid_info.get("src"):
             print(f"[+] [Google Flow] {stage_label}: Video baru terdeteksi ({vid_info['src'][:75]}...).")
             return vid_info
+
+        # Cek teks panel kanan untuk deteksi cepat pembatalan/kredit atau kondisi sebelum Approve
+        try:
+            body_tail = await page.evaluate(
+                "() => String((document.body && document.body.innerText) || '').slice(-2500).toLowerCase()"
+            )
+        except Exception:
+            body_tail = ""
+
+        cancel_hit = next((p for p in cancel_phrases if p in body_tail), "")
+        has_soft_cancel = cancel_hit or ("was cancelled" in body_tail)
+
+        # Auto-klik konfirmasi kredit 'Approve' (aman kredit — maksimal 1x per klip)
+        if not approved_credit_prompt and not has_soft_cancel:
+            try:
+                approve_btn = page.locator(approve_sel).last
+                if await approve_btn.count() > 0 and await approve_btn.is_visible():
+                    await page.wait_for_timeout(500)
+                    ok_app = await human_move_and_click(page, approve_btn)
+                    if not ok_app:
+                        await approve_btn.click(timeout=5000)
+                    approved_credit_prompt = True
+                    print(
+                        "[+] [Google Flow] Langkah 5: Konfirmasi kredit Flow ('Approve') terdeteksi dan diklik otomatis (maks 1x per klip)."
+                    )
+                    continue
+            except Exception as exc_app:
+                print(f"[*] [Google Flow] Gagal klik tombol Approve ({exc_app}), akan dicoba lagi...")
+
+        # Deteksi cepat pembatalan / kehabisan kredit (jangan tunggu 300 detik sia-sia)
+        if cancel_hit:
+            LAST_FLOW_ERROR["reason"] = f"{stage_label} dibatalkan/error oleh Google Flow ('{cancel_hit}')."
+            print(f"[!] [Google Flow] {LAST_FLOW_ERROR['reason']} Menghentikan tunggu lebih awal.")
+            await save_ui_tree_snapshot(page, "flow_step5_cancelled_or_error")
+            return None
+
         if (tick + 1) % 15 == 0:
             print(f"[*] [Google Flow] {stage_label}: Masih menunggu render video ({(tick + 1) * 2} detik)...")
     return None
