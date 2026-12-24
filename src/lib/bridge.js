@@ -1348,9 +1348,10 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
   const nowStr = formatDateTimeWIB(new Date().toISOString());
   const scopeLabel = taskIdFilter ? `Task #${taskIdFilter}` : "Semua Aktivitas Terbaru";
 
-  const [scoutHealth, flowHealth, dbTasksRes] = await Promise.all([
+  const [scoutHealth, flowHealth, museHealth, dbTasksRes] = await Promise.all([
     probeWorkerHealth("Shopee Scout (:8765)", LOCAL_SCOUT_URL),
     probeWorkerHealth("Flow Studio (:8766)", LOCAL_FLOW_URL),
+    probeWorkerHealth("Muse Wake Watcher (:8767)", MUSE_WATCHER_URL),
     supabase
       .from("tasks")
       .select("task_id, status, last_event, updated_at")
@@ -1416,6 +1417,7 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
     "## 1. Status Koneksi Worker Lokal",
     `- ${scoutHealth.name}: **${scoutHealth.online ? "ONLINE" : "OFFLINE"}** (${scoutHealth.detail})`,
     `- ${flowHealth.name}: **${flowHealth.online ? "ONLINE" : "OFFLINE"}** (${flowHealth.detail})`,
+    `- ${museHealth.name}: **${museHealth.online ? "ONLINE" : "OFFLINE"}** (${museHealth.detail})`,
     "",
     "## 2. Status Tabel Tasks & Durasi Tahapan",
     ...(taskLines.length > 0

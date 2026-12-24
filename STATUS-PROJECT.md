@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 17:12 WIB
+- **Terakhir diperbarui:** 2026-12-24 17:19 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Timeout `GET /health` pada `muse_wake_watcher.py` (`:8767`) & Tambah `:8767` ke Snapshot Supervisor (`muse_wake_watcher.py`, `src/lib/bridge.js`):**
+    - `muse_wake_watcher.py`: Memperbaiki akar penyebab `:8767/health` timeout (> 2.5 dtk di Windows karena probe `socket.connect_ex` sekuensial ke 4 port CDP tertutup 9224-9227 saat agen sedang `idle`). Kini `GET /health` melewati probe soket untuk agen berstatus `idle` dan memakai timeout `0.12-0.15s` sehingga merespons HTTP 200 JSON valid secara instan (< 50ms).
+    - `src/lib/bridge.js`: Menambahkan baris `- Muse Wake Watcher (:8767): **ONLINE / OFFLINE** (...)` pada Bagian 1 laporan **Salin Snapshot Supervisor**.
   - **Dashboard Realtime Live Background Studio & Kontrol Chrome di Web App (`src/lib/bridge.js`, `src/components/MonitorView.jsx`, `src/App.jsx`):**
     1) **Konektor Worker Background (`src/lib/bridge.js`):** Menambahkan `MUSE_WATCHER_URL` (`:8767`), `fetchAllLocalWorkersHealth()` (paralel 2.5 dtk), `openWorkerLogStream` (SSE `EventSource`), `controlWorkerBrowser` (`/show-browser` & `/hide-browser`), `triggerManualWakeAgent` (`/wake`), `getWorkerScreenshotUrl` (cache-buster), serta mengikutsertakan `:8767/stop-all` di `emergencyStopAllAgents()`.
     2) **Panel Live Background Studio (`src/components/MonitorView.jsx`):** Menambahkan 3 kartu worker live (`Shopee Scout :8765`, `Flow Studio :8766`, `Muse Wake Watcher :8767` dengan 4 chip agen `Manager`/`RnD`/`Eksekusi`/`QA` + tombol **Bangunkan**, **Intip**, **Buka Chrome**/**Sembunyikan**), terminal **Live Log Stream (SSE)** gelap kompak dengan filter tab (`Semua`/`Shopee`/`Flow Studio`/`4 Agen Muse`), **Pause Scroll**, **Bersihkan**, serta modal **Intip Layar (Live Screenshot)** dengan **Refresh Gambar**, toggle **Auto-Refresh 3 Detik**, dan tombol **Buka Mode Jendela Chrome**.

@@ -177,9 +177,9 @@ def init_agent_states() -> None:
         }
 
 
-def is_port_open(host: str, port: int) -> bool:
+def is_port_open(host: str, port: int, timeout: float = 0.15) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.8)
+        sock.settimeout(timeout)
         return sock.connect_ex((host, port)) == 0
 
 
@@ -708,11 +708,13 @@ async def run_daemon() -> None:
                 agents_summary = {}
                 for r in ROLES_ORDER:
                     st = AGENT_STATE[r]
-                    port_up = is_port_open("127.0.0.1", int(st["cdp_port"]))
                     effective_status = st["status"]
-                    if not port_up and effective_status in ("warm_headless", "visible_manual"):
-                        effective_status = "idle"
-                        st["status"] = "idle"
+                    if effective_status in ("warm_headless", "visible_manual"):
+                        if not is_port_open("127.0.0.1", int(st["cdp_port"]), timeout=0.12):
+                            effective_status = "idle"
+                            st["status"] = "idle"
+                            st["proc"] = None
+                            st["pid"] = None
                     agents_summary[r] = {
                         "status": effective_status,
                         "cdp_port": st["cdp_port"],
