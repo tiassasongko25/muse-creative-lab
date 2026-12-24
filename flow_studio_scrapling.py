@@ -740,6 +740,29 @@ async def run_gemini_with_stealth_cdp(
         cdp_ctx["browser"] = None
 
 
+async def run_flow_with_stealth_cdp(
+    cdp_url: str,
+    start_url: str,
+    page_action,
+    timeout_ms: int = 60000,
+) -> None:
+    """Jalankan aksi halaman Google Flow memakai Patchright CDP stealth dan detach bersih saat selesai."""
+    pw, browser, page = await connect_flowstudio_cdp_stealth(
+        cdp_url,
+        silent=False,
+        prefer_url_substr="flow.google.com",
+    )
+    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "cdp_url": cdp_url}
+    setattr(page, "_stealth_cdp_ctx", cdp_ctx)
+    try:
+        await page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        await page_action(page)
+    finally:
+        await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
+        cdp_ctx["pw"] = None
+        cdp_ctx["browser"] = None
+
+
 async def capture_flow_screenshot() -> bytes | None:
     port = CONFIG["cdp_port"]
     if not is_port_open("127.0.0.1", port):
@@ -2851,26 +2874,37 @@ async def generate_video_on_flow(
 
     editor_selector = 'flow-rich-text-editor div.ProseMirror[role="textbox"][aria-label="What do you want to create?"], div.ProseMirror[aria-label="What do you want to create?"]'
 
-    # Jika editor belum tampil, klik tombol buat proyek baru di beranda Google Flow
+    # Jika editor belum tampil, buka tab "Projects" di beranda baru Google Flow lalu klik "New project"
     if await page.locator(editor_selector).count() == 0:
+        projects_tab = page.locator(
+            'button[role="tab"]:has-text("Projects"), [role="tab"]:has-text("Projects")'
+        ).first
+        if await projects_tab.count() > 0 and await projects_tab.is_visible():
+            try:
+                await projects_tab.click(timeout=6000)
+                print("[+] [Google Flow] Tab 'Projects' diklik, menunggu tombol 'New project'...")
+                await page.wait_for_timeout(2000)
+            except Exception as exc_tab:
+                print(f"[*] Klik tab 'Projects' gagal ({exc_tab}).")
+
         new_proj = page.locator(
-            'button:has-text("New project"), a:has-text("New project"), '
-            'button[aria-label*="New project" i], button:has-text("Proyek baru"), '
-            'button:has-text("Create"), button[aria-label*="Create" i], '
-            'button:has-text("Mulai"), button:has(mat-icon:has-text("add"))'
+            'button:has-text("New project"):visible, '
+            'a:has-text("New project"):visible, '
+            'button[aria-label*="New project" i]:visible, '
+            'button:has-text("Proyek baru"):visible'
         ).first
         if await new_proj.count() > 0:
             try:
-                await new_proj.click()
-                print("[+] [Google Flow] Tombol New project diklik, menunggu URL /project/ & editor ProseMirror...")
+                await new_proj.click(timeout=8000)
+                print("[+] [Google Flow] Tombol 'New project' diklik, menunggu URL /project/ & editor ProseMirror...")
                 try:
                     await page.wait_for_url(re.compile(r"flow\.google\.com/project/", re.IGNORECASE), timeout=20000)
                 except Exception:
                     await page.wait_for_timeout(2500)
             except Exception as exc:
-                print(f"[*] Klik New project gagal ({exc}).")
+                print(f"[*] Klik 'New project' gagal ({exc}).")
         else:
-            print("[*] Tombol New project tidak ditemukan di beranda, mencoba tunggu editor langsung...")
+            print("[*] Tombol 'New project' tidak ditemukan di tab Projects, mencoba tunggu editor langsung...")
 
     try:
         editor = page.locator(editor_selector).first
@@ -2901,6 +2935,7 @@ async def generate_video_on_flow(
 
         async def _try_upload_from_open_overlay() -> bool:
             upload_menu_btn = page.locator(
+                '.cdk-overlay-container button:has-text("Upload media"), '
                 '.cdk-overlay-container button.upload-button[aria-label="Upload media"], '
                 '.cdk-overlay-container button[aria-label*="Upload" i], '
                 '.cdk-overlay-container button:has-text("Upload"), '
@@ -3831,8 +3866,7 @@ async def run_render_pipeline(
                     print(f"[!] [ERROR] Exception pada flow_action: {exc_fl}\n{traceback.format_exc()}")
                     results["flow_error_reason"] = f"EXCEPTION: {exc_fl}"
 
-            async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as flow_session:
-                await flow_session.fetch(CONFIG["flow_url"], page_action=flow_action, network_idle=False, timeout=720000)
+            await run_flow_with_stealth_cdp(cdp_url, CONFIG["flow_url"], flow_action)
         else:
             print("[!] [SKIP-WARN] Google Flow dilewati karena fl_prompt kosong dari draf Eksekusi.")
 

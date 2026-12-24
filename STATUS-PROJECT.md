@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 20:06 WIB
+- **Terakhir diperbarui:** 2026-12-24 20:33 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Fix Beranda Baru Google Flow (`Projects -> New project`) & Patchright CDP Seragam (`flow_studio_scrapling.py`, `inspect_flow_scrapling.py`):**
+    1) **Inspeksi Live DOM Google Flow (`inspect_flow_scrapling.py`):** Dimigrasi ke `connect_flowstudio_cdp_stealth()` (Patchright) untuk memanen beranda baru `https://flow.google.com/` (0 kredit Flow) -> terverifikasi tombol `"New project"` kini berada di dalam tab `button[role="tab"]:has-text("Projects")`, membuka `/project/<uuid>` dengan editor `div.ProseMirror[aria-label="What do you want to create?"]`, tombol `button.add-menu-trigger[aria-label="Add ingredients to the prompt box"]` -> `button:has-text("Upload media")`, dan `button[type="submit"][aria-label="Start generation"]`.
+    2) **Fix Langkah 1/5 & Patchright CDP Google Flow (`flow_studio_scrapling.py`):** Menambahkan `run_flow_with_stealth_cdp()` agar sesi Google Flow juga memakai Patchright anti-detect seragam dengan Gemini Web. Menghapus selector generik beranda (`"Create"`, `"add"`) yang salah klik, menggantinya dengan navigasi pasti `button[role="tab"]:has-text("Projects")` -> `button:has-text("New project"):visible` -> tunggu `/project/` & `ProseMirror`, serta memprioritaskan `.cdk-overlay-container button:has-text("Upload media")` pada Langkah 3/5. Seluruh fungsi Gemini Web (Patchright, `Redo -> Try again`, Smart Resume `[SKIP]`) tidak diubah.
   - **Fix Klik 2-Langkah `Redo -> Try again` & Netralisasi Prompt + Recovery `REFUSAL_FILTER` Produk (`flow_studio_scrapling.py`):**
     1) **Klik 2-Langkah `Redo -> Try again`:** Setelah `human_move_and_click` pada `button[aria-label="Redo"]` (`.last`), worker menunggu `0.5–1.0` detik, mencari opsi `[data-test-id="regenerate-option"]` (`gem-menu-item:has-text("Try again")` / `[role="menuitem"]:has-text("Try again")`), mengkliknya lewat `human_move_and_click`, lalu memverifikasi `1.5` detik kemudian bahwa menu tertutup / tombol Stop aktif / teks berubah sebelum masuk loop tunggu `<generated-image>` (mencegah menu diam terbuka 180 detik).
     2) **Prompt Ramah Filter & Recovery `REFUSAL_FILTER` untuk `01_product_set.png`:** Menetralkan `build_11panel_product_prompt` ke bahasa katalog studio bersih (tanpa `"STRICT visual ground truth"`, `"hyper-realistic"`, `"raw commercial photography"`, `"8k photorealistic"`). Saat `REFUSAL_FILTER`, Retry 1 langsung menjalankan klik 2-langkah `Redo -> Try again` di tempat; bila tetap ditolak, Retry 2 membuka chat baru di `GEMINI_NOTEBOOK_URL` memakai foto crop bersih tengah (buang logo/badge tepi atas & bawah via PIL/cv2, fallback `00_product_2_raw.jpg`) dan prompt katalog ringkas sebelum masuk Smart Pause 120 detik.
