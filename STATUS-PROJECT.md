@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 18:26 WIB
+- **Terakhir diperbarui:** 2026-12-24 18:50 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-24)
 - **Diubah/Dibuat:**
+  - **Hidden Native Chrome (Zero-Taskbar) & Affiliate Hard-Stop (`flow_studio_scrapling.py`):**
+    - Mengganti `--headless=new` di `flow_studio_scrapling.py` (`:8766`, CDP `:9223`) menjadi Hidden Native Chrome non-headless dengan helper Win32 64-bit safe (`hide_flow_window_completely` / `show_flow_window_normally`, `WS_EX_TOOLWINDOW & ~WS_EX_APPWINDOW`, off-screen `-32000,-32000`) agar lolos pengecekan sesi/WebGL Gemini Web & Google Flow tanpa memunculkan jendela atau ikon taskbar. `POST /show-browser` & `POST /hide-browser` kini memindahkan/menyembunyikan jendela hidup tanpa membunuh proses.
+    - Memasang fail-safe hard-stop pada `/render-pipeline`: jika aset `NEW:` (Character/Environment) atau `01_product_set.png` (mode `affiliate`) gagal dibuat, pipeline langsung berhenti (tidak lanjut ke `02_storyboard.png`, `03_first_frame.png`, maupun Google Flow) dan hanya mengirim 1 laporan `FLOW_RENDER_INCOMPLETE` (`stage: "incomplete"`) agar tidak membangunkan Manager berulang kali.
+    - Menambahkan `"i seem to be encountering an error"` & `"i encountered an error"` ke detektor `TRANSIENT_ERROR` pada `classify_gemini_text_error`.
   - **Smart Context Wake & Coalescing 25 Detik Per-Role (`muse_wake_watcher.py`):**
     - Menambahkan `build_smart_wake_prompt(items)` yang menyertakan `msg_id` (atau daftar gabungan nomor pesan), `sender`, dan `task_id` secara natural dalam Bahasa Indonesia tanpa tanda kurung siku `[...]`, mengarahkan agen langsung membaca `/bridge/context` untuk ruang `PROJECT-...` (tetap aman bila kursor `last_id` VM sempat bergeser).
     - Menambahkan per-role debounce 4 detik + cooldown 25 detik (`enqueue_role_wake`, `_flush_role_wake_queue`, `clear_pending_wake_queues`) sehingga rentetan pesan berdekatan (mis. `#806, #807, #808`) digabung menjadi 1 kali wake saja.

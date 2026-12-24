@@ -423,7 +423,7 @@ def close_flow_chrome(reason: str = "idle") -> None:
     try:
         ps_cmd = (
             f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
-            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' }} | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' -or $_.CommandLine -like '*FlowStudio*' }} | "
             f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
         )
         subprocess.run(
@@ -439,22 +439,167 @@ def close_flow_chrome(reason: str = "idle") -> None:
     print(f"[*] Chrome FlowStudio CDP :{port} ditutup ({reason}).")
 
 
+def _find_flow_chrome_pids() -> set[int]:
+    port = CONFIG["cdp_port"]
+    pids: set[int] = set()
+    if CHROME_PROC is not None and CHROME_PROC.poll() is None:
+        pids.add(int(CHROME_PROC.pid))
+    try:
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*--remote-debugging-port={port}*' -or $_.CommandLine -like '*FlowStudio*' }} | "
+            f"Select-Object -ExpandProperty ProcessId"
+        )
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).decode("utf-8", errors="ignore")
+        for tok in out.split():
+            if tok.isdigit():
+                pids.add(int(tok))
+    except Exception:
+        pass
+    return pids
+
+
+def _get_win32_style_funcs():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+    get_fn = user32.GetWindowLongPtrW if (is_64 and hasattr(user32, "GetWindowLongPtrW")) else user32.GetWindowLongW
+    set_fn = user32.SetWindowLongPtrW if (is_64 and hasattr(user32, "SetWindowLongPtrW")) else user32.SetWindowLongW
+    get_fn.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_fn.restype = ctypes.c_ssize_t
+    set_fn.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    set_fn.restype = ctypes.c_ssize_t
+    return user32, get_fn, set_fn
+
+
+def _find_flow_chrome_hwnds(wait_sec: float = 0.0) -> list[int]:
+    """Cari HWND jendela utama Chrome_WidgetWin_1 khusus milik PID profil C:\\FlowStudio (:9223)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    deadline = time.time() + max(0.0, float(wait_sec))
+
+    while True:
+        pids = _find_flow_chrome_pids()
+        matched_hwnds: list[int] = []
+        if pids:
+            cls_buf = ctypes.create_unicode_buffer(128)
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _enum_cb(hwnd: int, _lparam: int) -> bool:
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if int(pid.value) in pids:
+                    user32.GetClassNameW(hwnd, cls_buf, 128)
+                    if cls_buf.value == "Chrome_WidgetWin_1":
+                        length = user32.GetWindowTextLengthW(hwnd)
+                        if length > 0 or user32.IsWindowVisible(hwnd):
+                            matched_hwnds.append(hwnd)
+                return True
+
+            user32.EnumWindows(_enum_cb, 0)
+
+        if matched_hwnds or time.time() >= deadline:
+            return matched_hwnds
+        time.sleep(0.35)
+
+
+def hide_flow_window_completely(hwnd: int, keep_rendered: bool = True) -> None:
+    """Hilangkan jendela Chrome FlowStudio dari desktop, Alt+Tab, dan Windows Taskbar secara bersih."""
+    user32, get_long, set_long = _get_win32_style_funcs()
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    SW_HIDE = 0
+    SW_SHOWNOACTIVATE = 4
+    SWP_FLAGS = 0x0020 | 0x0010 | 0x0004  # SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER
+
+    user32.ShowWindow(hwnd, SW_HIDE)
+    ex_style = int(get_long(hwnd, GWL_EXSTYLE))
+    new_style = (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+    set_long(hwnd, GWL_EXSTYLE, new_style)
+    user32.SetWindowPos(hwnd, 0, -32000, -32000, 1366, 900, SWP_FLAGS)
+    if keep_rendered:
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+
+
+def show_flow_window_normally(hwnd: int) -> None:
+    """Kembalikan jendela Chrome FlowStudio ke style normal + tampilkan di layar (120,80) tanpa kill proses."""
+    user32, get_long, set_long = _get_win32_style_funcs()
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    SW_HIDE = 0
+    SW_RESTORE = 9
+    SWP_FLAGS = 0x0020 | 0x0004  # SWP_FRAMECHANGED | SWP_NOZORDER
+
+    user32.ShowWindow(hwnd, SW_HIDE)
+    ex_style = int(get_long(hwnd, GWL_EXSTYLE))
+    new_style = (ex_style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+    set_long(hwnd, GWL_EXSTYLE, new_style)
+    user32.SetWindowPos(hwnd, 0, 120, 80, 1280, 820, SWP_FLAGS)
+    user32.ShowWindow(hwnd, SW_RESTORE)
+    try:
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def set_flow_chrome_window_visibility(show: bool, wait_sec: float = 0.0) -> bool:
+    """Tampilkan atau sembunyikan total (desktop + Alt+Tab + taskbar) jendela Chrome FlowStudio tanpa kill proses."""
+    global BROWSER_STATE
+    try:
+        matched_hwnds = _find_flow_chrome_hwnds(wait_sec=wait_sec)
+        if not matched_hwnds:
+            return False
+
+        keep_rendered = ACTIVE_JOB is not None
+        for hwnd in matched_hwnds:
+            if show:
+                show_flow_window_normally(hwnd)
+            else:
+                hide_flow_window_completely(hwnd, keep_rendered=keep_rendered)
+
+        BROWSER_STATE = "visible_manual" if show else "headless_running"
+        print(
+            f"[*] Jendela Chrome FlowStudio {'ditampilkan normal (120,80)' if show else 'disembunyikan total dari taskbar & Alt+Tab'} "
+            f"({len(matched_hwnds)} hwnd, tanpa menutup proses)."
+        )
+        return True
+    except Exception as exc:
+        print(f"[!] Gagal ubah visibilitas jendela Chrome FlowStudio: {exc}")
+        return False
+
+
 def ensure_flow_chrome_running(force_visible: bool | None = None) -> str:
+    """
+    Memastikan Chrome dengan profil C:\\FlowStudio berjalan di port 9223.
+    Menggunakan Hidden Native Chrome (non-headless + Win32 WS_EX_TOOLWINDOW off-screen) agar lolos WebGL/sesi Gemini & Flow.
+    """
     global BROWSER_STATE, LAST_ACTIVITY_TS, CHROME_PROC
     port = CONFIG["cdp_port"]
     cdp_url = f"http://127.0.0.1:{port}"
-    use_headless = (not force_visible) if force_visible is not None else HEADLESS_MODE
-    desired_state = "headless_running" if use_headless else "visible_manual"
+    use_offscreen = (not force_visible) if force_visible is not None else HEADLESS_MODE
+    desired_state = "headless_running" if use_offscreen else "visible_manual"
     LAST_ACTIVITY_TS = time.time()
 
     if is_port_open("127.0.0.1", port):
-        if force_visible is None or BROWSER_STATE == desired_state:
-            if BROWSER_STATE == "stopped":
-                BROWSER_STATE = desired_state
-            print(f"[*] Port {port} sudah aktif (terhubung ke Chrome FlowStudio yang terbuka).")
-            return cdp_url
-        close_flow_chrome("ganti mode headless/visible")
-        time.sleep(0.8)
+        if force_visible is True:
+            set_flow_chrome_window_visibility(True)
+        elif force_visible is False:
+            set_flow_chrome_window_visibility(False)
+        elif BROWSER_STATE == "stopped":
+            BROWSER_STATE = desired_state
+        print(f"[*] Port {port} sudah aktif (terhubung ke Chrome FlowStudio yang terbuka).")
+        return cdp_url
 
     chrome_exe = CONFIG["chrome_exe"]
     if not Path(chrome_exe).exists():
@@ -479,26 +624,37 @@ def ensure_flow_chrome_running(force_visible: bool | None = None) -> str:
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-blink-features=AutomationControlled",
-        "--window-size=1366,900",
     ]
-    if use_headless:
-        args.append("--headless=new")
+    startupinfo = None
+    if use_offscreen:
+        args.extend(["--window-position=-32000,-32000", "--window-size=1366,900"])
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+        except Exception:
+            startupinfo = None
     else:
-        args.append("--new-window")
+        args.extend(["--new-window", "--window-position=120,80", "--window-size=1280,820"])
     args.append(CONFIG["gemini_url"])
 
-    print(f"[*] Membuka Chrome profil '{profile_dir}' ({'headless' if use_headless else 'terlihat'}) pada CDP port {port}...")
+    print(
+        f"[*] Membuka Chrome Native profil '{profile_dir}' "
+        f"({'off-screen tersembunyi' if use_offscreen else 'terlihat'}) pada CDP port {port}..."
+    )
     CHROME_PROC = subprocess.Popen(
         args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if use_headless else 0,
+        startupinfo=startupinfo,
     )
 
     for _ in range(25):
         if is_port_open("127.0.0.1", port):
             time.sleep(1.5)
             BROWSER_STATE = desired_state
+            if use_offscreen:
+                set_flow_chrome_window_visibility(False, wait_sec=8.0)
             return cdp_url
         time.sleep(0.5)
 
@@ -1429,7 +1585,11 @@ def classify_gemini_text_error(response_text: str) -> str:
         flags=re.IGNORECASE,
     ):
         return "REFUSAL_FILTER"
-    if re.search(r"something\s+went\s+wrong|try\s+again", txt, flags=re.IGNORECASE):
+    if re.search(
+        r"something\s+went\s+wrong|try\s+again|i\s+seem\s+to\s+be\s+encountering\s+an\s+error|i\s+encountered\s+an\s+error",
+        txt,
+        flags=re.IGNORECASE,
+    ):
         return "TRANSIENT_ERROR"
     return "TRANSIENT_ERROR"
 
@@ -1563,6 +1723,7 @@ async def generate_image_on_gemini(
     task_id: str | None = None,
     _use_native_retry_click: bool = False,
     require_portrait_9_16: bool = False,
+    notify_bridge_on_fail: bool = True,
 ) -> bool:
     MAX_AUTO_RETRIES = 2
     print(f"[Gemini Web] Menyiapkan prompt {label} (percobaan {_retry_attempt + 1}/{MAX_AUTO_RETRIES + 1})...")
@@ -1757,7 +1918,7 @@ async def generate_image_on_gemini(
             print(f"[!] [FAIL-SAFE] {label} gagal setelah auto-recovery ({reason_str}). Screenshot: {debug_shot}")
         except Exception as exc_ss:
             print(f"[!] [FAIL-SAFE] {label} gagal ({reason_str}); gagal simpan screenshot: {exc_ss}")
-        if task_id:
+        if task_id and notify_bridge_on_fail:
             post_to_muse_bridge(
                 sender="FlowWorker",
                 recipient="Manager",
@@ -2923,6 +3084,7 @@ async def run_render_pipeline(
             else:
                 need_new_env = True
 
+        abort_reason = ""
         if need_new_char or need_new_env:
             async def notebook_asset_action(page):
                 nonlocal char_path, char_paths, env_path
@@ -2936,23 +3098,34 @@ async def run_render_pipeline(
                         prompt_text=build_11panel_character_prompt(desc, project_type=mode),
                         out_path=new_char_path,
                         label=f"NEW 11-Panel Character [{mode}] ({new_char_path.name})",
+                        notify_bridge_on_fail=False,
                     )
                     if ok_c:
                         char_path = new_char_path
                         char_paths = [new_char_path]
 
-                if need_new_env:
+                if need_new_env and not (need_new_char and not char_path):
                     desc = env_spec.split(":", 1)[1].strip()
                     ok_e = await generate_image_on_gemini(
                         page,
                         prompt_text=build_11panel_environment_prompt(desc, project_type=mode),
                         out_path=new_env_path,
                         label=f"NEW 11-Panel Environment [{mode}] ({new_env_path.name})",
+                        notify_bridge_on_fail=False,
                     )
                     if ok_e:
                         env_path = new_env_path
 
             await session.fetch(CONFIG["asset_notebook_url"], page_action=notebook_asset_action, network_idle=False, timeout=1800000)
+
+            if need_new_char and not char_path:
+                abort_reason = f"NEW Character-Set ({new_char_path.name}) gagal dibuat: {LAST_GEMINI_ERROR.get('reason') or 'error Gemini Web'}"
+                results["gemini_error_reason"] = abort_reason
+                print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. Menghentikan pipeline sebelum Storyboard/Flow.")
+            elif need_new_env and not env_path:
+                abort_reason = f"NEW Environment-Set ({new_env_path.name}) gagal dibuat: {LAST_GEMINI_ERROR.get('reason') or 'error Gemini Web'}"
+                results["gemini_error_reason"] = abort_reason
+                print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. Menghentikan pipeline sebelum Storyboard/Flow.")
 
         if not want_new_char:
             if mode in ("short", "animation") and re.search(r"[,;+]", char_spec or ""):
@@ -3018,9 +3191,10 @@ async def run_render_pipeline(
         else:
             print("[!] [SKIP-WARN] 03_first_frame.png dilewati karena ff_prompt kosong dari draf Eksekusi.")
 
-        # (a) & (c): GEMINI WEB hanya dibuka bila masih ada gambar yang perlu digenerate
-        if need_prod_set or need_sb or need_ff:
+        # (a) & (c): GEMINI WEB hanya dibuka bila masih ada gambar yang perlu digenerate & belum kena hard-stop
+        if not abort_reason and (need_prod_set or need_sb or need_ff):
             async def gemini_pipeline_action(page):
+                nonlocal abort_reason
                 try:
                     await wait_if_google_login(page, "Gemini Web")
                     await select_gemini_model_hydrogen(page)
@@ -3033,9 +3207,18 @@ async def run_render_pipeline(
                             label="[11-Panel Product Set]",
                             attach_files=[raw_prod_path],
                             task_id=task_id or clean_tid,
+                            notify_bridge_on_fail=False,
                         )
-                        if not results["product_set_saved"] and LAST_GEMINI_ERROR.get("reason"):
-                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        if not results["product_set_saved"]:
+                            if LAST_GEMINI_ERROR.get("reason"):
+                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                            if mode == "affiliate":
+                                abort_reason = f"01_product_set.png gagal dibuat ({results.get('gemini_error_reason') or 'error Gemini Web'})"
+                                print(
+                                    f"[!] [FAIL-SAFE HARD-STOP] Mode AFFILIATE: {abort_reason}. "
+                                    f"Menghentikan pipeline (tidak lanjut ke 02_storyboard.png, 03_first_frame.png, maupun Google Flow)."
+                                )
+                                return
                         if need_sb or need_ff:
                             await page.wait_for_timeout(2000)
                             await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
@@ -3059,6 +3242,7 @@ async def run_render_pipeline(
                             attach_files=ref_sheets,
                             task_id=task_id or clean_tid,
                             require_portrait_9_16=True,
+                            notify_bridge_on_fail=False,
                         )
                         if not results["storyboard_saved"] and LAST_GEMINI_ERROR.get("reason"):
                             results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
@@ -3074,6 +3258,7 @@ async def run_render_pipeline(
                             attach_files=ref_sheets,
                             task_id=task_id or clean_tid,
                             require_portrait_9_16=True,
+                            notify_bridge_on_fail=False,
                         )
                         if not results["first_frame_saved"] and LAST_GEMINI_ERROR.get("reason"):
                             results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
@@ -3082,12 +3267,12 @@ async def run_render_pipeline(
                     results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
 
             await session.fetch(CONFIG["gemini_url"], page_action=gemini_pipeline_action, network_idle=False, timeout=1800000)
-        else:
+        elif not abort_reason:
             print("[SKIP] Semua gambar proyek sudah lengkap, langsung lompat ke Google Flow.")
 
-        # (c-post) CHECKPOINT VISUAL BOARD -> Jalankan HANYA setelah storyboard atau first_frame tersedia & cache URL agar tidak upload ganda
+        # (c-post) CHECKPOINT VISUAL BOARD -> Jalankan HANYA setelah storyboard atau first_frame tersedia & tidak abort
         cached_public_urls: dict[str, str] = {}
-        if results["storyboard_saved"] or results["first_frame_saved"]:
+        if not abort_reason and (results["storyboard_saved"] or results["first_frame_saved"]):
             cached_public_urls = sync_project_assets_to_storage(
                 clean_tid=clean_tid,
                 char_path=char_path,
@@ -3130,7 +3315,9 @@ async def run_render_pipeline(
         audit_grid_path = out_dir / "05_video_audit_frames.png"
         browser_grid_done = False
 
-        if fl_prompt:
+        if abort_reason:
+            print(f"[!] [Google Flow] Dilewati karena Fail-Safe Hard-Stop aktif: {abort_reason}")
+        elif fl_prompt:
             print(f"[*] [Google Flow] Memulai render video (fl_prompt={len(fl_prompt)} char, first_frame={'ADA' if ff_path.exists() else 'TIDAK ADA'})...")
             prod_extra = prod_set_path if (use_product_ref and prod_set_path.exists()) else None
             extra_refs = [p for p in (prod_extra, *char_paths, env_path) if p and p.exists()]
@@ -3251,12 +3438,15 @@ async def run_render_pipeline(
     saved_list = [f.name for f in sorted(out_dir.iterdir()) if f.is_file()]
     char_names = ", ".join(p.name for p in char_paths) if char_paths else "-"
     missing_reasons: list[str] = []
-    if not results["storyboard_saved"]:
-        missing_reasons.append(f"02_storyboard.png ({'prompt kosong' if not sb_prompt else results.get('gemini_error_reason') or 'gagal generate'})")
-    if not results["first_frame_saved"]:
-        missing_reasons.append(f"03_first_frame.png ({'prompt kosong' if not ff_prompt else results.get('gemini_error_reason') or 'gagal generate'})")
-    if not results["video_saved"]:
-        missing_reasons.append(f"04_video.mp4 ({'prompt Flow kosong' if not fl_prompt else results.get('flow_error_reason') or 'gagal render Flow'})")
+    if abort_reason:
+        missing_reasons.append(f"HARD-STOP: {abort_reason}")
+    else:
+        if not results["storyboard_saved"]:
+            missing_reasons.append(f"02_storyboard.png ({'prompt kosong' if not sb_prompt else results.get('gemini_error_reason') or 'gagal generate'})")
+        if not results["first_frame_saved"]:
+            missing_reasons.append(f"03_first_frame.png ({'prompt kosong' if not ff_prompt else results.get('gemini_error_reason') or 'gagal generate'})")
+        if not results["video_saved"]:
+            missing_reasons.append(f"04_video.mp4 ({'prompt Flow kosong' if not fl_prompt else results.get('flow_error_reason') or 'gagal render Flow'})")
 
     if not missing_reasons:
         summary = (
@@ -3449,14 +3639,18 @@ async def run_daemon() -> None:
                 self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio"})
             elif route == "/show-browser":
                 try:
-                    ensure_flow_chrome_running(force_visible=True)
+                    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                        set_flow_chrome_window_visibility(True)
+                    else:
+                        ensure_flow_chrome_running(force_visible=True)
                     self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
             elif route == "/hide-browser":
                 NEEDS_MANUAL_ACTION = False
                 MANUAL_REASON = ""
-                close_flow_chrome("hide-browser")
+                if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+                    set_flow_chrome_window_visibility(False)
                 self._send_json(200, {"ok": True, "browser_state": BROWSER_STATE, "needs_manual_action": False})
             elif route == "/generate-asset":
                 STOP_REQUESTED = False
