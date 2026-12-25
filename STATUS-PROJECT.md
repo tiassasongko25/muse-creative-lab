@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 11:52 WIB
+- **Terakhir diperbarui:** 2026-12-25 16:39 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Fix Reset/Blank Input Textarea Modal "Racik Brief Project Baru" & `SessionModal` Saat Background Polling (`src/components/Modals.jsx`, `src/App.jsx`):**
+    1) **Hapus Regenerasi `PROJECT-YYYYMMDD-HHMMSS` di Body Render Induk (`src/App.jsx`):** Memindahkan `generateTimestampProjectId()` dari render body `App` ke state `newProjSuggestedId` yang hanya dihitung sekali saat `handleOpenNewProjectModal` dipanggil, serta menstabilkan `closeNewProject`, `closeSessionModal`, `handleOpenNewProjectModal` (`useCallback`), dan `newProjInitialBody` (`useMemo`).
+    2) **Inisialisasi State Modal Khusus Transisi Tutup -> Buka (`src/components/Modals.jsx`):** Membungkus `NewProjectModal` dengan `React.memo`, memisahkan listener `Escape` menggunakan `onCloseRef`, dan mengunci inisialisasi form (`projId`, `recipient`, `projectType`, `countryId`, `body`, `statusMsg`) di `NewProjectModal` serta `SessionModal` hanya pada transisi `!prevOpenRef.current && open` agar polling health worker `:8765-:8768` (6 dtk) dan polling Supabase (10 dtk) tidak pernah mereset ketikan user.
   - **Sanitasi Parser Telemetri Dashboard Home (Skill, Jadwal Reset, & Cadangan Token) + Kerapian Kartu (`src/lib/bridge.js`, `src/components/HomeView.jsx`, `src/components/ChatView.jsx`):**
     1) **Sanitasi `extractSkillsFromTelemetryBody` (`src/lib/bridge.js`):** Menghapus seluruh catatan dalam tanda kurung `(...)` (termasuk kurung terpotong) dan tanggal `YYYY-MM-DD` / `DD Des YYYY` sebelum memecah pada `,`, `;`, `\n`, `+`, lalu hanya mengekstrak identifier skill valid (`SKILL-*` atau `snake_case`/`kebab-case` >= 2 segmen) dengan deduplikasi case-insensitive & blacklist non-skill (`ATURAN-*`, `RULES.md`, `frame-by-frame`, dll.).
     2) **Normalisasi `jadwal_reset` & Prioritas Nominal `sisa_token` (`src/lib/bridge.js`):** Menambahkan `normalizeResetSchedule()` (buang kata `reset`/`jadwal reset` ganda, singkat bulan ke 3 huruf, hapus tahun, seragamkan waktu menjadi `26 Des, 10:15 WIB` 1 baris), serta memprioritaskan nominal eksplisit (`30B`/`31B`/`30 miliar`) sebelum fallback `"Belum terpakai"`.

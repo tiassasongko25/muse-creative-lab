@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { FileText, X, ZoomIn, ZoomOut, Download } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
   PROJECT_FOLDERS,
   TARGET_COUNTRIES,
+  generateTimestampProjectId,
   getProjectFolderMeta,
   isProjectTaskId,
 } from "../lib/bridge";
@@ -31,21 +32,34 @@ Format output: Riset produk laris + naskah UGC vertikal 15-30 detik + 2 caption 
 export function SessionModal({ open, hasToken, onClose, onSaveToken, onClearToken }) {
   const [tokenInput, setTokenInput] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const prevOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!wasOpen && open) {
+      setTokenInput("");
+      setStatusMsg(
+        hasToken
+          ? `Token ${OWNER_DISPLAY_NAME} saat ini tersimpan di sesi browser tab ini.`
+          : `Token ${OWNER_DISPLAY_NAME} belum tersimpan.`
+      );
+    }
+  }, [open, hasToken]);
 
   useEffect(() => {
     if (!open) return;
-    setTokenInput("");
-    setStatusMsg(
-      hasToken
-        ? `Token ${OWNER_DISPLAY_NAME} saat ini tersimpan di sesi browser tab ini.`
-        : `Token ${OWNER_DISPLAY_NAME} belum tersimpan.`
-    );
     const onKey = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current?.();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, hasToken, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -132,7 +146,7 @@ export function SessionModal({ open, hasToken, onClose, onSaveToken, onClearToke
   );
 }
 
-export function NewProjectModal({
+export const NewProjectModal = memo(function NewProjectModal({
   open,
   suggestedId,
   initialBody,
@@ -148,21 +162,34 @@ export function NewProjectModal({
   const [body, setBody] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const prevOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!wasOpen && open) {
+      setProjId(suggestedId || generateTimestampProjectId());
+      setRecipient("Manager");
+      setProjectType(defaultProjectType || "affiliate");
+      setCountryId(defaultCountry || "ID");
+      setBody(initialBody || "");
+      setStatusMsg("");
+    }
+  }, [open, suggestedId, initialBody, defaultProjectType, defaultCountry]);
 
   useEffect(() => {
     if (!open) return;
-    setProjId(suggestedId);
-    setRecipient("Manager");
-    setProjectType(defaultProjectType || "affiliate");
-    setCountryId(defaultCountry);
-    setBody(initialBody || "");
-    setStatusMsg("");
     const onKey = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current?.();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, suggestedId, initialBody, defaultProjectType, defaultCountry, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -358,7 +385,7 @@ export function NewProjectModal({
       </form>
     </div>
   );
-}
+});
 
 export function ImageLightboxModal({ item, onClose }) {
   const [zoomed, setZoomed] = useState(false);

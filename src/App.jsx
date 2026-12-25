@@ -81,6 +81,7 @@ export default function App() {
   const [sessionModalOpen, setSessionModalOpen] = useState(false);
   const [newProjModalOpen, setNewProjModalOpen] = useState(false);
   const [newProjDefaultType, setNewProjDefaultType] = useState("affiliate");
+  const [newProjSuggestedId, setNewProjSuggestedId] = useState("");
   const [lightboxItem, setLightboxItem] = useState(null);
   const [tasksMap, setTasksMap] = useState({});
   const [folderOverrides, setFolderOverrides] = useState(() => loadJsonObj(FOLDER_OVERRIDES_KEY));
@@ -449,14 +450,15 @@ export default function App() {
     return res;
   };
 
-  const handleOpenNewProjectModal = (defaultType = "affiliate") => {
+  const handleOpenNewProjectModal = useCallback((defaultType = "affiliate") => {
     const valid =
       typeof defaultType === "string" && ["affiliate", "short", "animation"].includes(defaultType)
         ? defaultType
         : "affiliate";
     setNewProjDefaultType(valid);
+    setNewProjSuggestedId(generateTimestampProjectId());
     setNewProjModalOpen(true);
-  };
+  }, []);
 
   const handleCreateProject = async (tid, recipient, formattedBody, metaInfo = {}) => {
     const pType = metaInfo.projectType || newProjDefaultType || "affiliate";
@@ -513,10 +515,14 @@ export default function App() {
     loadAll();
   };
 
-  const closeNewProject = () => {
+  const closeNewProject = useCallback(() => {
     setNewProjModalOpen(false);
     setPendingProposal(null);
-  };
+  }, []);
+
+  const closeSessionModal = useCallback(() => {
+    setSessionModalOpen(false);
+  }, []);
 
   // Emoji reaction. Clicking your own active emoji again removes it ("-").
   const handleReact = async (m, emoji, mine) => {
@@ -697,7 +703,10 @@ export default function App() {
               ? "Autopilot & Drive"
               : APP_NAME;
 
-  const suggestedProjectId = generateTimestampProjectId();
+  const newProjInitialBody = useMemo(
+    () => (pendingProposal ? cleanBody(pendingProposal.body).replace(/^\[USUL-TASK\]\s*/i, "") : ""),
+    [pendingProposal]
+  );
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F7F6F2] text-[#1A1917] lg:flex-row">
@@ -1020,7 +1029,7 @@ export default function App() {
       <SessionModal
         open={sessionModalOpen}
         hasToken={hasToken}
-        onClose={() => setSessionModalOpen(false)}
+        onClose={closeSessionModal}
         onSaveToken={(val) => {
           sessionStorage.setItem(TOKEN_KEY, val);
           setHasToken(true);
@@ -1033,8 +1042,8 @@ export default function App() {
 
       <NewProjectModal
         open={newProjModalOpen}
-        suggestedId={suggestedProjectId}
-        initialBody={pendingProposal ? cleanBody(pendingProposal.body).replace(/^\[USUL-TASK\]\s*/i, "") : ""}
+        suggestedId={newProjSuggestedId}
+        initialBody={newProjInitialBody}
         defaultProjectType={newProjDefaultType}
         defaultCountry={studioConfig.defaultCountry}
         onClose={closeNewProject}
