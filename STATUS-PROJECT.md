@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 16:58 WIB
+- **Terakhir diperbarui:** 2026-12-25 17:21 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Detektor `STUCK_SPINNER` (Batas 55 Detik) & Auto-Recovery Sesi Bersih di `flow_studio_scrapling.py` (`:8766`):**
+    1) Di dalam loop polling `<generated-image>` (cek tiap 1 detik), saat waktu tunggu mencapai **detik ke-55** tanpa `<generated-image>` baru, worker mengecek apakah tombol Stop (`button[aria-label*="Stop"]`) masih aktif tanpa ada teks/indikator progres generate gambar (`"Generating"`, `"Creating"`, `"Nano Banana"`, skeleton/progress bar gambar di balasan terakhir).
+    2) Bila `STUCK_SPINNER` terdeteksi, worker mencetak log deteksi, mengklik tombol Stop memakai `human_move_and_click` + jeda 2,0 detik, lalu langsung masuk jalur auto-recovery `TRANSIENT_ERROR` (buka sesi chat bersih baru di `GEMINI_NOTEBOOK_URL` pada Retry 1/2 dan fallback `/u/0/app` pada Retry 2/2, pastikan chip `Images` aktif, lalu kirim ulang prompt — maks 2x retry sebelum Smart Pause/Hard-Stop) tanpa menyentuh alur Google Flow, Patchright, atau Smart Resume `[SKIP]`.
   - **Cold-Start Guard & Verifikasi DOM Nyata (Anti False-Positive) pada `muse_wake_watcher.py` (`:8767`):**
     1) **Cold-Start Guard & Fokus `Main chat`:** Mendeteksi kondisi cold-start (`idle` / port CDP baru diluncurkan), menunggu kotak input chat visible & enabled (hingga 15 dtk), memastikan fokus diklik ke `Main chat` di sidebar kiri, serta menunggu indikator `Connected` di DOM (atau minimal jeda stabilitas 3 detik ekstra pada cold-start) sebelum mengetik.
     2) **Verifikasi Pengiriman Nyata di DOM + Auto-Retry 2x:** Menghitung baseline kemunculan marker unik (prioritas `nomor <id>`) di DOM chat (mengecualikan elemen input) sebelum mengirim; setelah klik kirim/Enter, memantau hingga 6 detik (tiap 0,5 detik) sampai jumlah kemunculan marker di riwayat gelembung chat bertambah **dan** kotak input chat kembali kosong. Jika belum lolos, otomatis retry hingga 2x (jeda 3 dtk, klik ulang `Main chat`, fokus & isi ulang input bila kosong, lalu kirim ulang).

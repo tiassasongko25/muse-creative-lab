@@ -2239,6 +2239,7 @@ async def generate_image_on_gemini(
     saw_stop_active = False
     error_category = ""
     error_snippet = ""
+    is_stuck_spinner = False
 
     while True:
         if STOP_REQUESTED:
@@ -2255,6 +2256,77 @@ async def generate_image_on_gemini(
         generating = await is_stop_active_deep(page)
         if generating:
             saw_stop_active = True
+
+        # Detektor STUCK_SPINNER (batas 55 detik): tombol Stop aktif terus tanpa progres generate gambar
+        if elapsed_gen == 55:
+            stop_btn_loc = page.locator('button[aria-label*="Stop" i]:visible').last
+            stop_btn_visible = False
+            try:
+                stop_btn_visible = await stop_btn_loc.count() > 0 and await stop_btn_loc.is_visible()
+            except Exception:
+                stop_btn_visible = False
+
+            if generating or stop_btn_visible:
+                has_img_progress = False
+                try:
+                    has_img_progress = bool(
+                        await page.evaluate(
+                            """() => {
+                                function queryAllDeep(root, selector) {
+                                    const out = [];
+                                    const stack = [root];
+                                    while (stack.length) {
+                                        const cur = stack.pop();
+                                        if (!cur || !cur.querySelectorAll) continue;
+                                        out.push(...cur.querySelectorAll(selector));
+                                        for (const el of cur.querySelectorAll('*')) {
+                                            if (el.shadowRoot) stack.push(el.shadowRoot);
+                                        }
+                                    }
+                                    return out;
+                                }
+                                const respNodes = queryAllDeep(
+                                    document,
+                                    'model-response, .response-container, message-content, [data-response-id]'
+                                );
+                                const latest = respNodes.length ? respNodes[respNodes.length - 1] : document.body;
+                                const latestText = ((latest && latest.innerText) ? latest.innerText : '').toLowerCase();
+                                if (/(generating|creating|nano banana|membuat gambar|menghasilkan gambar)/i.test(latestText)) {
+                                    return true;
+                                }
+                                if (latest && latest !== document.body) {
+                                    const progressEls = queryAllDeep(
+                                        latest,
+                                        'generated-image, [class*="image-skeleton" i], [class*="image-placeholder" i], [class*="image-loading" i], [class*="loading-image" i], [class*="shimmer" i], mat-progress-bar, [role="progressbar"]'
+                                    );
+                                    for (const el of progressEls) {
+                                        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                                        if (r && r.width > 40 && r.height > 20) return true;
+                                    }
+                                }
+                                return false;
+                            }"""
+                        )
+                    )
+                except Exception:
+                    has_img_progress = False
+
+                if not has_img_progress:
+                    print(
+                        f"[!] [Gemini Web] Deteksi STUCK_SPINNER pada {label} "
+                        f"(detik ke-55, tombol Stop masih aktif tanpa progres gambar). Menghentikan & retry..."
+                    )
+                    if stop_btn_visible:
+                        if not await human_move_and_click(page, stop_btn_loc):
+                            try:
+                                await stop_btn_loc.click(timeout=3000)
+                            except Exception:
+                                pass
+                    await page.wait_for_timeout(2000)
+                    error_category = "TRANSIENT_ERROR"
+                    error_snippet = f"STUCK_SPINNER (detik ke-55 tanpa progres gambar) untuk {label}."
+                    is_stuck_spinner = True
+                    break
 
         # Deteksi cepat: Stop sudah hilang atau ikon Copy/Retry muncul, tetapi belum ada <generated-image>
         if elapsed_gen >= 4 and not generating:
@@ -2287,6 +2359,39 @@ async def generate_image_on_gemini(
     # Auto-Recovery Bertingkat (In-Place Redo -> Try again sebagai Tahap 1, lalu Crop/Fallback sebelum Smart Pause 120d)
     if error_category:
         is_first_refusal_redo = error_category == "REFUSAL_FILTER" and _retry_attempt == 0
+        if is_stuck_spinner and _retry_attempt < 2:
+            next_attempt = _retry_attempt + 1
+            if next_attempt == 1:
+                print(
+                    f"[*] [Auto-Recovery STUCK_SPINNER {next_attempt}/2] Membuka sesi chat bersih di Notebook "
+                    f"& memastikan chip Images aktif untuk {label}..."
+                )
+                await open_fresh_gemini_notebook_turn(page, f"STUCK_SPINNER retry {next_attempt}/2 {label}")
+            else:
+                fallback_url = "https://gemini.google.com/u/0/app"
+                print(
+                    f"[*] [Auto-Recovery STUCK_SPINNER {next_attempt}/2] Pindah ke sesi bersih {fallback_url} "
+                    f"& memastikan chip Images aktif untuk {label}..."
+                )
+                await open_fresh_gemini_notebook_turn(
+                    page,
+                    f"STUCK_SPINNER fallback {next_attempt}/2 {label}",
+                    target_url=fallback_url,
+                    allow_app_fallback=True,
+                )
+            return await generate_image_on_gemini(
+                page,
+                prompt_text=prompt_text,
+                out_path=out_path,
+                label=label,
+                attach_files=attach_files,
+                _retry_attempt=next_attempt,
+                task_id=task_id,
+                _use_native_retry_click=False,
+                require_portrait_9_16=require_portrait_9_16,
+                notify_bridge_on_fail=notify_bridge_on_fail,
+                _skip_images_chip=False,
+            )
         if (error_category == "TRANSIENT_ERROR" or is_first_refusal_redo) and _retry_attempt < 2:
             next_attempt = _retry_attempt + 1
             wait_sec = random.uniform(4.0, 5.0) if next_attempt == 1 else 6.0
