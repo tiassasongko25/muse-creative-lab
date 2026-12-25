@@ -110,12 +110,72 @@ CHROME_PROC: subprocess.Popen[Any] | None = None
 
 STOP_REQUESTED = False
 STOP_CUTOFF_TS = 0.0
+JOB_GENERATION = 0
 STARTUP_CUTOFF_TS = time.time() - 300.0
 ACTIVE_FUTURES: set[Any] = set()
 RECENT_DISCOVER_KEYWORDS: dict[str, float] = {}
 IN_FLIGHT_KEYWORDS: set[str] = set()
 PROCESSED_MESSAGE_IDS: set[str] = set()
 AUTO_CHAINED_TASKS: set[str] = set()
+STATE_FILE = Path(__file__).resolve().parent / "logs" / "tiktok_scout_state.json"
+
+
+def _load_tiktok_stop_state() -> None:
+    global STOP_CUTOFF_TS
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            ts = float(data.get("last_stop_ts") or 0.0)
+            if ts > STOP_CUTOFF_TS:
+                STOP_CUTOFF_TS = ts
+            for x in data.get("processed_message_ids") or []:
+                PROCESSED_MESSAGE_IDS.add(str(x))
+    except Exception:
+        pass
+
+
+def _save_tiktok_stop_state(stop_ts: float | None = None) -> None:
+    global STOP_CUTOFF_TS
+    if stop_ts is not None and stop_ts > STOP_CUTOFF_TS:
+        STOP_CUTOFF_TS = stop_ts
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "last_stop_ts": STOP_CUTOFF_TS,
+            "processed_message_ids": list(PROCESSED_MESSAGE_IDS)[-400:],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_load_tiktok_stop_state()
+
+
+def trigger_emergency_stop_tiktok(reason: str = "manual") -> None:
+    global STOP_REQUESTED, JOB_GENERATION, ACTIVE_JOB
+    STOP_REQUESTED = True
+    JOB_GENERATION += 1
+    ACTIVE_JOB = None
+    IN_FLIGHT_KEYWORDS.clear()
+    if BATCH_QUEUE is not None:
+        while not BATCH_QUEUE.empty():
+            try:
+                BATCH_QUEUE.get_nowait()
+                BATCH_QUEUE.task_done()
+            except Exception:
+                break
+    for f in list(ACTIVE_FUTURES):
+        try:
+            f.cancel()
+        except Exception:
+            pass
+    ACTIVE_FUTURES.clear()
+    _save_tiktok_stop_state(time.time())
+    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+        close_tiktok_chrome(f"stop-all ({reason})")
+    print(f"[!] [EMERGENCY STOP] TikTok Scout dihentikan ({reason}, gen={JOB_GENERATION}). Chrome & antrean ditutup.")
 
 BATCH_QUEUE: asyncio.Queue[dict[str, Any]] | None = None
 
@@ -1299,6 +1359,7 @@ async def run_discover_trend(
     limit = max(1, min(5, int(max_videos or 2)))
     origin_tid = (task_id or "general").strip() or "general"
     norm_kw = re.sub(r"\s+", " ", kw.lower())
+    job_gen = JOB_GENERATION
 
     now_ts = time.time()
     if norm_kw and not video_urls:
@@ -1494,6 +1555,10 @@ async def run_discover_trend(
             }
             (ref_dir / "visual_dna.json").write_text(json.dumps(ref_record, ensure_ascii=False, indent=2), encoding="utf-8")
 
+            if job_gen != JOB_GENERATION:
+                print(f"[ABORTED-BY-STOP] Buang hasil TIKTOK_TREND_READY '{kw}' ({vid_id}) karena /stop-all diterima.")
+                return {"aborted": True, "reason": "aborted_by_stop", "keyword": kw}
+
             post_to_muse_bridge(
                 sender="TikTokScout",
                 recipient="Manager",
@@ -1505,6 +1570,10 @@ async def run_discover_trend(
                 metadata={"reference": ref_record},
             )
             saved_refs.append(ref_record)
+
+        if saved_refs and job_gen != JOB_GENERATION:
+            print(f"[ABORTED-BY-STOP] Buang broadcast TIKTOK_TREND_READY '{kw}' karena /stop-all diterima.")
+            return {"aborted": True, "reason": "aborted_by_stop", "keyword": kw}
 
         if saved_refs:
             lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok (No-Login) untuk '{kw}' (Kategori: {cat}):"]
@@ -1626,9 +1695,8 @@ async def supabase_tiktok_poller() -> None:
                     continue
 
                 if "[STOP_SEMUA_AGENT]" in body.upper():
-                    STOP_REQUESTED = True
-                    STOP_CUTOFF_TS = time.time()
                     PROCESSED_MESSAGE_IDS.add(mid)
+                    trigger_emergency_stop_tiktok(f"Supabase [STOP_SEMUA_AGENT] #{mid}")
                     continue
 
                 # Trigger 1: [SCOUT-TIKTOK: <keyword>]
@@ -1804,18 +1872,8 @@ async def run_daemon() -> None:
                 return
 
             if route == "/stop-all":
-                STOP_REQUESTED = True
-                STOP_CUTOFF_TS = time.time()
-                ACTIVE_JOB = None
-                for f in list(ACTIVE_FUTURES):
-                    try:
-                        f.cancel()
-                    except Exception:
-                        pass
-                ACTIVE_FUTURES.clear()
-                if body.get("close_browsers"):
-                    close_tiktok_chrome("stop-all")
-                self._send_json(200, {"ok": True, "stopped": True, "worker": "tiktok_scout"})
+                trigger_emergency_stop_tiktok("HTTP POST /stop-all")
+                self._send_json(200, {"ok": True, "stopped": True, "worker": "tiktok_scout", "job_generation": JOB_GENERATION})
             elif route == "/show-browser":
                 try:
                     if is_port_open("127.0.0.1", CONFIG["cdp_port"]):

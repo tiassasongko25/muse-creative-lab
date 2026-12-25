@@ -1306,6 +1306,7 @@ async def run_stage1_discover(
     clean_kw = (keyword or "").strip()
     if not clean_kw:
         return {"skipped": True, "reason": "empty_keyword"}
+    job_gen = JOB_GENERATION
 
     task_id = normalize_origin_room_task_id(task_id, preserve_general=preserve_general_room)
     is_general_room = task_id.lower() == "general"
@@ -1449,6 +1450,10 @@ async def run_stage1_discover(
         "total_candidates": len(products),
         "candidates": products,
     }
+
+    if job_gen != JOB_GENERATION:
+        print(f"[ABORTED-BY-STOP] Buang hasil SHOPEE_CANDIDATES_READY '{clean_kw}' ({task_id}) karena /stop-all diterima.")
+        return {"aborted": True, "reason": "aborted_by_stop", "keyword": clean_kw, "task_id": task_id}
 
     Path(output_file).write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[RnD Scout] {len(products)} kandidat tersimpan ke '{output_file}' (task_id={task_id})")
@@ -1676,6 +1681,7 @@ async def run_stage2_enrich_for_eksekusi(
     task_id: str | None = None,
     output_file: str = "shopee_enriched_eksekusi.json",
 ) -> dict[str, Any]:
+    job_gen = JOB_GENERATION
     if not task_id or not str(task_id).strip() or str(task_id).strip().startswith("--"):
         task_id = f"PROJECT-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     else:
@@ -1820,6 +1826,10 @@ async def run_stage2_enrich_for_eksekusi(
         f"Stok Environment-Set tersedia: {env_list}\n"
         f"(Pilih nama file stok di atas pada baris CHARACTER: / ENVIRONMENT:, atau awali dengan NEW: jika perlu buat aset 11-panel baru.)"
     )
+    if job_gen != JOB_GENERATION:
+        print(f"[ABORTED-BY-STOP] Buang hasil SHOPEE_ENRICHED_FOR_EKSEKUSI ({task_id}) karena /stop-all diterima.")
+        return {"aborted": True, "reason": "aborted_by_stop", "task_id": task_id}
+
     dispatch_to_muse_bridge(
         sender_agent="QA",
         target_agent="Manager",
@@ -1837,14 +1847,53 @@ async def run_stage2_enrich_for_eksekusi(
 # ==============================================================================
 STOP_REQUESTED = False
 STOP_CUTOFF_TS = ""
+JOB_GENERATION = 0
 QUEUE: list[Any] = []
 ACTIVE_FUTURES: set[Any] = set()
+STATE_FILE = Path(__file__).resolve().parent / "logs" / "shopee_scout_state.json"
+PERSISTED_SEEN_IDS: set[str] = set()
+
+
+def _load_worker_stop_state() -> tuple[str, set[str]]:
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            ts = str(data.get("last_stop_ts") or "")
+            ids = {str(x) for x in (data.get("processed_message_ids") or [])}
+            return ts, ids
+    except Exception:
+        pass
+    return "", set()
+
+
+def _save_worker_stop_state(last_stop_ts: str = "", extra_ids: set[Any] | None = None) -> None:
+    global STOP_CUTOFF_TS
+    if last_stop_ts and last_stop_ts > STOP_CUTOFF_TS:
+        STOP_CUTOFF_TS = last_stop_ts
+    if extra_ids:
+        for x in extra_ids:
+            PERSISTED_SEEN_IDS.add(str(x))
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "last_stop_ts": STOP_CUTOFF_TS,
+            "processed_message_ids": list(PERSISTED_SEEN_IDS)[-400:],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+STOP_CUTOFF_TS, PERSISTED_SEEN_IDS = _load_worker_stop_state()
 
 
 def trigger_emergency_stop(reason: str = "manual") -> None:
-    global STOP_REQUESTED
+    global STOP_REQUESTED, JOB_GENERATION, STOP_CUTOFF_TS
     STOP_REQUESTED = True
+    JOB_GENERATION += 1
     QUEUE.clear()
+    PENDING_QA_ENRICH_QUEUE.clear()
     RECENT_DISCOVER_JOBS.clear()
     RECENT_KEYWORD_COOLDOWN.clear()
     IN_FLIGHT_KEYWORDS.clear()
@@ -1854,7 +1903,11 @@ def trigger_emergency_stop(reason: str = "manual") -> None:
             fut.cancel()
             cancelled += 1
     ACTIVE_FUTURES.clear()
-    print(f"[!] [EMERGENCY STOP] Shopee Scout dihentikan ({reason}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    _save_worker_stop_state(now_iso)
+    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+        close_chrome_cdp(f"stop-all ({reason})")
+    print(f"[!] [EMERGENCY STOP] Shopee Scout dihentikan ({reason}, gen={JOB_GENERATION}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
 
 
 async def supabase_queue_poller() -> None:
@@ -1863,8 +1916,8 @@ async def supabase_queue_poller() -> None:
     dan mendeteksi nama kolom otomatis agar tidak gagal akibat perbedaan skema.
     """
     global STOP_REQUESTED, STOP_CUTOFF_TS
-    seen_message_ids: set[Any] = set()
-    processed_cek_ids: set[Any] = set()
+    seen_message_ids: set[Any] = set(PERSISTED_SEEN_IDS)
+    processed_cek_ids: set[Any] = set(PERSISTED_SEEN_IDS)
     worker_boot_utc = datetime.now(timezone.utc)
     startup_min_utc = worker_boot_utc - timedelta(minutes=5)
     schema_logged = False
@@ -1929,12 +1982,13 @@ async def supabase_queue_poller() -> None:
 
             if latest_stop_ts:
                 STOP_CUTOFF_TS = latest_stop_ts
-                trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
                 for row in rows_sorted:
                     ts = str(row.get("created_at") or row.get("timestamp") or "")
                     if ts <= STOP_CUTOFF_TS:
                         msg_id = row.get(id_col) or json.dumps(row, sort_keys=True)
                         seen_message_ids.add(msg_id)
+                _save_worker_stop_state(STOP_CUTOFF_TS, seen_message_ids)
+                trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
                 STOP_REQUESTED = False
                 await asyncio.sleep(15 if hib_paused else CONFIG["poll_interval_sec"])
                 continue
@@ -2213,9 +2267,7 @@ async def run_daemon_bridge(enable_supabase_poll: bool = True) -> None:
                 if route == "/stop-all":
                     trigger_emergency_stop("HTTP POST /stop-all")
                     ACTIVE_JOB = None
-                    if body.get("close_browsers"):
-                        close_chrome_cdp("stop-all")
-                    self._send_json(200, {"ok": True, "stopped": True, "worker": "shopee_scout"})
+                    self._send_json(200, {"ok": True, "stopped": True, "worker": "shopee_scout", "job_generation": JOB_GENERATION})
 
                 elif route == "/show-browser":
                     if is_port_open("127.0.0.1", CONFIG["cdp_port"]):

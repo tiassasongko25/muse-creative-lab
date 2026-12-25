@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 11:14 WIB
+- **Terakhir diperbarui:** 2026-12-25 11:29 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Penguatan Anti-Tumpang Tindih `Stop Semua Agent` (`JOB_GENERATION`, Persistensi `logs/*_state.json`, Auto-Close Chrome) & Menu Drop-Side Sesi Pak Bos (`shopee_scout_scrapling.py`, `flow_studio_scrapling.py`, `tiktok_scout_scrapling.py`, `src/App.jsx`, `src/components/Sidebar.jsx`):**
+    1) **Penghitung `JOB_GENERATION` & Anti-Hasil Basi (`:8765`, `:8766`, `:8768`):** Setiap `/stop-all` atau `[STOP_SEMUA_AGENT]` menaikkan `JOB_GENERATION += 1`, mengosongkan antrean (termasuk `PENDING_QA_ENRICH_QUEUE` / `BATCH_QUEUE`), dan langsung menutup Chrome headless port terkait (`9222`, `9223`, `9228`). Sebelum mengirim hasil akhir (`SHOPEE_CANDIDATES_READY`, `SHOPEE_ENRICHED_FOR_EKSEKUSI`, `FLOW_RENDER_READY`, `TIKTOK_TREND_READY`), worker mengecek `job_gen != JOB_GENERATION` dan membuang hasil lama dengan log `[ABORTED-BY-STOP]`.
+    2) **Persistensi State ke `logs/*_state.json`:** Menyimpan `last_stop_ts` dan `processed_message_ids` ke disk (`logs/shopee_scout_state.json`, `logs/flow_studio_state.json`, `logs/tiktok_scout_state.json`) saat stop diterima agar restart worker < 5 menit tidak memungut ulang pemicu lama. (`src/lib/bridge.js` & `scripts/stop-background-studio.ps1` sudah mencakup `:8768` & Chrome `:9228`).
+    3) **Menu Drop-Side Sesi Pak Bos (`src/App.jsx`, `src/components/Sidebar.jsx`):** Menghapus tombol `Pause Agent` & `Stop Semua Agent` dari bar atas (menyisakan judul + pil `Studio BG: X/4` rapi) dan memindahkannya ke menu drop-side tombol **Sesi Pak Bos Tias** di pojok kiri bawah Sidebar (`position: fixed` buka ke kanan di desktop / ke atas di mobile, tidak terpotong scroll, lengkap dengan akses pengaturan token, `Pause`/`Resume Agent`, `Stop Semua Agent`, badge `Paused` kuning saat hibernasi, serta auto-tutup klik luar/`Escape`/pilih aksi).
   - **Fix Loop Scout 4x, Antrean Aman `[QA_APPROVED_PRODUCTS]`, Scraping Harga (`price_idr`) & Terjual (`historical_sold`), dan Deteksi Ketat `bridge/index.ts` (`shopee_scout_scrapling.py`, `supabase/functions/bridge/index.ts`):**
     1) **Deduplikasi & Guard Ketat `[CEK-SHOPEE]` (`shopee_scout_scrapling.py`):** Memperpanjang cooldown `(task_id, keyword)` menjadi **300 detik (5 menit)** (dihitung sejak mulai maupun selesai), membatasi pemicu `[CEK-SHOPEE: ...]` hanya pada `sender` dalam `{"RnD", "Owner"}`, panjang `<= 160` char, anchor awal pesan, menolak kalimat kutipan/instruksi (`"sudah"`, `"tidak saya kirim ulang"`, `"tolong jalankan"`), serta langsung mengonsumsi `msg_id` duplikat dengan log `[SKIP-DUP]`.
     2) **Antrean Pending `[QA_APPROVED_PRODUCTS]` (`PENDING_QA_ENRICH_QUEUE`):** Memvalidasi ketat payload JSON `approved_products` non-kosong via `extract_valid_qa_approved_payload()` (pesan instruksi tanpa JSON diabaikan tanpa cooldown); jika valid saat worker sibuk (`ACTIVE_JOB != None`), otomatis masuk antrean pending per `task_id` dan langsung dieksekusi begitu job aktif selesai.

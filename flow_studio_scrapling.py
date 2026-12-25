@@ -132,9 +132,44 @@ def check_media_dependencies() -> dict[str, bool]:
     return dict(DEPS_STATUS)
 
 
+JOB_GENERATION = 0
+STATE_FILE = Path(__file__).resolve().parent / "logs" / "flow_studio_state.json"
+PERSISTED_FLOW_SEEN_IDS: set[str] = set()
+
+
+def _load_flow_stop_state() -> tuple[str, set[str]]:
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            return str(data.get("last_stop_ts") or ""), {str(x) for x in (data.get("processed_message_ids") or [])}
+    except Exception:
+        pass
+    return "", set()
+
+
+def _save_flow_stop_state(last_stop_ts: str = "", extra_ids: set[Any] | None = None) -> None:
+    global STOP_CUTOFF_TS
+    if last_stop_ts and last_stop_ts > STOP_CUTOFF_TS:
+        STOP_CUTOFF_TS = last_stop_ts
+    if extra_ids:
+        for x in extra_ids:
+            PERSISTED_FLOW_SEEN_IDS.add(str(x))
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "last_stop_ts": STOP_CUTOFF_TS,
+            "processed_message_ids": list(PERSISTED_FLOW_SEEN_IDS)[-400:],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def trigger_emergency_stop(reason: str = "manual") -> None:
-    global STOP_REQUESTED
+    global STOP_REQUESTED, JOB_GENERATION
     STOP_REQUESTED = True
+    JOB_GENERATION += 1
     QUEUE.clear()
     RECENT_RENDER_JOBS.clear()
     cancelled = 0
@@ -143,7 +178,10 @@ def trigger_emergency_stop(reason: str = "manual") -> None:
             fut.cancel()
             cancelled += 1
     ACTIVE_FUTURES.clear()
-    print(f"[!] [EMERGENCY STOP] Flow Studio dihentikan ({reason}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
+    _save_flow_stop_state(datetime.now(timezone.utc).isoformat())
+    if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
+        close_flow_chrome(f"stop-all ({reason})")
+    print(f"[!] [EMERGENCY STOP] Flow Studio dihentikan ({reason}, gen={JOB_GENERATION}). Antrean dibersihkan, {cancelled} proses aktif dibatalkan. Standby untuk task baru.")
 
 
 # ==============================================================================
@@ -3918,6 +3956,7 @@ async def run_render_pipeline(
     force_regenerate: bool = False,
     project_type: str = "affiliate",
 ) -> dict[str, Any]:
+    job_gen = JOB_GENERATION
     clean_tid = sanitize_name(task_id or f"UGC-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     now_ts = time.time()
     if clean_tid in RECENT_RENDER_JOBS and (now_ts - RECENT_RENDER_JOBS[clean_tid]) < 45:
@@ -4364,6 +4403,10 @@ async def run_render_pipeline(
         if not results["video_saved"]:
             missing_reasons.append(f"04_video.mp4 ({'prompt Flow kosong' if not fl_prompt else results.get('flow_error_reason') or 'gagal render Flow'})")
 
+    if job_gen != JOB_GENERATION:
+        print(f"[ABORTED-BY-STOP] Buang hasil FLOW_RENDER_READY ({clean_tid}) karena /stop-all diterima.")
+        return {"aborted": True, "reason": "aborted_by_stop", "task_id": clean_tid}
+
     if not missing_reasons:
         summary = (
             f"[STATUS: {clean_tid}] Pipeline Aset Drive & Flow Studio selesai (Mode: {mode.upper()}).\n"
@@ -4552,9 +4595,7 @@ async def run_daemon() -> None:
             if route == "/stop-all":
                 trigger_emergency_stop("HTTP POST /stop-all")
                 ACTIVE_JOB = None
-                if body.get("close_browsers"):
-                    close_flow_chrome("stop-all")
-                self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio"})
+                self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio", "job_generation": JOB_GENERATION})
             elif route == "/show-browser":
                 try:
                     if is_port_open("127.0.0.1", CONFIG["cdp_port"]):
@@ -4724,7 +4765,10 @@ async def run_daemon() -> None:
     # Poller Supabase untuk [STOP_SEMUA_AGENT], cek hibernasi global, dan auto-trigger [RUN_FLOW_RENDER: <TASK_ID>]
     if CONFIG["supabase_key"]:
         global STOP_REQUESTED, STOP_CUTOFF_TS
-        seen_ids: set[Any] = set()
+        loaded_ts, loaded_ids = _load_flow_stop_state()
+        if loaded_ts and loaded_ts > STOP_CUTOFF_TS:
+            STOP_CUTOFF_TS = loaded_ts
+        seen_ids: set[Any] = set(loaded_ids)
         processed_render_msgs: set[Any] = set()
         initialized = False
         backoff_sec = 0.0
@@ -4774,11 +4818,12 @@ async def run_daemon() -> None:
 
                 if latest_stop_ts:
                     STOP_CUTOFF_TS = latest_stop_ts
-                    trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
                     for r in rows_asc:
                         ts = str(r.get("created_at") or "")
                         if not ts or ts <= STOP_CUTOFF_TS:
                             seen_ids.add(r.get("id"))
+                    _save_flow_stop_state(STOP_CUTOFF_TS, seen_ids)
+                    trigger_emergency_stop("Supabase [STOP_SEMUA_AGENT]")
                 elif not hib_paused:
                     for r in rows_asc:
                         mid = r.get("id")

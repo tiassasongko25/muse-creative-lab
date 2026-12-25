@@ -741,12 +741,17 @@ export default function App() {
         trendRefCount={trendRefCount}
         unreadMap={unreadMap}
         hasToken={hasToken}
+        agentsPaused={agentsPaused}
+        hibernationBusy={hibernationBusy}
+        stopBusy={stopBusy}
+        onToggleHibernation={handleToggleHibernation}
+        onEmergencyStop={handleEmergencyStop}
         onOpenSession={() => setSessionModalOpen(true)}
         onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Global Control Strip (BG Studio Pill + Hibernation Toggle + 1-Click Emergency Stop) */}
+        {/* Global Control Strip (Studio Title + Live Background Studio Pill) */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E4E1DA] bg-white px-4 py-1.5 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-[11px] font-medium text-[#5E5A53]">
@@ -776,36 +781,6 @@ export default function App() {
               <span>
                 {activeBgJobLabel || `Studio BG: ${workersHealth?.onlineCount || 0}/${workersHealth?.totalCount || 4}`}
               </span>
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={hibernationBusy}
-              onClick={handleToggleHibernation}
-              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 py-1 text-xs font-bold shadow-xs transition-colors disabled:opacity-60 ${
-                agentsPaused
-                  ? "bg-[#6D28D9] text-white hover:bg-[#5B21B6]"
-                  : "border border-[#D97706] bg-[#FEF3C7] text-[#78350F] hover:bg-[#FDE68A]"
-              }`}
-            >
-              {agentsPaused ? <Play className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              <span>
-                {hibernationBusy
-                  ? "Menyimpan..."
-                  : agentsPaused
-                    ? "Aktifkan Agent (Mode Hibernasi ON)"
-                    : "Pause Agent"}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={stopBusy}
-              onClick={handleEmergencyStop}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#DC2626] px-3 py-1 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
-            >
-              <OctagonX className="h-3.5 w-3.5" />
-              <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
             </button>
           </div>
         </div>

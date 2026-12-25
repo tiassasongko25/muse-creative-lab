@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Home,
   Hash,
@@ -18,6 +18,9 @@ import {
   Sparkles,
   Search,
   Flame,
+  Moon,
+  Play,
+  OctagonX,
 } from "lucide-react";
 import {
   APP_NAME,
@@ -59,9 +62,66 @@ export default function Sidebar({
   trendRefCount = 0,
   unreadMap,
   hasToken,
+  agentsPaused = false,
+  hibernationBusy = false,
+  stopBusy = false,
+  onToggleHibernation,
+  onEmergencyStop,
   onOpenSession,
   onOpenNewProject,
 }) {
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState({});
+  const sessionBtnRef = useRef(null);
+  const sessionMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!sessionMenuOpen) return undefined;
+    const updatePosition = () => {
+      const btn = sessionBtnRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const isDesktop = window.innerWidth >= 1024;
+      if (isDesktop) {
+        setMenuStyle({
+          position: "fixed",
+          left: `${Math.round(rect.right + 8)}px`,
+          bottom: `${Math.max(8, Math.round(window.innerHeight - rect.bottom))}px`,
+          width: "260px",
+          zIndex: 60,
+        });
+      } else {
+        setMenuStyle({
+          position: "fixed",
+          left: `${Math.max(8, Math.round(rect.left))}px`,
+          bottom: `${Math.max(8, Math.round(window.innerHeight - rect.top + 8))}px`,
+          width: `${Math.min(280, Math.max(220, Math.round(rect.width)))}px`,
+          zIndex: 60,
+        });
+      }
+    };
+    updatePosition();
+    const onDocClick = (ev) => {
+      if (
+        sessionMenuRef.current?.contains(ev.target) ||
+        sessionBtnRef.current?.contains(ev.target)
+      ) {
+        return;
+      }
+      setSessionMenuOpen(false);
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") setSessionMenuOpen(false);
+    };
+    window.addEventListener("resize", updatePosition);
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sessionMenuOpen]);
   const [openFolders, setOpenFolders] = useState({
     affiliate: true,
     short: true,
@@ -481,20 +541,29 @@ export default function Sidebar({
           </button>
         </nav>
 
-        {/* Footer Session */}
-        <div className="border-t border-[#E4E1DA] bg-white p-2.5">
+        {/* Footer Session + Drop-Side Menu Kontrol Global Agen */}
+        <div className="relative border-t border-[#E4E1DA] bg-white p-2.5">
           <button
+            ref={sessionBtnRef}
             type="button"
-            onClick={onOpenSession}
-            title={`Sesi ${OWNER_DISPLAY_NAME}: ${hasToken ? "Aktif" : "Belum Masuk"}`}
-            className={`flex min-h-10 w-full items-center rounded-md border border-[#E4E1DA] bg-[#F7F6F2] px-2.5 py-2 text-xs font-medium text-[#1A1917] transition-colors hover:border-[#CFCBC2] ${
-              collapsed ? "justify-center" : "justify-between"
-            }`}
+            aria-haspopup="menu"
+            aria-expanded={sessionMenuOpen}
+            onClick={() => setSessionMenuOpen((v) => !v)}
+            title={`Sesi ${OWNER_DISPLAY_NAME}: ${hasToken ? "Aktif" : "Belum Masuk"}${agentsPaused ? " (Paused)" : ""}`}
+            className={`flex min-h-10 w-full items-center rounded-md border px-2.5 py-2 text-xs font-medium text-[#1A1917] transition-colors ${
+              sessionMenuOpen
+                ? "border-[#1E6B52] bg-[#EDF5F1]"
+                : "border-[#E4E1DA] bg-[#F7F6F2] hover:border-[#CFCBC2]"
+            } ${collapsed ? "justify-center" : "justify-between gap-2"}`}
           >
             <span className="flex min-w-0 items-center gap-2">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  hasToken ? "bg-[#1E6B52]" : "bg-[#D97706]"
+                  agentsPaused
+                    ? "bg-[#D97706]"
+                    : hasToken
+                      ? "bg-[#1E6B52]"
+                      : "bg-[#D97706]"
                 }`}
               />
               {!collapsed && (
@@ -505,8 +574,84 @@ export default function Sidebar({
                 </span>
               )}
             </span>
-            <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#5E5A53]" />
+            <span className="flex shrink-0 items-center gap-1.5">
+              {!collapsed && agentsPaused && (
+                <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E]">
+                  Paused
+                </span>
+              )}
+              <KeyRound className="h-3.5 w-3.5 text-[#5E5A53]" />
+            </span>
           </button>
+
+          {sessionMenuOpen && (
+            <div
+              ref={sessionMenuRef}
+              role="menu"
+              style={menuStyle}
+              className="rounded-xl border border-[#E4E1DA] bg-white p-2 shadow-xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  if (onOpenSession) onOpenSession();
+                }}
+                className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#1A1917] hover:bg-[#F7F6F2]"
+              >
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#1E6B52]" />
+                <span>Pengaturan Token &amp; Sesi {OWNER_DISPLAY_NAME}</span>
+              </button>
+
+              <div className="my-1.5 border-t border-[#ECEAE4]" />
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#7A756C]">
+                Kontrol Global Agen
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={hibernationBusy}
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  if (onToggleHibernation) onToggleHibernation();
+                }}
+                className={`mb-1.5 flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold transition-colors disabled:opacity-60 ${
+                  agentsPaused
+                    ? "bg-[#6D28D9] text-white hover:bg-[#5B21B6]"
+                    : "border border-[#D97706]/50 bg-[#FEF3C7] text-[#78350F] hover:bg-[#FDE68A]"
+                }`}
+              >
+                {agentsPaused ? (
+                  <Play className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {hibernationBusy
+                    ? "Menyimpan..."
+                    : agentsPaused
+                      ? "Resume Agent"
+                      : "Pause Agent"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={stopBusy}
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  if (onEmergencyStop) onEmergencyStop();
+                }}
+                className="flex min-h-9 w-full items-center gap-2 rounded-lg bg-[#DC2626] px-2.5 py-2 text-left text-xs font-bold text-white transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
+              >
+                <OctagonX className="h-3.5 w-3.5 shrink-0" />
+                <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
     </>
