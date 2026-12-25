@@ -805,6 +805,17 @@ def _has_service_token_configured() -> bool:
     return len(key) > 100
 
 
+ALLOWED_RESTART_ORIGINS = {
+    "",
+    "https://muse-creative-lab.netlify.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+}
+RESTART_LOCK = threading.Lock()
+LAST_RESTART_TS = 0.0
+RESTART_COOLDOWN_SEC = 15.0
+
+
 class QuietThreadingHTTPServer(ThreadingHTTPServer):
     """Abaikan exception disconnect normal klien (WinError 10053/10054) agar SSE log tetap bersih."""
 
@@ -1004,6 +1015,54 @@ async def run_daemon() -> None:
                             close_agent_chrome(r, reason="stop-all")
                 emit_log("Perintah /stop-all diterima. Antrean wake dibersihkan.", level="warn")
                 self._send_json(200, {"ok": True, "stopped": True, "worker": "muse_wake_watcher"})
+
+            elif route == "/restart-studio":
+                global LAST_RESTART_TS
+                origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+                if origin not in ALLOWED_RESTART_ORIGINS:
+                    emit_log(f"Menolak /restart-studio dari Origin tidak diizinkan: {origin}", level="warn")
+                    self._send_json(403, {"ok": False, "error": "Origin tidak diizinkan."})
+                    return
+
+                auth_hdr = (self.headers.get("Authorization") or "").strip()
+                if auth_hdr:
+                    tok = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else auth_hdr
+                    if len(tok) < 16:
+                        self._send_json(401, {"ok": False, "error": "Token tidak valid."})
+                        return
+
+                with RESTART_LOCK:
+                    now_ts = time.time()
+                    if (now_ts - LAST_RESTART_TS) < RESTART_COOLDOWN_SEC:
+                        rem = int(RESTART_COOLDOWN_SEC - (now_ts - LAST_RESTART_TS))
+                        self._send_json(429, {"ok": False, "error": f"Cooldown restart aktif ({rem} dtk lagi)."})
+                        return
+                    LAST_RESTART_TS = now_ts
+
+                vbs_path = Path(__file__).resolve().parent / "restart-background-studio.vbs"
+                if not vbs_path.exists():
+                    self._send_json(500, {"ok": False, "error": "restart-background-studio.vbs tidak ditemukan."})
+                    return
+
+                try:
+                    creationflags = 0
+                    if sys.platform == "win32":
+                        creationflags = (
+                            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                        )
+                    subprocess.Popen(
+                        ["wscript.exe", str(vbs_path)],
+                        cwd=str(vbs_path.parent),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=creationflags,
+                    )
+                    emit_log("Perintah /restart-studio diterima. Meluncurkan restart-background-studio.vbs secara detached...", level="warn")
+                    self._send_json(202, {"ok": True, "status": "restarting"})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"Gagal meluncurkan restart: {exc}"})
 
             else:
                 self._send_json(404, {"error": f"Unknown route: {route}"})

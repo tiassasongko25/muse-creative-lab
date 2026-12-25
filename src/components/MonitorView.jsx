@@ -18,6 +18,7 @@ import {
   Play,
   Trash2,
   AlertTriangle,
+  RotateCw,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -38,6 +39,7 @@ import {
   controlWorkerBrowser,
   triggerManualWakeAgent,
   getWorkerScreenshotUrl,
+  restartBackgroundStudio,
 } from "../lib/bridge";
 
 function formatBrowserStateLabel(state) {
@@ -79,6 +81,10 @@ export default function MonitorView({
   // Live Background Studio state
   const [localHealth, setLocalHealth] = useState(null);
   const [workerActionBusy, setWorkerActionBusy] = useState("");
+  const [restartStudioBusy, setRestartStudioBusy] = useState(false);
+  const isMobileUa =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
   const [liveLogs, setLiveLogs] = useState([]);
   const [logTab, setLogTab] = useState("all"); // all | shopee_scout | flow_studio | muse
   const [pauseScroll, setPauseScroll] = useState(false);
@@ -94,6 +100,38 @@ export default function MonitorView({
     } else {
       const h = await fetchAllLocalWorkersHealth();
       setLocalHealth(h);
+    }
+  }
+
+  async function handleRestartStudioBg() {
+    if (restartStudioBusy) return;
+    if (isMobileUa) {
+      setSnapshotToast("Restart Studio BG hanya berlaku saat dibuka dari browser PC lokal.");
+      setTimeout(() => setSnapshotToast(""), 4000);
+      return;
+    }
+    if (!window.confirm("Restart seluruh worker Background Studio (:8765-:8768) di PC lokal sekarang?")) {
+      return;
+    }
+    setRestartStudioBusy(true);
+    setSnapshotToast("Merestart Background Studio (:8765-:8768)...");
+    try {
+      const res = await restartBackgroundStudio();
+      if (!res.ok && res.fallbackProtocol) {
+        window.location.href = res.fallbackProtocol;
+      }
+      for (let i = 0; i < 10; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
+        await refreshHealthNow();
+        const h = await fetchAllLocalWorkersHealth();
+        if (i >= 2 && h.onlineCount >= 3) {
+          setSnapshotToast(`Background Studio kembali ONLINE (${h.onlineCount}/${h.totalCount} worker).`);
+          break;
+        }
+      }
+    } finally {
+      setRestartStudioBusy(false);
+      setTimeout(() => setSnapshotToast(""), 4500);
     }
   }
 
@@ -424,14 +462,26 @@ export default function MonitorView({
                     Pantau proses latar belakang headless, streaming log SSE realtime, intip layar, dan kontrol jendela Chrome darurat.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={refreshHealthNow}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[#CFCBC2] bg-white px-2.5 py-1 text-xs font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Cek Status Worker</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={restartStudioBusy}
+                    onClick={handleRestartStudioBg}
+                    title={isMobileUa ? "Hanya berlaku di PC lokal" : "Restart semua worker lokal (:8765-:8768)"}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2.5 py-1 text-xs font-semibold text-[#16533F] hover:bg-[#DCEEE4] disabled:opacity-60"
+                  >
+                    <RotateCw className={`h-3.5 w-3.5 ${restartStudioBusy ? "animate-spin" : ""}`} />
+                    <span>{restartStudioBusy ? "Merestart..." : "Restart Studio BG"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={refreshHealthNow}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[#CFCBC2] bg-white px-2.5 py-1 text-xs font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Cek Status Worker</span>
+                  </button>
+                </div>
               </div>
 
               {/* 4 Worker Cards */}

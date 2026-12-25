@@ -21,12 +21,15 @@ import {
   Moon,
   Play,
   OctagonX,
+  RotateCw,
 } from "lucide-react";
 import {
   APP_NAME,
   APP_TAGLINE,
   OWNER_DISPLAY_NAME,
   PROJECT_FOLDERS,
+  restartBackgroundStudio,
+  fetchAllLocalWorkersHealth,
 } from "../lib/bridge";
 
 const FOLDER_ICONS = {
@@ -67,13 +70,46 @@ export default function Sidebar({
   stopBusy = false,
   onToggleHibernation,
   onEmergencyStop,
+  onRefreshWorkersHealth,
   onOpenSession,
   onOpenNewProject,
 }) {
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState({});
+  const [restartBusy, setRestartBusy] = useState(false);
   const sessionBtnRef = useRef(null);
   const sessionMenuRef = useRef(null);
+  const isMobileUa =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+
+  async function handleRestartStudio() {
+    if (restartBusy) return;
+    if (isMobileUa) {
+      window.alert("Tombol Restart Studio BG hanya berlaku saat dibuka dari browser PC lokal.");
+      return;
+    }
+    if (!window.confirm("Restart seluruh worker Background Studio (:8765-:8768) di PC lokal sekarang?")) {
+      return;
+    }
+    setRestartBusy(true);
+    try {
+      const res = await restartBackgroundStudio();
+      if (!res.ok && res.fallbackProtocol) {
+        window.location.href = res.fallbackProtocol;
+      }
+      // Poll health tiap 2 detik (maks 20 detik) hingga worker kembali online
+      for (let i = 0; i < 10; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const h = await fetchAllLocalWorkersHealth();
+        if (onRefreshWorkersHealth) onRefreshWorkersHealth();
+        if (i >= 2 && h.onlineCount >= 3) break;
+      }
+    } finally {
+      setRestartBusy(false);
+      setSessionMenuOpen(false);
+    }
+  }
 
   useEffect(() => {
     if (!sessionMenuOpen) return undefined;
@@ -645,11 +681,28 @@ export default function Sidebar({
                   setSessionMenuOpen(false);
                   if (onEmergencyStop) onEmergencyStop();
                 }}
-                className="flex min-h-9 w-full items-center gap-2 rounded-lg bg-[#DC2626] px-2.5 py-2 text-left text-xs font-bold text-white transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
+                className="mb-1.5 flex min-h-9 w-full items-center gap-2 rounded-lg bg-[#DC2626] px-2.5 py-2 text-left text-xs font-bold text-white transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
               >
                 <OctagonX className="h-3.5 w-3.5 shrink-0" />
                 <span>{stopBusy ? "Menghentikan..." : "Stop Semua Agent"}</span>
               </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={restartBusy}
+                onClick={handleRestartStudio}
+                title={isMobileUa ? "Hanya berlaku di PC lokal" : "Restart semua worker lokal (:8765-:8768)"}
+                className="flex min-h-9 w-full items-center gap-2 rounded-lg border border-[#CFCBC2] bg-[#F7F6F2] px-2.5 py-2 text-left text-xs font-bold text-[#1A1917] transition-colors hover:bg-[#ECEAE4] disabled:opacity-60"
+              >
+                <RotateCw className={`h-3.5 w-3.5 shrink-0 text-[#1E6B52] ${restartBusy ? "animate-spin" : ""}`} />
+                <span>{restartBusy ? "Merestart..." : "Restart Studio BG"}</span>
+              </button>
+              {isMobileUa && (
+                <p className="mt-1 px-2 text-[10px] text-[#7A756C]">
+                  Restart Studio BG hanya berlaku di PC lokal.
+                </p>
+              )}
             </div>
           )}
         </div>

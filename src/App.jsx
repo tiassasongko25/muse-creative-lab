@@ -746,6 +746,7 @@ export default function App() {
         stopBusy={stopBusy}
         onToggleHibernation={handleToggleHibernation}
         onEmergencyStop={handleEmergencyStop}
+        onRefreshWorkersHealth={refreshWorkersHealth}
         onOpenSession={() => setSessionModalOpen(true)}
         onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
       />

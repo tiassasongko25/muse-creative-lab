@@ -1957,3 +1957,34 @@ export async function uploadLocalReferenceVideo({
     };
   }
 }
+
+export async function restartBackgroundStudio() {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  const headers = { "Content-Type": "application/json" };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  try {
+    const res = await fetch(`${MUSE_WATCHER_URL}/restart-studio`, {
+      method: "POST",
+      headers,
+      body: "{}",
+      signal: AbortSignal.timeout(3000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok || res.status === 202) {
+      return { ok: true, status: data?.status || "restarting" };
+    }
+    return {
+      ok: false,
+      error: data?.error || `HTTP ${res.status}`,
+      fallbackProtocol: res.status >= 500 ? "muse-studio://restart" : null,
+    };
+  } catch {
+    return {
+      ok: false,
+      offline: true,
+      fallbackProtocol: "muse-studio://restart",
+    };
+  }
+}

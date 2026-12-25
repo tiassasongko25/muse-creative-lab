@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 11:29 WIB
+- **Terakhir diperbarui:** 2026-12-25 11:39 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Fitur 1-Klik `Restart Studio BG` (HTTP `:8767/restart-studio` + Protokol Cadangan `muse-studio://`) (`scripts/restart-background-studio.ps1`, `restart-background-studio.vbs`, `scripts/pasang-protokol-restart.ps1`, `muse_wake_watcher.py`, `src/lib/bridge.js`, `src/App.jsx`, `src/components/Sidebar.jsx`, `src/components/MonitorView.jsx`):**
+    1) **Skrip Restart Sunyi & Protokol Custom:** Membuat `scripts/restart-background-studio.ps1` (jeda 2 dtk -> `stop-background-studio.ps1` -> jeda 3 dtk -> `start-background-studio.vbs`), wrapper sunyi `restart-background-studio.vbs` (0 kedipan jendela), dan `scripts/pasang-protokol-restart.ps1` untuk mendaftarkan protokol `muse-studio://` di `HKCU:\Software\Classes\muse-studio` (tanpa Admin, tanpa meneruskan argumen URL).
+    2) **Endpoint Aman `POST :8767/restart-studio` (`muse_wake_watcher.py`):** Validasi ketat header `Origin` (hanya `https://muse-creative-lab.netlify.app`, `http://localhost:5173`, `http://127.0.0.1:5173`, atau lokal kosong; selain itu HTTP 403), validasi token bila dikirim, cooldown 15 detik, meluncurkan `restart-background-studio.vbs` secara detached (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`), dan langsung membalas HTTP 202 `{ ok: true, status: "restarting" }`.
+    3) **Tombol `Restart Studio BG` di Web App (`bridge.js`, `Sidebar.jsx`, `MonitorView.jsx`):** Menambahkan helper `restartBackgroundStudio()` (otomatis kembalikan `fallbackProtocol: "muse-studio://restart"` bila `:8767` offline), tombol **Restart Studio BG** di menu drop-side **Sesi Pak Bos Tias** (`Sidebar.jsx`) dan di panel **Live Background Studio** (`MonitorView.jsx`) dengan konfirmasi singkat, state `Merestart...`, polling health tiap 2 detik (maks 20 dtk), serta pengaman peringatan bila dibuka dari perangkat mobile.
   - **Penguatan Anti-Tumpang Tindih `Stop Semua Agent` (`JOB_GENERATION`, Persistensi `logs/*_state.json`, Auto-Close Chrome) & Menu Drop-Side Sesi Pak Bos (`shopee_scout_scrapling.py`, `flow_studio_scrapling.py`, `tiktok_scout_scrapling.py`, `src/App.jsx`, `src/components/Sidebar.jsx`):**
     1) **Penghitung `JOB_GENERATION` & Anti-Hasil Basi (`:8765`, `:8766`, `:8768`):** Setiap `/stop-all` atau `[STOP_SEMUA_AGENT]` menaikkan `JOB_GENERATION += 1`, mengosongkan antrean (termasuk `PENDING_QA_ENRICH_QUEUE` / `BATCH_QUEUE`), dan langsung menutup Chrome headless port terkait (`9222`, `9223`, `9228`). Sebelum mengirim hasil akhir (`SHOPEE_CANDIDATES_READY`, `SHOPEE_ENRICHED_FOR_EKSEKUSI`, `FLOW_RENDER_READY`, `TIKTOK_TREND_READY`), worker mengecek `job_gen != JOB_GENERATION` dan membuang hasil lama dengan log `[ABORTED-BY-STOP]`.
     2) **Persistensi State ke `logs/*_state.json`:** Menyimpan `last_stop_ts` dan `processed_message_ids` ke disk (`logs/shopee_scout_state.json`, `logs/flow_studio_state.json`, `logs/tiktok_scout_state.json`) saat stop diterima agar restart worker < 5 menit tidak memungut ulang pemicu lama. (`src/lib/bridge.js` & `scripts/stop-background-studio.ps1` sudah mencakup `:8768` & Chrome `:9228`).
