@@ -1890,6 +1890,113 @@ LAST_FLOW_ERROR: dict[str, str] = {"reason": ""}
 LAST_GEMINI_ERROR: dict[str, str] = {"category": "", "reason": "", "snippet": ""}
 
 
+async def is_gemini_actively_generating(page) -> dict[str, Any]:
+    """Deep-DOM & geometri check pada balasan terakhir Gemini Web (menembus semua shadowRoot)."""
+    try:
+        res = await page.evaluate(
+            """() => {
+                function queryAllDeep(root, selector) {
+                    const out = [];
+                    const stack = [root];
+                    while (stack.length) {
+                        const cur = stack.pop();
+                        if (!cur || !cur.querySelectorAll) continue;
+                        out.push(...cur.querySelectorAll(selector));
+                        for (const el of cur.querySelectorAll('*')) {
+                            if (el.shadowRoot) stack.push(el.shadowRoot);
+                        }
+                    }
+                    return out;
+                }
+
+                let respNodes = queryAllDeep(document, 'model-response');
+                if (!respNodes.length) {
+                    respNodes = queryAllDeep(document, '.response-container, [data-response-id], message-content');
+                }
+                const latest = respNodes.length ? respNodes[respNodes.length - 1] : null;
+                if (!latest) {
+                    return { active: false, reason: 'no_response_node', height: 0, deep_text: '' };
+                }
+
+                const rect = latest.getBoundingClientRect ? latest.getBoundingClientRect() : { height: 0 };
+                const height = Math.round(rect.height || 0);
+
+                const textParts = [];
+                let elementMatch = '';
+
+                const stack = [latest];
+                while (stack.length) {
+                    const node = stack.pop();
+                    if (!node) continue;
+                    if (node.nodeType === 3) {
+                        const t = (node.nodeValue || '').trim();
+                        if (t) textParts.push(t);
+                        continue;
+                    }
+                    if (node.nodeType === 1) {
+                        const aria = (node.getAttribute && node.getAttribute('aria-label')) || '';
+                        const alt = (node.getAttribute && node.getAttribute('alt')) || '';
+                        const title = (node.getAttribute && node.getAttribute('title')) || '';
+                        if (aria.trim()) textParts.push(aria.trim());
+                        if (alt.trim()) textParts.push(alt.trim());
+                        if (title.trim()) textParts.push(title.trim());
+
+                        if (!elementMatch) {
+                            const tag = (node.tagName || '').toLowerCase();
+                            const cls = typeof node.className === 'string' ? node.className : '';
+                            if (
+                                tag === 'generated-image' ||
+                                tag === 'single-image' ||
+                                tag.includes('image-generation')
+                            ) {
+                                elementMatch = 'tag:' + tag;
+                            } else if (/(generated-image|single-image|image-generation|loading-card|shimmer|placeholder|skeleton)/i.test(cls)) {
+                                const r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+                                if (r && r.width >= 40 && r.height >= 20) {
+                                    elementMatch = 'class:' + cls.slice(0, 60);
+                                }
+                            } else if (tag === 'canvas' || tag === 'img') {
+                                const r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+                                if (r && r.width >= 120 && r.height >= 120) {
+                                    elementMatch = tag + ':' + Math.round(r.width) + 'x' + Math.round(r.height);
+                                }
+                            }
+                        }
+
+                        if (node.shadowRoot) {
+                            stack.push(node.shadowRoot);
+                        }
+                    }
+                    if (node.childNodes && node.childNodes.length) {
+                        for (let i = node.childNodes.length - 1; i >= 0; i--) {
+                            stack.push(node.childNodes[i]);
+                        }
+                    }
+                }
+
+                const deepText = textParts.join(' ').replace(/\\s+/g, ' ').trim();
+                const kwMatch = deepText.match(
+                    /(nano\\s*banana|generating|creating|making|rendering|membuat|menghasilkan|loading\\s*image)/i
+                );
+                if (kwMatch) {
+                    return { active: true, reason: 'keyword:' + kwMatch[0], height, deep_text: deepText.slice(0, 240) };
+                }
+                if (elementMatch) {
+                    return { active: true, reason: 'element:' + elementMatch, height, deep_text: deepText.slice(0, 240) };
+                }
+                if (height >= 180) {
+                    return { active: true, reason: 'height:' + height + 'px', height, deep_text: deepText.slice(0, 240) };
+                }
+                return { active: false, reason: 'no_image_progress', height, deep_text: deepText.slice(0, 240) };
+            }"""
+        )
+        if isinstance(res, dict):
+            return res
+    except Exception as exc:
+        return {"active": False, "reason": f"eval_error:{exc}", "height": 0, "deep_text": ""}
+    return {"active": False, "reason": "unknown", "height": 0, "deep_text": ""}
+
+
 def classify_gemini_text_error(response_text: str) -> str:
     """Klasifikasikan respons teks non-gambar Gemini Web ke REFUSAL_FILTER, TURN_LIMIT, atau TRANSIENT_ERROR."""
     txt = (response_text or "").strip()
@@ -2235,8 +2342,11 @@ async def generate_image_on_gemini(
 
     # Pantau tiap 1 detik sampai <generated-image> bertambah ATAU respons selesai tanpa gambar
     print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
+    start_ts = time.monotonic()
     elapsed_gen = 0
+    last_log_mark = 0
     saw_stop_active = False
+    generation_started = False
     error_category = ""
     error_snippet = ""
     is_stuck_spinner = False
@@ -2246,7 +2356,7 @@ async def generate_image_on_gemini(
             print(f"[!] Generasi {label} dihentikan oleh STOP_SEMUA_AGENT.")
             return False
         await page.wait_for_timeout(1000)
-        elapsed_gen += 1
+        elapsed_gen = int(time.monotonic() - start_ts)
 
         cur_count = await count_generated_images_deep(page)
         if cur_count > before_gen_count:
@@ -2257,8 +2367,18 @@ async def generate_image_on_gemini(
         if generating:
             saw_stop_active = True
 
-        # Detektor STUCK_SPINNER (batas 55 detik): tombol Stop aktif terus tanpa progres generate gambar
-        if elapsed_gen == 55:
+        # Kunci flag generation_started begitu animasi/progres Nano Banana terdeteksi (anti-potong paksa)
+        if not generation_started:
+            gen_probe = await is_gemini_actively_generating(page)
+            if gen_probe.get("active"):
+                generation_started = True
+                print(
+                    f"[*] [Gemini Web] Animasi/progres generate gambar terdeteksi ({gen_probe.get('reason')}) "
+                    f"— STUCK_SPINNER dinonaktifkan, menunggu selesai hingga 180 detik."
+                )
+
+        # Detektor STUCK_SPINNER (batas 75 detik): HANYA jika generation_started == False & Stop masih aktif
+        if not generation_started and elapsed_gen >= 75:
             stop_btn_loc = page.locator('button[aria-label*="Stop" i]:visible').last
             stop_btn_visible = False
             try:
@@ -2267,54 +2387,20 @@ async def generate_image_on_gemini(
                 stop_btn_visible = False
 
             if generating or stop_btn_visible:
-                has_img_progress = False
-                try:
-                    has_img_progress = bool(
-                        await page.evaluate(
-                            """() => {
-                                function queryAllDeep(root, selector) {
-                                    const out = [];
-                                    const stack = [root];
-                                    while (stack.length) {
-                                        const cur = stack.pop();
-                                        if (!cur || !cur.querySelectorAll) continue;
-                                        out.push(...cur.querySelectorAll(selector));
-                                        for (const el of cur.querySelectorAll('*')) {
-                                            if (el.shadowRoot) stack.push(el.shadowRoot);
-                                        }
-                                    }
-                                    return out;
-                                }
-                                const respNodes = queryAllDeep(
-                                    document,
-                                    'model-response, .response-container, message-content, [data-response-id]'
-                                );
-                                const latest = respNodes.length ? respNodes[respNodes.length - 1] : document.body;
-                                const latestText = ((latest && latest.innerText) ? latest.innerText : '').toLowerCase();
-                                if (/(generating|creating|nano banana|membuat gambar|menghasilkan gambar)/i.test(latestText)) {
-                                    return true;
-                                }
-                                if (latest && latest !== document.body) {
-                                    const progressEls = queryAllDeep(
-                                        latest,
-                                        'generated-image, [class*="image-skeleton" i], [class*="image-placeholder" i], [class*="image-loading" i], [class*="loading-image" i], [class*="shimmer" i], mat-progress-bar, [role="progressbar"]'
-                                    );
-                                    for (const el of progressEls) {
-                                        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                                        if (r && r.width > 40 && r.height > 20) return true;
-                                    }
-                                }
-                                return false;
-                            }"""
-                        )
+                recheck = await is_gemini_actively_generating(page)
+                if recheck.get("active"):
+                    generation_started = True
+                    print(
+                        f"[*] [Gemini Web] Animasi/progres generate gambar terdeteksi ({recheck.get('reason')}) "
+                        f"— STUCK_SPINNER dinonaktifkan, menunggu selesai hingga 180 detik."
                     )
-                except Exception:
-                    has_img_progress = False
-
-                if not has_img_progress:
+                else:
+                    diag_height = recheck.get("height", 0)
+                    diag_text = str(recheck.get("deep_text") or "").strip()[:180]
                     print(
                         f"[!] [Gemini Web] Deteksi STUCK_SPINNER pada {label} "
-                        f"(detik ke-55, tombol Stop masih aktif tanpa progres gambar). Menghentikan & retry..."
+                        f"(detik ke-{elapsed_gen}, tombol Stop masih aktif tanpa progres gambar | "
+                        f"height={diag_height}px, deep_text='{diag_text or '(kosong)'}'). Menghentikan & retry..."
                     )
                     if stop_btn_visible:
                         if not await human_move_and_click(page, stop_btn_loc):
@@ -2324,7 +2410,9 @@ async def generate_image_on_gemini(
                                 pass
                     await page.wait_for_timeout(2000)
                     error_category = "TRANSIENT_ERROR"
-                    error_snippet = f"STUCK_SPINNER (detik ke-55 tanpa progres gambar) untuk {label}."
+                    error_snippet = (
+                        f"STUCK_SPINNER (detik ke-{elapsed_gen}, height={diag_height}px) untuk {label}."
+                    )
                     is_stuck_spinner = True
                     break
 
@@ -2348,7 +2436,8 @@ async def generate_image_on_gemini(
                 )
                 break
 
-        if elapsed_gen % 15 == 0:
+        if elapsed_gen >= last_log_mark + 15:
+            last_log_mark = (elapsed_gen // 15) * 15
             print(f"[*] Masih menunggu <generated-image> untuk {label} ({elapsed_gen} detik)...")
         if elapsed_gen >= 180:
             error_category = "TIMEOUT_180S"

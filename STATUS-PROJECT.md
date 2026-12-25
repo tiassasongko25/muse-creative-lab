@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 17:21 WIB
+- **Terakhir diperbarui:** 2026-12-25 17:31 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Upgrade Pengaman Anti-Potong Paksa `STUCK_SPINNER` (Deep-DOM Shadow Root, Flag `generation_started`, & Batas 75 Detik) di `flow_studio_scrapling.py` (`:8766`):**
+    1) **Helper `is_gemini_actively_generating(page)`:** Evaluasi JS rekursif menembus seluruh `shadowRoot` pada `model-response` terakhir, mengembalikan `{ active: True, reason, height, deep_text }` bila terdeteksi kata kunci (`"nano banana"`, `"generating"`, `"creating"`, `"making"`, `"rendering"`, `"membuat"`, `"menghasilkan"`, `"loading image"` termasuk `aria-label`), elemen/tag/class progres (`generated-image`, `single-image`, `image-generation`, `loading-card`, `shimmer`, `placeholder`, `skeleton`, `<canvas>`/`<img>` >= 120x120), atau tinggi kontainer balasan terakhir `>= 180px`.
+    2) **Flag `generation_started` & Batas 75 Detik:** Mereset `generation_started = False` & `start_ts = time.monotonic()` di awal setiap percobaan/Redo; begitu `active == True`, `generation_started` dikunci `True` (cetak log 1x dan **melarang** klik Stop sebelum timeout penuh 180 detik). `STUCK_SPINNER` kini hanya boleh terpicu di **detik ke-75** jika `generation_started == False`, cek ulang tetap `active == False`, dan tombol Stop masih aktif, lengkap dengan log diagnosa `height` + cuplikan `deep_text`.
   - **Detektor `STUCK_SPINNER` (Batas 55 Detik) & Auto-Recovery Sesi Bersih di `flow_studio_scrapling.py` (`:8766`):**
     1) Di dalam loop polling `<generated-image>` (cek tiap 1 detik), saat waktu tunggu mencapai **detik ke-55** tanpa `<generated-image>` baru, worker mengecek apakah tombol Stop (`button[aria-label*="Stop"]`) masih aktif tanpa ada teks/indikator progres generate gambar (`"Generating"`, `"Creating"`, `"Nano Banana"`, skeleton/progress bar gambar di balasan terakhir).
     2) Bila `STUCK_SPINNER` terdeteksi, worker mencetak log deteksi, mengklik tombol Stop memakai `human_move_and_click` + jeda 2,0 detik, lalu langsung masuk jalur auto-recovery `TRANSIENT_ERROR` (buka sesi chat bersih baru di `GEMINI_NOTEBOOK_URL` pada Retry 1/2 dan fallback `/u/0/app` pada Retry 2/2, pastikan chip `Images` aktif, lalu kirim ulang prompt — maks 2x retry sebelum Smart Pause/Hard-Stop) tanpa menyentuh alur Google Flow, Patchright, atau Smart Resume `[SKIP]`.
