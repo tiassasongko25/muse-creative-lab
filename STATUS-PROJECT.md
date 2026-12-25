@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 10:41 WIB
+- **Terakhir diperbarui:** 2026-12-25 11:14 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Fix Loop Scout 4x, Antrean Aman `[QA_APPROVED_PRODUCTS]`, Scraping Harga (`price_idr`) & Terjual (`historical_sold`), dan Deteksi Ketat `bridge/index.ts` (`shopee_scout_scrapling.py`, `supabase/functions/bridge/index.ts`):**
+    1) **Deduplikasi & Guard Ketat `[CEK-SHOPEE]` (`shopee_scout_scrapling.py`):** Memperpanjang cooldown `(task_id, keyword)` menjadi **300 detik (5 menit)** (dihitung sejak mulai maupun selesai), membatasi pemicu `[CEK-SHOPEE: ...]` hanya pada `sender` dalam `{"RnD", "Owner"}`, panjang `<= 160` char, anchor awal pesan, menolak kalimat kutipan/instruksi (`"sudah"`, `"tidak saya kirim ulang"`, `"tolong jalankan"`), serta langsung mengonsumsi `msg_id` duplikat dengan log `[SKIP-DUP]`.
+    2) **Antrean Pending `[QA_APPROVED_PRODUCTS]` (`PENDING_QA_ENRICH_QUEUE`):** Memvalidasi ketat payload JSON `approved_products` non-kosong via `extract_valid_qa_approved_payload()` (pesan instruksi tanpa JSON diabaikan tanpa cooldown); jika valid saat worker sibuk (`ACTIVE_JOB != None`), otomatis masuk antrean pending per `task_id` dan langsung dieksekusi begitu job aktif selesai.
+    3) **Perbaikan `price_idr` & `historical_sold` (`/discover` & `extract_search_dom`):** Menangkap XHR `search_items` & `search_prefills` (`price_min`/`price` `// 100000`, `historical_sold`/`global_sold_count`) lalu merge dua arah ke DOM; memperkuat `extract_search_dom` untuk `<span>Rp</span><span>35.000</span>`, menyingkirkan harga coret (`line-through`/`<del>`/`<s>`) dan badge voucher/promo, mendukung format `Rp35.000`, rentang `Rp35.000 - Rp55.000`, `Rp35,5rb`, validasi `>= 500`, parser `10RB+ terjual` -> `10000` / `1,5RB+` -> `1500`, serta log diagnostik `[Shopee Scout] Harga terisi: X/Y kandidat (sumber: API/DOM)` + sampel kartu bila `X == 0`.
+    4) **Deteksi Ketat `QA_APPROVED_PRODUCTS` (`supabase/functions/bridge/index.ts`):** Memastikan `hasValidQaApprovedProductsPayload` mensyaratkan tag `[QA_APPROVED_PRODUCTS]` disertai JSON valid ber-array `approved_products` non-kosong dan menghapus `metadata.event_type` palsu pada pesan instruksi biasa.
   - **Dukungan Video TikTok Shop (Fallback Mobile API TikWM + Auto-Geser Kandidat) & Upload Video MP4 Lokal (`tiktok_scout_scrapling.py`, `src/lib/bridge.js`, `src/components/TrendLabView.jsx`):**
     1) **Fallback Mobile API TikWM & Auto-Geser Kandidat (`tiktok_scout_scrapling.py`):** Menambahkan `_download_tiktok_via_tikwm_fallback()` (`https://www.tikwm.com/api/?url=...`, timeout 15 dtk, validasi > 50 KB + `cv2.VideoCapture`) yang dipanggil otomatis setiap kali `yt-dlp` gagal mengunduh video TikTok Shop sebelum fallback Chrome Guest Mode. Loop kandidat `/discover-trend` tidak lagi memotong `[:max_videos]` di awal sehingga otomatis bergeser ke kandidat berikutnya sampai target `max_videos` berhasil diekstrak.
     2) **Endpoint Upload Video Lokal (`POST :8768/analyze-local-video`):** Menambahkan `run_analyze_local_video()` untuk membedah video MP4/MOV lokal (simpan sementara `G:\My Drive\Muse-Creative-Lab\References\local-<timestamp>\video.mp4`, ekstrak `thumb.jpg` & contact sheet 3x3 `ref_frames.png` via `cv2`, upload Supabase Storage, bedah lewat `:8766/analyze-reference-frames`, simpan ke `public.viral_prompt_references` + opsional `is_gold`).

@@ -128,6 +128,9 @@ function hasValidQaApprovedProductsPayload(
     return true;
   }
   const text = String(rawText || "");
+  if (!/\[QA_APPROVED_PRODUCTS\]/i.test(text)) {
+    return false;
+  }
   const jsonCandidates: string[] = [];
   const fenced = text.match(/```json\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) jsonCandidates.push(fenced[1].trim());
@@ -1076,10 +1079,20 @@ Deno.serve(async (req) => {
     if (scoutTrigger) {
       metadata = { ...(metadata ?? {}), scout_trigger: scoutTrigger };
     }
-    // Cegah false-positive event_type=QA_APPROVED_PRODUCTS dari pesan instruksi/obrolan biasa
-    if (eventType.toUpperCase() === "QA_APPROVED_PRODUCTS") {
+    // Cegah false-positive event_type=QA_APPROVED_PRODUCTS dari pesan instruksi/obrolan biasa (mis. Manager #915)
+    const metaEvType =
+      metadata && typeof metadata.event_type === "string"
+        ? metadata.event_type.trim()
+        : "";
+    if (
+      eventType.toUpperCase() === "QA_APPROVED_PRODUCTS" ||
+      metaEvType.toUpperCase() === "QA_APPROVED_PRODUCTS"
+    ) {
       if (!hasValidQaApprovedProductsPayload(rawText, metadata)) {
         eventType = "";
+        if (metadata && typeof metadata.event_type === "string") {
+          delete metadata.event_type;
+        }
       }
     } else if (!eventType && /\[QA_APPROVED_PRODUCTS\]/i.test(rawText)) {
       if (hasValidQaApprovedProductsPayload(rawText, metadata)) {

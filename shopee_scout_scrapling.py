@@ -818,27 +818,92 @@ RECENT_KEYWORD_COOLDOWN: dict[str, float] = {}
 IN_FLIGHT_KEYWORDS: set[str] = set()
 
 
+DISCOVER_COOLDOWN_SEC = 300  # 5 menit cooldown per pasangan (task_id, keyword)
+PENDING_QA_ENRICH_QUEUE: dict[str, dict[str, Any]] = {}
+
+
 def parse_sold_text(text: str) -> int:
     if not text:
         return 0
-    s = text.lower().replace(",", ".").strip()
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(rb|k|jt|m)?", s)
+    s = re.sub(r"\s+", " ", text.lower()).strip()
+    # Tangkap format "10RB+ terjual", "1,5RB+ terjual", "500+ terjual", "100+ terjual"
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(rb|k|jt|m)?\s*\+?\s*(?:terjual|sold)", s)
+    if not m:
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*(rb|k|jt|m)\+?", s)
     if not m:
         return 0
-    val = float(m.group(1))
+    raw_num = m.group(1)
     unit = m.group(2) or ""
-    if unit in ("rb", "k"):
-        val *= 1000
-    elif unit in ("jt", "m"):
-        val *= 1000000
-    return int(val)
+    if unit:
+        val = float(raw_num.replace(",", "."))
+        if unit in ("rb", "k"):
+            val *= 1000
+        elif unit in ("jt", "m"):
+            val *= 1000000
+        return int(round(val))
+    digits = re.sub(r"[^\d]", "", raw_num)
+    return int(digits) if digits else 0
 
 
 def parse_price_text(text: str) -> int:
+    """Parse harga Indonesia: Rp35.000, Rp 35.000, rentang Rp35.000 - Rp55.000 (ambil terendah), Rp35rb / Rp35,5rb."""
     if not text:
         return 0
-    digits = re.sub(r"[^\d]", "", text)
-    return int(digits) if digits else 0
+    s = re.sub(r"\s+", " ", text).strip()
+    # Rentang harga: ambil bagian kiri/awal
+    if "-" in s:
+        left = s.split("-", 1)[0].strip()
+        if re.search(r"\d", left):
+            s = left
+
+    # Format singkatan: Rp35rb / Rp 35,5rb / Rp35k
+    m_rb = re.search(r"(?:rp\.?\s*)?(\d+(?:[.,]\d+)?)\s*(rb|k|jt|m)\b", s, flags=re.IGNORECASE)
+    if m_rb:
+        val = float(m_rb.group(1).replace(",", "."))
+        unit = m_rb.group(2).lower()
+        mult = 1000 if unit in ("rb", "k") else 1000000
+        res = int(round(val * mult))
+        return res if res >= 500 else 0
+
+    # Format Rupiah standar: Rp35.000 / Rp 125.500
+    m_rp = re.search(r"(?:rp\.?\s*)(\d{1,3}(?:[.,]\d{3})+|\d{3,8})", s, flags=re.IGNORECASE)
+    if m_rp:
+        digits = re.sub(r"[^\d]", "", m_rp.group(1))
+        val = int(digits) if digits else 0
+        return val if val >= 500 else 0
+
+    # Fallback angka murni bila string berasal dari elemen harga
+    m_num = re.search(r"\b(\d{1,3}(?:\.\d{3})+|\d{4,8})\b", s)
+    if m_num:
+        digits = re.sub(r"[^\d]", "", m_num.group(1))
+        val = int(digits) if digits else 0
+        return val if val >= 500 else 0
+    return 0
+
+
+def extract_valid_qa_approved_payload(content: str) -> dict[str, Any] | None:
+    """Validasi ketat [QA_APPROVED_PRODUCTS]: harus ada JSON valid dengan array approved_products non-kosong."""
+    if "[QA_APPROVED_PRODUCTS]" not in (content or "").upper():
+        return None
+    candidates: list[str] = []
+    fenced = re.search(r"```json\s*([\s\S]*?)```", content, flags=re.IGNORECASE)
+    if fenced and fenced.group(1):
+        candidates.append(fenced.group(1).strip())
+    tag_idx = content.upper().find("[QA_APPROVED_PRODUCTS]")
+    region = content[tag_idx:] if tag_idx >= 0 else content
+    b0 = region.find("{")
+    b1 = region.rfind("}")
+    if b0 >= 0 and b1 > b0:
+        candidates.append(region[b0 : b1 + 1])
+
+    for raw_j in candidates:
+        try:
+            parsed = json.loads(raw_j)
+            if isinstance(parsed, dict) and isinstance(parsed.get("approved_products"), list) and len(parsed["approved_products"]) > 0:
+                return parsed
+        except Exception:
+            continue
+    return None
 
 
 def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) -> list[dict[str, Any]]:
@@ -846,7 +911,7 @@ def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) 
     seen_ids: set[int] = set()
 
     for url, body in captured_responses:
-        if "api/v4/search/search_items" not in url or not body:
+        if ("search_items" not in url and "search_prefills" not in url) or not body:
             continue
 
         try:
@@ -854,8 +919,10 @@ def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) 
         except (json.JSONDecodeError, TypeError):
             continue
 
-        for entry in payload.get("items") or []:
+        for entry in payload.get("items") or (payload.get("data") or {}).get("items") or []:
             item = entry.get("item_basic") or entry.get("item_card_full") or entry
+            if not isinstance(item, dict):
+                continue
             item_id = item.get("itemid") or entry.get("itemid")
             shop_id = item.get("shopid") or entry.get("shopid")
             if not item_id or item_id in seen_ids:
@@ -863,24 +930,31 @@ def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) 
 
             seen_ids.add(item_id)
             raw_price = (
-                item.get("price")
+                item.get("price_min")
+                or item.get("price")
                 or (item.get("item_card_display_price") or {}).get("price")
                 or 0
             )
-            price_idr = int(raw_price / 100000) if raw_price and raw_price > 100000 else int(raw_price or 0)
+            price_idr = int(raw_price // 100000) if raw_price and int(raw_price) >= 100000 else int(raw_price or 0)
             name = (item.get("name") or item.get("display_name") or "").strip()
             slug = re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-")
             image_hash = item.get("image") or ""
             sold_obj = item.get("item_card_display_sold_count") or {}
-            hist_sold = item.get("historical_sold") or sold_obj.get("historical_sold_count") or 0
+            hist_sold = (
+                item.get("historical_sold")
+                or item.get("global_sold_count")
+                or sold_obj.get("historical_sold_count")
+                or item.get("sold")
+                or 0
+            )
             month_sold = item.get("sold") or sold_obj.get("monthly_sold_count") or 0
             rating_val = (item.get("item_rating") or {}).get("rating_star") or 0
 
             products.append({
-                "item_id": item_id,
-                "shop_id": shop_id,
+                "item_id": int(item_id),
+                "shop_id": int(shop_id or 0),
                 "name": name,
-                "price_idr": price_idr,
+                "price_idr": price_idr if price_idr >= 500 else 0,
                 "historical_sold": int(hist_sold or 0),
                 "monthly_sold": int(month_sold or 0),
                 "rating": round(float(rating_val or 0), 2),
@@ -888,6 +962,7 @@ def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) 
                 "is_official_shop": bool(item.get("is_official_shop", False)),
                 "product_url": f"https://shopee.co.id/{slug}-i.{shop_id}.{item_id}",
                 "thumbnail_url": f"https://down-id.img.susercontent.com/file/{image_hash}" if image_hash else "",
+                "_price_source": "API" if price_idr >= 500 else "",
             })
 
             if len(products) >= limit:
@@ -896,13 +971,69 @@ def parse_search_network(captured_responses: list[tuple[str, str]], limit: int) 
     return products
 
 
-async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
-    """Fallback & pelengkap dari DOM kartu produk Shopee jika API mengembalikan field kosong."""
-    raw_cards = await page.evaluate(
+async def extract_search_dom(page, limit: int) -> tuple[list[dict[str, Any]], str]:
+    """Fallback & pelengkap dari DOM kartu produk Shopee dengan ekstraksi harga aktif & terjual yang kuat."""
+    raw_res = await page.evaluate(
         """(maxCount) => {
             const links = Array.from(document.querySelectorAll('a[href*="-i."]'));
             const out = [];
             const seen = new Set();
+            let firstCardSample = '';
+
+            const BADGE_RE = /(diskon|cashback|voucher|min\\.?\\s*blj|off|gratis\\s*ongkir|hemat|potongan|koin|bonus)/i;
+
+            function isStrikethrough(el) {
+                let cur = el;
+                while (cur && cur !== document.body) {
+                    const tag = (cur.tagName || '').toLowerCase();
+                    if (tag === 'del' || tag === 's' || tag === 'strike') return true;
+                    const st = window.getComputedStyle(cur);
+                    if (st && ((st.textDecorationLine || '').includes('line-through') || (st.textDecoration || '').includes('line-through'))) {
+                        return true;
+                    }
+                    cur = cur.parentElement;
+                }
+                return false;
+            }
+
+            function extractActivePrice(card, nameText) {
+                // 1) Cari elemen yang memuat teks "Rp" diikuti angka (termasuk <span>Rp</span><span>35.000</span> dalam 1 parent)
+                const nodes = Array.from(card.querySelectorAll('div, span, p'));
+                const candidates = [];
+                for (const el of nodes) {
+                    if (isStrikethrough(el)) continue;
+                    const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                    if (!txt || txt.length > 42) continue;
+                    if (BADGE_RE.test(txt)) continue;
+                    if (nameText && txt === nameText) continue;
+                    if (/^rp\\.?\\s*\\d/i.test(txt)) {
+                        // Prioritaskan node terdalam (paling sedikit child) yang menggabungkan Rp + angka
+                        candidates.push({ txt, depth: el.querySelectorAll('*').length });
+                    }
+                }
+                if (candidates.length) {
+                    candidates.sort((a, b) => a.depth - b.depth);
+                    return candidates[0].txt;
+                }
+
+                // 2) Gabungkan baris berurutan pada card.innerText jika <span>Rp</span> dan <span>35.000</span> terpisah newline
+                const lines = (card.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
+                for (let i = 0; i < lines.length; i++) {
+                    const line = lines[i];
+                    if (BADGE_RE.test(line)) continue;
+                    if (/^rp\\.?$/i.test(line) && i + 1 < lines.length) {
+                        const nxt = lines[i + 1];
+                        if (/^\\d[\\d.,]*(?:\\s*(?:rb|k|jt))?/i.test(nxt) && !BADGE_RE.test(nxt)) {
+                            return 'Rp' + nxt;
+                        }
+                    }
+                    if (/^rp\\.?\\s*\\d/i.test(line)) {
+                        return line;
+                    }
+                }
+                return '';
+            }
+
             for (const a of links) {
                 const href = a.getAttribute('href') || '';
                 const m = href.match(/-i\\.(\\d+)\\.(\\d+)/);
@@ -912,7 +1043,11 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
                 if (seen.has(itemId)) continue;
                 seen.add(itemId);
 
-                const card = a.closest('li, [data-sqe="item"], .shopee-search-item-result__item') || a;
+                const card = a.closest('li, [data-sqe="item"], .shopee-search-item-result__item') || a.parentElement || a;
+                const fullNormText = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (!firstCardSample && fullNormText) {
+                    firstCardSample = fullNormText.slice(0, 400);
+                }
                 const textLines = (card.innerText || '')
                     .split('\\n')
                     .map(s => s.trim())
@@ -922,17 +1057,17 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
                 const imgAlt = img ? (img.getAttribute('alt') || '').trim() : '';
                 const imgSrc = img ? (img.getAttribute('src') || '') : '';
 
-                let priceText = '';
                 let soldText = '';
                 let ratingText = '';
                 let locationText = '';
                 let nameText = imgAlt;
 
-                for (const line of textLines) {
-                    if (!priceText && /^rp\\s*[\\d.,]+/i.test(line)) {
-                        priceText = line;
-                    } else if (!soldText && /terjual/i.test(line)) {
+                for (let i = 0; i < textLines.length; i++) {
+                    const line = textLines[i];
+                    if (!soldText && /terjual/i.test(line)) {
                         soldText = line;
+                    } else if (!soldText && /^\\d+(?:[.,]\\d+)?\\s*(?:rb|k|jt)\\+?$/i.test(line) && i + 1 < textLines.length && /terjual/i.test(textLines[i + 1])) {
+                        soldText = line + ' ' + textLines[i + 1];
                     } else if (!ratingText && /^[1-5][.,]\\d$/.test(line)) {
                         ratingText = line;
                     } else if (
@@ -941,6 +1076,10 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
                     ) {
                         locationText = line;
                     }
+                }
+                if (!soldText) {
+                    const sm = fullNormText.match(/\\d+(?:[.,]\\d+)?\\s*(?:rb|k|jt)?\\+?\\s*terjual/i);
+                    if (sm) soldText = sm[0];
                 }
 
                 if (!nameText || nameText.length < 6) {
@@ -954,6 +1093,7 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
                     nameText = candidateNames[0] || textLines[0] || '';
                 }
 
+                const priceText = extractActivePrice(card, nameText);
                 const cleanHref = href.startsWith('http') ? href.split('?')[0] : ('https://shopee.co.id' + href.split('?')[0]);
                 out.push({
                     item_id: itemId,
@@ -968,22 +1108,25 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
                 });
                 if (out.length >= maxCount) break;
             }
-            return out;
+            return { cards: out, firstCardSample };
         }""",
         limit * 2,
     )
+    raw_cards = (raw_res or {}).get("cards") or []
+    first_sample = str((raw_res or {}).get("firstCardSample") or "")
     parsed: list[dict[str, Any]] = []
-    for c in raw_cards or []:
+    for c in raw_cards:
         rating_str = str(c.get("rating_text") or "").replace(",", ".")
         try:
             rating_num = round(float(rating_str), 2) if rating_str else 0.0
         except ValueError:
             rating_num = 0.0
+        p_val = parse_price_text(c.get("price_text") or "")
         parsed.append({
-            "item_id": c["item_id"],
-            "shop_id": c["shop_id"],
+            "item_id": int(c["item_id"]),
+            "shop_id": int(c["shop_id"]),
             "name": (c.get("name") or "").strip(),
-            "price_idr": parse_price_text(c.get("price_text") or ""),
+            "price_idr": p_val,
             "historical_sold": parse_sold_text(c.get("sold_text") or ""),
             "monthly_sold": 0,
             "rating": rating_num,
@@ -991,8 +1134,9 @@ async def extract_search_dom(page, limit: int) -> list[dict[str, Any]]:
             "is_official_shop": False,
             "product_url": c.get("product_url") or f"https://shopee.co.id/product-i.{c['shop_id']}.{c['item_id']}",
             "thumbnail_url": c.get("thumbnail_url") or "",
+            "_price_source": "DOM" if p_val >= 500 else "",
         })
-    return parsed[:limit]
+    return parsed[:limit], first_sample
 
 
 def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id: int | None) -> dict[str, Any] | None:
@@ -1170,14 +1314,14 @@ async def run_stage1_discover(
     job_key = f"{kw_norm}::{task_id}"
     now_ts = time.time()
     if kw_norm in IN_FLIGHT_KEYWORDS:
-        print(f"[*] Lewati duplikat discover '{clean_kw}' (scraping untuk keyword ini sedang berjalan).")
+        print(f"[SKIP-DUP] Lewati discover '{clean_kw}' ({task_id}): sedang berjalan.")
         return {"skipped": True, "reason": "in_flight_duplicate", "keyword": clean_kw, "task_id": task_id}
     if (
-        (job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < 60)
-        or (kw_norm in RECENT_KEYWORD_COOLDOWN and (now_ts - RECENT_KEYWORD_COOLDOWN[kw_norm]) < 60)
+        (job_key in RECENT_DISCOVER_JOBS and (now_ts - RECENT_DISCOVER_JOBS[job_key]) < DISCOVER_COOLDOWN_SEC)
+        or (kw_norm in RECENT_KEYWORD_COOLDOWN and (now_ts - RECENT_KEYWORD_COOLDOWN[kw_norm]) < DISCOVER_COOLDOWN_SEC)
     ):
-        print(f"[*] Lewati duplikat discover '{clean_kw}' (cooldown 60 detik masih aktif).")
-        return {"skipped": True, "reason": "duplicate_within_60s", "keyword": clean_kw, "task_id": task_id}
+        print(f"[SKIP-DUP] Lewati discover '{clean_kw}' ({task_id}): cooldown 5 menit masih aktif.")
+        return {"skipped": True, "reason": "duplicate_within_300s", "keyword": clean_kw, "task_id": task_id}
     RECENT_DISCOVER_JOBS[job_key] = now_ts
     RECENT_KEYWORD_COOLDOWN[kw_norm] = now_ts
     IN_FLIGHT_KEYWORDS.add(kw_norm)
@@ -1187,9 +1331,10 @@ async def run_stage1_discover(
         target_url = f"https://shopee.co.id/search?keyword={quote_plus(clean_kw)}&sortBy=sales"
 
         dom_products: list[dict[str, Any]] = []
+        first_card_sample = ""
 
         async def search_action(page):
-            nonlocal dom_products
+            nonlocal dom_products, first_card_sample
             print(f"[RnD Scout] Mencari produk terlaris: '{clean_kw}' (Ruang: {task_id})")
             await inspect_and_wait_human_check(page)
 
@@ -1200,14 +1345,14 @@ async def run_stage1_discover(
                 await inspect_and_wait_human_check(page)
 
             await progressive_scroll_until_ready(page, max_products)
-            dom_products = await extract_search_dom(page, limit=max_products + 4)
+            dom_products, first_card_sample = await extract_search_dom(page, limit=max_products + 4)
 
         captured_responses: list[tuple[str, str]] = []
 
         async def on_response(resp):
             try:
                 u = resp.url or ""
-                if "api/v4/search/search_items" in u:
+                if "search_items" in u or "search_prefills" in u:
                     txt = await resp.text()
                     if txt:
                         captured_responses.append((u, txt))
@@ -1219,7 +1364,7 @@ async def run_stage1_discover(
 
         async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
             await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
-            api_products = parse_search_network(captured_responses, limit=max_products)
+            api_products = parse_search_network(captured_responses, limit=max_products + 8)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1228,8 +1373,13 @@ async def run_stage1_discover(
         return {"ok": False, "error": str(exc), "keyword": clean_kw, "task_id": task_id}
     finally:
         IN_FLIGHT_KEYWORDS.discard(kw_norm)
+        # Perbarui timestamp cooldown saat selesai agar 5 menit dihitung dari mulai maupun selesai
+        fin_ts = time.time()
+        RECENT_DISCOVER_JOBS[job_key] = fin_ts
+        RECENT_KEYWORD_COOLDOWN[kw_norm] = fin_ts
 
     dom_by_id = {p["item_id"]: p for p in dom_products}
+    api_by_id = {p["item_id"]: p for p in api_products}
     products: list[dict[str, Any]] = []
     added_ids: set[int] = set()
     if api_products:
@@ -1238,9 +1388,10 @@ async def run_stage1_discover(
             if d:
                 if not p["name"]:
                     p["name"] = d["name"]
-                if not p["price_idr"]:
+                if not p["price_idr"] and d.get("price_idr", 0) >= 500:
                     p["price_idr"] = d["price_idr"]
-                if not p["historical_sold"]:
+                    p["_price_source"] = "DOM"
+                if not p["historical_sold"] and d.get("historical_sold", 0) > 0:
                     p["historical_sold"] = d["historical_sold"]
                 if not p["rating"]:
                     p["rating"] = d["rating"]
@@ -1254,16 +1405,32 @@ async def run_stage1_discover(
                 products.append(p)
                 added_ids.add(p["item_id"])
 
-    # Lengkapi kekurangan dari extract_search_dom jika API mengembalikan kurang dari max_products
+    # Lengkapi kekurangan dari extract_search_dom & merge harga/terjual dari API bila cocok
     if len(products) < max_products and dom_products:
         for d in dom_products:
             if len(products) >= max_products:
                 break
+            a = api_by_id.get(d["item_id"])
+            if a:
+                if (not d.get("price_idr") or d["price_idr"] < 500) and a.get("price_idr", 0) >= 500:
+                    d["price_idr"] = a["price_idr"]
+                    d["_price_source"] = "API"
+                if a.get("historical_sold", 0) > d.get("historical_sold", 0):
+                    d["historical_sold"] = a["historical_sold"]
             if (d.get("name") or d.get("price_idr")) and d["item_id"] not in added_ids:
                 products.append(d)
                 added_ids.add(d["item_id"])
 
     products = products[:max_products]
+    api_priced = sum(1 for p in products if p.get("price_idr", 0) >= 500 and p.get("_price_source") == "API")
+    dom_priced = sum(1 for p in products if p.get("price_idr", 0) >= 500 and p.get("_price_source") == "DOM")
+    total_priced = api_priced + dom_priced
+    src_label = "API+DOM" if (api_priced and dom_priced) else ("API" if api_priced else ("DOM" if dom_priced else "NONE"))
+    print(f"[Shopee Scout] Harga terisi: {total_priced}/{len(products)} kandidat (sumber: {src_label})")
+    if total_priced == 0 and first_card_sample:
+        print(f"[Shopee Scout] [DIAG-CARD-0] {first_card_sample[:400]}")
+    for p in products:
+        p.pop("_price_source", None)
     products.sort(key=lambda x: x.get("historical_sold", 0), reverse=True)
 
     if not products:
@@ -1787,6 +1954,8 @@ async def supabase_queue_poller() -> None:
                     continue
 
                 content = str(row.get(content_col) or "")
+                sender_name = str(row.get(DETECTED_MESSAGE_SCHEMA.get("sender_col", "sender")) or "").strip()
+                sender_low = sender_name.lower()
                 task_id = row.get("task_id")
 
                 if "[RUN_SHOPEE_SCOUT]" in content:
@@ -1795,10 +1964,22 @@ async def supabase_queue_poller() -> None:
                         try:
                             STOP_REQUESTED = False
                             cmd = json.loads(json_match.group(0))
+                            kw_run = str(cmd.get("keyword") or "").strip()
                             raw_tid = cmd.get("task_id") if cmd.get("task_id") is not None else task_id
                             is_gen = (raw_tid is None) or (str(raw_tid).strip().lower() in ("", "general", "null"))
+                            origin_r = normalize_origin_room_task_id(raw_tid, preserve_general=is_gen)
+                            kw_n = re.sub(r"\s+", " ", kw_run.lower())
+                            jk = f"{kw_n}::{origin_r}"
+                            now_p = time.time()
+                            if (
+                                kw_n in IN_FLIGHT_KEYWORDS
+                                or (jk in RECENT_DISCOVER_JOBS and (now_p - RECENT_DISCOVER_JOBS[jk]) < DISCOVER_COOLDOWN_SEC)
+                                or (kw_n in RECENT_KEYWORD_COOLDOWN and (now_p - RECENT_KEYWORD_COOLDOWN[kw_n]) < DISCOVER_COOLDOWN_SEC)
+                            ):
+                                print(f"[SKIP-DUP] Konsumsi RUN_SHOPEE_SCOUT duplikat #{msg_id} ('{kw_run}', {origin_r}).")
+                                continue
                             await run_stage1_discover(
-                                keyword=cmd.get("keyword", ""),
+                                keyword=kw_run,
                                 max_products=int(cmd.get("limit", 20)),
                                 task_id=raw_tid,
                                 preserve_general_room=is_gen and str(task_id or "").strip().lower() in ("", "general"),
@@ -1809,25 +1990,53 @@ async def supabase_queue_poller() -> None:
                             print(f"[!] Error eksekusi RUN_SHOPEE_SCOUT: {exc}")
 
                 elif re.search(r"\[CEK-SHOPEE:\s*([^\]]+)\]", content, flags=re.IGNORECASE):
-                    # Abaikan jika pesan merupakan notifikasi error/hasil milik Scout sendiri
-                    if any(
-                        tag in content
-                        for tag in ("[SHOPEE_SCOUT_ERROR]", "[SHOPEE_CANDIDATES_READY]", "[SHOPEE_SCOUT_CANDIDATES]", "[HASIL-SHOPEE")
-                    ):
-                        continue
                     if msg_id in processed_cek_ids:
                         continue
                     processed_cek_ids.add(msg_id)
+
+                    # Hanya terima perintah ringkas berdiri sendiri dari RnD / Owner
+                    if sender_low not in ("rnd", "owner", "pak bos tias"):
+                        print(f"[SKIP-DUP] Abaikan [CEK-SHOPEE] #{msg_id} dari sender '{sender_name}' (bukan RnD/Owner).")
+                        continue
+                    stripped_c = content.strip()
+                    low_c = stripped_c.lower()
+                    if (
+                        len(stripped_c) > 160
+                        or any(
+                            tag in content
+                            for tag in ("[SHOPEE_SCOUT_ERROR]", "[SHOPEE_CANDIDATES_READY]", "[SHOPEE_SCOUT_CANDIDATES]", "[HASIL-SHOPEE")
+                        )
+                        or any(
+                            phrase in low_c
+                            for phrase in ("sudah", "tidak saya kirim ulang", "tolong jalankan", "jangan kirim")
+                        )
+                    ):
+                        print(f"[SKIP-DUP] Abaikan [CEK-SHOPEE] #{msg_id} (pesan panjang/kutipan/instruksi).")
+                        continue
+
+                    m_cek = re.match(r"^(?:\[[^\]]+\]\s*)*\[CEK-SHOPEE:\s*([^\]]+)\]", stripped_c, flags=re.IGNORECASE)
+                    if not m_cek:
+                        print(f"[SKIP-DUP] Abaikan [CEK-SHOPEE] #{msg_id} (tag tidak berdiri di awal pesan).")
+                        continue
 
                     msg_dt = parse_iso_utc(row_ts)
                     if msg_dt and msg_dt < startup_min_utc:
                         print(f"[*] [Startup Guard] Abaikan [CEK-SHOPEE] lama #{msg_id} (created_at={row_ts} > 5 menit sebelum worker aktif).")
                         continue
 
-                    m_cek = re.search(r"\[CEK-SHOPEE:\s*([^\]]+)\]", content, flags=re.IGNORECASE)
-                    kw_cek = (m_cek.group(1) if m_cek else "").strip().strip('"\'`')
+                    kw_cek = (m_cek.group(1) or "").strip().strip('"\'`')
                     if kw_cek:
                         origin_room = normalize_origin_room_task_id(task_id, preserve_general=True)
+                        kw_n = re.sub(r"\s+", " ", kw_cek.lower())
+                        jk = f"{kw_n}::{origin_room}"
+                        now_p = time.time()
+                        if (
+                            kw_n in IN_FLIGHT_KEYWORDS
+                            or (jk in RECENT_DISCOVER_JOBS and (now_p - RECENT_DISCOVER_JOBS[jk]) < DISCOVER_COOLDOWN_SEC)
+                            or (kw_n in RECENT_KEYWORD_COOLDOWN and (now_p - RECENT_KEYWORD_COOLDOWN[kw_n]) < DISCOVER_COOLDOWN_SEC)
+                        ):
+                            print(f"[SKIP-DUP] Konsumsi [CEK-SHOPEE: {kw_cek}] duplikat #{msg_id} ({origin_room}, cooldown 5 menit/sedang jalan).")
+                            continue
                         print(f"[+] [Auto-Scout Opsi A] Terdeteksi [CEK-SHOPEE: {kw_cek}] di ruang '{origin_room}' (pesan #{msg_id}).")
                         try:
                             STOP_REQUESTED = False
@@ -1843,22 +2052,43 @@ async def supabase_queue_poller() -> None:
                             print(f"[!] Error eksekusi CEK-SHOPEE: {exc}")
                             report_scout_error_to_room(kw_cek, origin_room, str(exc))
 
-                elif "[QA_APPROVED_PRODUCTS]" in content:
-                    json_match = re.search(r"\{.*\}", content, re.DOTALL)
-                    if json_match:
+                elif "[QA_APPROVED_PRODUCTS]" in content.upper():
+                    cmd = extract_valid_qa_approved_payload(content)
+                    if not cmd:
+                        print(f"[SKIP-DUP] Abaikan [QA_APPROVED_PRODUCTS] #{msg_id} tanpa payload JSON approved_products valid (tanpa cooldown).")
+                        continue
+                    approved = cmd.get("approved_products") or []
+                    qa_tid = str(cmd.get("task_id") or task_id or "").strip() or None
+                    q_key = qa_tid or f"msg-{msg_id}"
+                    if ACTIVE_JOB is not None:
+                        PENDING_QA_ENRICH_QUEUE[q_key] = {"approved": approved, "task_id": qa_tid, "msg_id": msg_id}
+                        print(f"[+] [QA-Queue] Worker sedang sibuk — antrekan [QA_APPROVED_PRODUCTS] #{msg_id} ({qa_tid}) agar tidak terlewat.")
+                    else:
                         try:
                             STOP_REQUESTED = False
-                            cmd = json.loads(json_match.group(0))
-                            approved = cmd.get("approved_products") or []
-                            if approved:
-                                await run_stage2_enrich_for_eksekusi(
-                                    approved_items=approved,
-                                    task_id=cmd.get("task_id") or task_id,
-                                )
+                            await run_stage2_enrich_for_eksekusi(
+                                approved_items=approved,
+                                task_id=qa_tid,
+                            )
                         except asyncio.CancelledError:
                             print("[!] QA_APPROVED_PRODUCTS dibatalkan oleh STOP_SEMUA_AGENT.")
                         except Exception as exc:
                             print(f"[!] Error eksekusi QA_APPROVED_PRODUCTS: {exc}")
+
+            # Kuras antrean pending [QA_APPROVED_PRODUCTS] segera setelah worker bebas
+            if PENDING_QA_ENRICH_QUEUE and ACTIVE_JOB is None and not STOP_REQUESTED:
+                next_key = next(iter(PENDING_QA_ENRICH_QUEUE))
+                qa_job = PENDING_QA_ENRICH_QUEUE.pop(next_key)
+                print(f"[+] [QA-Queue] Mengeksekusi antrean [QA_APPROVED_PRODUCTS] #{qa_job['msg_id']} ({qa_job['task_id']})...")
+                try:
+                    await run_stage2_enrich_for_eksekusi(
+                        approved_items=qa_job["approved"],
+                        task_id=qa_job["task_id"],
+                    )
+                except asyncio.CancelledError:
+                    print("[!] QA-Queue dibatalkan oleh STOP_SEMUA_AGENT.")
+                except Exception as exc:
+                    print(f"[!] Error eksekusi QA-Queue ({qa_job['task_id']}): {exc}")
 
         await asyncio.sleep(CONFIG["poll_interval_sec"])
 
