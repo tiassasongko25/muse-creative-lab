@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 17:31 WIB
+- **Terakhir diperbarui:** 2026-12-25 21:55 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Pola `Pre-Send Gate + Post-Click Handshake + Active Phase Guard` untuk Gemini Web & Google Flow (`flow_studio_scrapling.py`):**
+    1) **Pre-Send Gate (`wait_gemini_attachments_ready`):** Menunggu seluruh preview lampiran muncul tanpa spinner/loading progress dan tombol Send benar-benar enabled sebelum klik kirim (dengan baseline `before_resp_count` & `before_gen_count` diperbarui tepat sebelum klik).
+    2) **Post-Click Handshake 12 Detik (Anti Klik Angin) & 10 Detik (`Redo -> Try again`):** Memverifikasi dalam 12 detik (tiap 0.5 dtk) bahwa input kosong / `model-response` bertambah / tombol Stop aktif; bila diam, fokus ulang editor dan retry submit maks 2x. Hal yang sama diterapkan 10 detik pasca-klik `[data-test-id="regenerate-option"]` (`Try again`).
+    3) **Deteksi `TEXT_ONLY_RESPONSE` + Deep-DOM Guard:** Memperluas `classify_gemini_text_error` dengan `HIGH_DEMAND_LIMIT` dan `TEXT_ONLY_RESPONSE` (segera buka sesi baru & aktifkan chip `Images` tanpa menunggu 180 dtk), serta mempertahankan `is_gemini_actively_generating()` + kunci `generation_started = True` dan batas `STUCK_SPINNER` 75 detik.
+    4) **Pre-Submit Gate & Handshake Google Flow Langkah 4/5–5/5:** Cek anti-backdrop + handshake 15 detik pasca-klik `Start generation` (auto-klik ulang 1x bila tidak bereaksi), handshake 5 detik pasca-klik `Approve` (`aria-checked="true"` / tombol menghilang, retry 1x bila belum bereaksi), serta perluasan fast-fail cancel/error (`"was cancelled"`, `"couldn't generate"`, `"unable to generate"`).
   - **Upgrade Pengaman Anti-Potong Paksa `STUCK_SPINNER` (Deep-DOM Shadow Root, Flag `generation_started`, & Batas 75 Detik) di `flow_studio_scrapling.py` (`:8766`):**
     1) **Helper `is_gemini_actively_generating(page)`:** Evaluasi JS rekursif menembus seluruh `shadowRoot` pada `model-response` terakhir, mengembalikan `{ active: True, reason, height, deep_text }` bila terdeteksi kata kunci (`"nano banana"`, `"generating"`, `"creating"`, `"making"`, `"rendering"`, `"membuat"`, `"menghasilkan"`, `"loading image"` termasuk `aria-label`), elemen/tag/class progres (`generated-image`, `single-image`, `image-generation`, `loading-card`, `shimmer`, `placeholder`, `skeleton`, `<canvas>`/`<img>` >= 120x120), atau tinggi kontainer balasan terakhir `>= 180px`.
     2) **Flag `generation_started` & Batas 75 Detik:** Mereset `generation_started = False` & `start_ts = time.monotonic()` di awal setiap percobaan/Redo; begitu `active == True`, `generation_started` dikunci `True` (cetak log 1x dan **melarang** klik Stop sebelum timeout penuh 180 detik). `STUCK_SPINNER` kini hanya boleh terpicu di **detik ke-75** jika `generation_started == False`, cek ulang tetap `active == False`, dan tombol Stop masih aktif, lengkap dengan log diagnosa `height` + cuplikan `deep_text`.

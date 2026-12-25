@@ -1998,7 +1998,7 @@ async def is_gemini_actively_generating(page) -> dict[str, Any]:
 
 
 def classify_gemini_text_error(response_text: str) -> str:
-    """Klasifikasikan respons teks non-gambar Gemini Web ke REFUSAL_FILTER, TURN_LIMIT, atau TRANSIENT_ERROR."""
+    """Klasifikasikan respons teks non-gambar Gemini Web ke REFUSAL_FILTER, TURN_LIMIT, HIGH_DEMAND_LIMIT, TRANSIENT_ERROR, atau TEXT_ONLY_RESPONSE."""
     txt = (response_text or "").strip()
     if not txt:
         return "TRANSIENT_ERROR"
@@ -2008,6 +2008,12 @@ def classify_gemini_text_error(response_text: str) -> str:
         flags=re.IGNORECASE,
     ):
         return "TURN_LIMIT"
+    if re.search(
+        r"high\s+demand|experiencing\s+high\s+demand|too\s+many\s+requests|rate\s+limit|limit\s+reached",
+        txt,
+        flags=re.IGNORECASE,
+    ):
+        return "HIGH_DEMAND_LIMIT"
     if re.search(
         r"having\s+a\s+hard\s+time\s+fulfilling|can['’]?t\s+fulfill|unable\s+to\s+generate|can['’]?t\s+generate\s+images|against\s+my\s+guidelines|something\s+else\s+instead",
         txt,
@@ -2020,6 +2026,8 @@ def classify_gemini_text_error(response_text: str) -> str:
         flags=re.IGNORECASE,
     ):
         return "TRANSIENT_ERROR"
+    if len(txt) >= 15:
+        return "TEXT_ONLY_RESPONSE"
     return "TRANSIENT_ERROR"
 
 
@@ -2203,6 +2211,66 @@ async def human_move_and_click(page, locator) -> bool:
         return False
 
 
+async def wait_gemini_attachments_ready(page, expected_count: int, timeout: int = 25) -> bool:
+    """Pre-Send Gate: pastikan seluruh thumbnail lampiran selesai diproses (tanpa spinner) & tombol Send siap."""
+    if expected_count <= 0:
+        return True
+    deadline = time.monotonic() + max(5, int(timeout))
+    while time.monotonic() < deadline:
+        if STOP_REQUESTED:
+            return False
+        try:
+            st = await page.evaluate(
+                """(expCount) => {
+                    const composer = document.querySelector('input-area-v2, .input-area-container, rich-textarea')?.closest('form, .input-area-container, input-area-v2') || document.body;
+                    const busySpinners = composer.querySelectorAll(
+                        'mat-progress-spinner, [role="progressbar"], .uploading, [aria-busy="true"], .spinner'
+                    );
+                    let visibleSpinner = false;
+                    for (const sp of busySpinners) {
+                        const r = sp.getBoundingClientRect();
+                        const cs = window.getComputedStyle(sp);
+                        if (r.width > 2 && r.height > 2 && cs.display !== 'none' && cs.visibility !== 'hidden') {
+                            visibleSpinner = true;
+                            break;
+                        }
+                    }
+                    const thumbs = composer.querySelectorAll(
+                        'img[src*="blob:"], img[src*="data:"], img[src*="googleusercontent"], uploader-file-preview, [data-test-id*="file-preview"], .file-preview'
+                    );
+                    let visibleThumbs = 0;
+                    for (const t of thumbs) {
+                        const r = t.getBoundingClientRect();
+                        if (r.width > 8 && r.height > 8) visibleThumbs += 1;
+                    }
+                    const sendBtn = document.querySelector(
+                        'button[aria-label*="Send" i], button[aria-label*="Kirim" i], button.send-button'
+                    );
+                    const sendReady = Boolean(
+                        sendBtn &&
+                        !sendBtn.disabled &&
+                        sendBtn.getAttribute('aria-disabled') !== 'true' &&
+                        sendBtn.getBoundingClientRect().width > 4
+                    );
+                    return { visibleSpinner, visibleThumbs, sendReady };
+                }""",
+                expected_count,
+            )
+            if not st.get("visibleSpinner") and (
+                int(st.get("visibleThumbs", 0)) >= expected_count or st.get("sendReady")
+            ):
+                print(
+                    f"[+] [Pre-Send Gate] Lampiran siap ({st.get('visibleThumbs', 0)}/{expected_count} preview, "
+                    f"spinner=False, send_ready={st.get('sendReady')})."
+                )
+                return True
+        except Exception:
+            pass
+        await page.wait_for_timeout(500)
+    print(f"[*] [Pre-Send Gate] Timeout {timeout}d menunggu lampiran ({expected_count} file), melanjutkan dengan hati-hati...")
+    return False
+
+
 async def generate_image_on_gemini(
     page,
     prompt_text: str,
@@ -2259,7 +2327,18 @@ async def generate_image_on_gemini(
                     if menu_clicked:
                         print("[+] [Auto-Recovery] Menu 'Try again' (data-test-id=regenerate-option) berhasil diklik.")
 
-                await asyncio.sleep(1.5)
+                # Post-Click Handshake 10 detik untuk memastikan Try again benar-benar memulai regenerasi
+                started_regen = False
+                for _ in range(20):
+                    await page.wait_for_timeout(500)
+                    stop_now = await is_stop_active_deep(page)
+                    cur_imgs = await count_generated_images_deep(page)
+                    st_after_redo = await inspect_gemini_response_state_deep(page)
+                    txt_after_redo = str(st_after_redo.get("last_text") or "").strip()
+                    if stop_now or cur_imgs > before_gen_count or (txt_after_redo != before_last_txt):
+                        started_regen = True
+                        break
+
                 still_menu_open = False
                 if menu_opt is not None:
                     try:
@@ -2267,16 +2346,11 @@ async def generate_image_on_gemini(
                     except Exception:
                         still_menu_open = False
 
-                stop_now = await is_stop_active_deep(page)
-                st_after_redo = await inspect_gemini_response_state_deep(page)
-                txt_after_redo = str(st_after_redo.get("last_text") or "").strip()
-                started_regen = stop_now or (txt_after_redo != before_last_txt) or (menu_clicked and not still_menu_open)
-
                 if started_regen:
                     clicked_native_retry = True
                     print(
-                        f"[+] [Auto-Recovery] Regenerasi terverifikasi aktif (stop={stop_now}, "
-                        f"menu_closed={not still_menu_open}, text_changed={txt_after_redo != before_last_txt})."
+                        f"[+] [Auto-Recovery] Handshake 10d Redo -> Try again terverifikasi aktif "
+                        f"(stop={stop_now}, menu_closed={not still_menu_open}, text_changed={txt_after_redo != before_last_txt})."
                     )
                 else:
                     if still_menu_open:
@@ -2284,7 +2358,7 @@ async def generate_image_on_gemini(
                             await page.keyboard.press("Escape")
                         except Exception:
                             pass
-                    print(f"[*] Klik Redo -> Try again belum memicu regenerasi, lanjut kirim ulang di sesi baru...")
+                    print("[*] [Auto-Recovery] Menu Try again tertutup tanpa memulai regenerasi dalam 10 detik, lanjut kirim ulang di sesi baru...")
             else:
                 print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
 
@@ -2293,7 +2367,8 @@ async def generate_image_on_gemini(
         await asyncio.sleep(random.uniform(1.2, 2.0))
         images_chip_status = "skipped_retry2" if _skip_images_chip else await ensure_gemini_images_tool_active(page)
         if attach_files:
-            await upload_files_to_gemini(page, attach_files)
+            uploaded_cnt = await upload_files_to_gemini(page, attach_files)
+            await wait_gemini_attachments_ready(page, expected_count=max(1, uploaded_cnt), timeout=25)
 
         final_prompt = prompt_text.strip()
         if not final_prompt.lower().startswith("generate an image:"):
@@ -2330,15 +2405,66 @@ async def generate_image_on_gemini(
         await page.keyboard.press("Control+A")
         await page.keyboard.press("Backspace")
         await editor.fill(final_prompt)
-        # Jeda alami 0.6-1.2 detik setelah teks prompt dimasukkan sebelum klik Kirim
+        # Pre-Send Gate: tunggu tombol Send benar-benar enabled + jeda alami 0.6-1.2 detik
+        send_sel = 'button[aria-label*="Send" i]:visible, button[aria-label*="Kirim" i]:visible, button.send-button:visible'
+        send_btn = page.locator(send_sel).first
+        for _ in range(16):
+            if await send_btn.count() > 0:
+                d_attr = await send_btn.get_attribute("disabled")
+                ad_attr = await send_btn.get_attribute("aria-disabled")
+                if d_attr is None and ad_attr != "true":
+                    break
+            await page.wait_for_timeout(250)
         await asyncio.sleep(random.uniform(0.6, 1.2))
 
-        send_btn = page.locator('button[aria-label*="Send" i]:visible, button[aria-label*="Kirim" i]:visible, button.send-button:visible').first
-        if await send_btn.count() > 0:
-            if not await human_move_and_click(page, send_btn):
+        # Perbarui baseline tepat sebelum klik Send
+        before_gen_count = await count_generated_images_deep(page)
+        before_state = await inspect_gemini_response_state_deep(page)
+        before_resp_count = int(before_state.get("resp_count", 0))
+        before_action_count = int(before_state.get("action_count", 0))
+
+        # Post-Click Handshake 12 detik (anti "klik angin", maks 2x upaya submit)
+        handshake_ok = False
+        for submit_try in range(2):
+            send_btn = page.locator(send_sel).first
+            if await send_btn.count() > 0:
+                if not await human_move_and_click(page, send_btn):
+                    await page.keyboard.press("Enter")
+            else:
                 await page.keyboard.press("Enter")
-        else:
-            await page.keyboard.press("Enter")
+
+            for _ in range(24):
+                if STOP_REQUESTED:
+                    return False
+                await page.wait_for_timeout(500)
+                try:
+                    ed_txt = (await editor.inner_text() or "").strip()
+                except Exception:
+                    ed_txt = ""
+                stop_on = await is_stop_active_deep(page)
+                st_hs = await inspect_gemini_response_state_deep(page)
+                resp_now = int(st_hs.get("resp_count", 0))
+                imgs_now = await count_generated_images_deep(page)
+                if (len(ed_txt) == 0) or (resp_now > before_resp_count) or stop_on or (imgs_now > before_gen_count):
+                    handshake_ok = True
+                    break
+
+            if handshake_ok:
+                break
+            if submit_try == 0:
+                print("[!] [Gemini Web] Klik Send tidak memicu generate (klik angin) — mencoba submit ulang...")
+                try:
+                    await human_move_and_click(page, editor)
+                    await asyncio.sleep(0.3)
+                except Exception:
+                    pass
+
+        if not handshake_ok:
+            msg_err = f"Klik Send gagal memicu generate (klik angin 2x) untuk {label}."
+            LAST_GEMINI_ERROR.update({"category": "TRANSIENT_ERROR", "reason": msg_err, "snippet": ""})
+            print(f"[!] [Gemini Web] {msg_err}")
+            await save_ui_tree_snapshot(page, f"gemini_send_no_reaction_{label}")
+            return False
 
     # Pantau tiap 1 detik sampai <generated-image> bertambah ATAU respons selesai tanpa gambar
     print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
@@ -2445,8 +2571,28 @@ async def generate_image_on_gemini(
             print(f"[!] {error_snippet}")
             break
 
-    # Auto-Recovery Bertingkat (In-Place Redo -> Try again sebagai Tahap 1, lalu Crop/Fallback sebelum Smart Pause 120d)
+    # Auto-Recovery Bertingkat (TEXT_ONLY_RESPONSE -> sesi baru + chip Images, In-Place Redo -> Try again, lalu Crop/Fallback)
     if error_category:
+        if error_category == "TEXT_ONLY_RESPONSE" and _retry_attempt < 2:
+            next_attempt = _retry_attempt + 1
+            print(
+                f"[!] [Gemini Web] Respons hanya berupa teks tanpa gambar (TEXT_ONLY_RESPONSE). "
+                f"Membuka sesi baru & memastikan chip Images aktif (percobaan {next_attempt}/2)..."
+            )
+            await open_fresh_gemini_notebook_turn(page, f"TEXT_ONLY_RESPONSE retry {next_attempt}/2 {label}")
+            return await generate_image_on_gemini(
+                page,
+                prompt_text=prompt_text,
+                out_path=out_path,
+                label=label,
+                attach_files=attach_files,
+                _retry_attempt=next_attempt,
+                task_id=task_id,
+                _use_native_retry_click=False,
+                require_portrait_9_16=require_portrait_9_16,
+                notify_bridge_on_fail=notify_bridge_on_fail,
+                _skip_images_chip=False,
+            )
         is_first_refusal_redo = error_category == "REFUSAL_FILTER" and _retry_attempt == 0
         if is_stuck_spinner and _retry_attempt < 2:
             next_attempt = _retry_attempt + 1
@@ -2861,13 +3007,48 @@ async def _submit_flow_prompt(page, editor_selector: str, prompt_text: str, stag
         await save_flow_debug(page, f"{stage_label} gagal: Tombol 'Start generation' masih disabled.")
         return False
 
+    # Pre-Submit Gate: pastikan tidak ada backdrop & catat baseline panel kanan sebelum klik Start generation
+    backdrop = page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").first
+    if await backdrop.count() > 0 and await backdrop.is_visible():
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(400)
+
     try:
-        await submit_btn.click()
-        print(f"[+] [Google Flow] {stage_label}: Tombol 'Start generation' diklik.")
-        return True
-    except Exception as exc:
-        await save_flow_debug(page, f"{stage_label} gagal saat mengklik 'Start generation' ({exc}).")
-        return False
+        before_panel_len = await page.evaluate("() => String((document.body && document.body.innerText) || '').length")
+    except Exception:
+        before_panel_len = 0
+
+    for flow_try in range(2):
+        try:
+            await submit_btn.click(timeout=8000)
+            print(f"[+] [Google Flow] {stage_label}: Tombol 'Start generation' diklik (upaya {flow_try + 1}/2).")
+        except Exception as exc:
+            await save_flow_debug(page, f"{stage_label} gagal saat mengklik 'Start generation' ({exc}).")
+            return False
+
+        # Post-Click Handshake 15 detik: pastikan ProseMirror kosong ATAU panel kanan memunculkan turn/indikator baru
+        flow_hs_ok = False
+        for _ in range(30):
+            await page.wait_for_timeout(500)
+            try:
+                ed_now = (await editor.inner_text() or "").strip()
+            except Exception:
+                ed_now = ""
+            try:
+                panel_len_now = await page.evaluate("() => String((document.body && document.body.innerText) || '').length")
+            except Exception:
+                panel_len_now = before_panel_len
+            if len(ed_now) == 0 or abs(panel_len_now - before_panel_len) >= 25:
+                flow_hs_ok = True
+                break
+
+        if flow_hs_ok:
+            return True
+        if flow_try == 0:
+            print("[!] [Google Flow] Klik 'Start generation' tidak bereaksi — mencoba klik ulang...")
+
+    await save_flow_debug(page, f"{stage_label} gagal: Klik 'Start generation' tidak bereaksi setelah 2x percobaan.")
+    return False
 
 
 async def _probe_flow_video_via_filter_hover(page, before_videos: int) -> dict[str, Any] | None:
@@ -2938,8 +3119,12 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
     cancel_phrases = (
         "confirmation timed out",
         "generation was cancelled",
+        "was cancelled",
         "not enough credits",
         "insufficient credits",
+        "couldn't generate",
+        "could not generate",
+        "unable to generate",
     )
 
     try:
@@ -2997,15 +3182,39 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
         cancel_hit = next((p for p in cancel_phrases if p in body_tail), "")
         has_soft_cancel = cancel_hit or ("was cancelled" in body_tail)
 
-        # Auto-klik konfirmasi kredit 'Approve' (aman kredit — maksimal 1x per klip)
+        # Auto-klik konfirmasi kredit 'Approve' + Handshake 5 detik (aman kredit — maksimal 1x per klip)
         if not approved_credit_prompt and not has_soft_cancel:
             try:
                 approve_btn = page.locator(approve_sel).last
                 if await approve_btn.count() > 0 and await approve_btn.is_visible():
                     await page.wait_for_timeout(500)
-                    ok_app = await human_move_and_click(page, approve_btn)
-                    if not ok_app:
-                        await approve_btn.click(timeout=5000)
+                    for app_try in range(2):
+                        ok_app = await human_move_and_click(page, approve_btn)
+                        if not ok_app:
+                            await approve_btn.click(timeout=5000)
+
+                        # Verifikasi dalam 5 detik bahwa status berubah (aria-checked=true atau Approve hilang/disabled)
+                        app_confirmed = False
+                        for _ in range(10):
+                            await page.wait_for_timeout(500)
+                            try:
+                                if await approve_btn.count() == 0 or not await approve_btn.is_visible():
+                                    app_confirmed = True
+                                    break
+                                checked_attr = (await approve_btn.get_attribute("aria-checked") or "").lower()
+                                dis_attr = await approve_btn.get_attribute("disabled")
+                                adis_attr = (await approve_btn.get_attribute("aria-disabled") or "").lower()
+                                if checked_attr == "true" or dis_attr is not None or adis_attr == "true":
+                                    app_confirmed = True
+                                    break
+                            except Exception:
+                                app_confirmed = True
+                                break
+                        if app_confirmed:
+                            break
+                        if app_try == 0:
+                            print("[*] [Google Flow] Tombol 'Approve' belum bereaksi dalam 5 detik — mencoba klik ulang 1x...")
+
                     approved_credit_prompt = True
                     print(
                         "[+] [Google Flow] Langkah 5: Konfirmasi kredit Flow ('Approve') terdeteksi dan diklik otomatis (maks 1x per klip)."
