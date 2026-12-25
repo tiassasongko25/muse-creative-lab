@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import base64
 import ctypes
 import io
 import json
@@ -1051,6 +1052,187 @@ def inspect_and_download_tiktok_ytdlp(video_url: str, out_dir: Path) -> dict[str
         return None
 
 
+def _download_tiktok_via_tikwm_fallback(video_url: str, out_mp4_path: Path) -> dict[str, Any] | None:
+    """Fallback Mobile API (TikWM) untuk video TikTok Shop yang diblokir di web desktop."""
+    api_url = f"https://www.tikwm.com/api/?url={quote(video_url, safe='')}"
+    try:
+        req = Request(api_url, headers={"User-Agent": DESKTOP_UA, "Accept": "application/json"})
+        with urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+        payload = json.loads(raw) if raw.strip() else {}
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return None
+
+        mp4_url = str(data.get("play") or data.get("hdplay") or "").strip()
+        if not mp4_url:
+            return None
+        if mp4_url.startswith("/"):
+            mp4_url = f"https://www.tikwm.com{mp4_url}"
+
+        out_mp4_path.parent.mkdir(parents=True, exist_ok=True)
+        dl_req = Request(mp4_url, headers={"User-Agent": DESKTOP_UA, "Referer": "https://www.tikwm.com/"})
+        with urlopen(dl_req, timeout=30) as dl_resp:
+            video_bytes = dl_resp.read()
+
+        if not video_bytes or len(video_bytes) <= 50_000:
+            print(f"[*] [TikWM Fallback] File terlalu kecil ({len(video_bytes) if video_bytes else 0} bytes).")
+            return None
+
+        out_mp4_path.write_bytes(video_bytes)
+
+        # Validasi bisa dibuka cv2.VideoCapture
+        try:
+            import cv2  # type: ignore
+
+            cap = cv2.VideoCapture(str(out_mp4_path))
+            ok_open = bool(cap.isOpened())
+            cap.release()
+            if not ok_open:
+                out_mp4_path.unlink(missing_ok=True)
+                print("[*] [TikWM Fallback] File tidak valid untuk cv2.VideoCapture.")
+                return None
+        except Exception:
+            pass
+
+        views = int(data.get("play_count") or 0)
+        likes = int(data.get("digg_count") or 0)
+        duration = int(data.get("duration") or 0)
+        author_obj = data.get("author") if isinstance(data.get("author"), dict) else {}
+        author = str(author_obj.get("unique_id") or author_obj.get("nickname") or "").lstrip("@")
+        caption = str(data.get("title") or "").strip()[:500]
+        print(f"[+] [TikWM Fallback] Berhasil unduh MP4 ({len(video_bytes)} bytes) untuk {video_url[:70]}")
+        return {
+            "video_path": out_mp4_path,
+            "author": author,
+            "views_count": views,
+            "views_text": format_views_compact(views) if views else "",
+            "likes_count": likes,
+            "duration": duration,
+            "caption": caption,
+        }
+    except Exception as exc:
+        print(f"[*] [TikWM Fallback] Gagal untuk {video_url[:70]}: {exc}")
+        return None
+
+
+async def run_analyze_local_video(
+    filename: str,
+    video_base64: str,
+    keyword: str = "",
+    product_category: str = "general",
+    source_url: str = "",
+    is_gold: bool = True,
+) -> dict[str, Any]:
+    """Bedah video MP4 lokal (TikTok Shop / Reels / Shopee Video) -> contact sheet 3x3 -> Vision Analyzer -> Supabase."""
+    global ACTIVE_JOB, LAST_ACTIVITY_TS
+    if not video_base64 or not video_base64.strip():
+        return {"ok": False, "error": "video_base64 kosong."}
+
+    ts_slug = f"local-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    kw = (keyword or Path(filename or ts_slug).stem).strip()
+    cat = (product_category or "").strip().lower() or detect_product_category(kw)
+    ref_dir = CONFIG["references_root"] / ts_slug
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    mp4_path = ref_dir / "video.mp4"
+    grid_path = ref_dir / "ref_frames.png"
+    thumb_path = ref_dir / "thumb.jpg"
+
+    ACTIVE_JOB = {
+        "task_id": ts_slug,
+        "stage": "analyze_local_video",
+        "percent": 25,
+        "detail": f"Bedah Video Lokal: {kw}",
+    }
+    LAST_ACTIVITY_TS = time.time()
+
+    try:
+        b64_clean = video_base64.split(",", 1)[1] if "," in video_base64[:100] else video_base64
+        raw_bytes = base64.b64decode(b64_clean)
+        if len(raw_bytes) <= 20_000:
+            return {"ok": False, "error": "Ukuran file video terlalu kecil / tidak valid."}
+        mp4_path.write_bytes(raw_bytes)
+        print(f"[+] [Local Video] Tersimpan sementara: {mp4_path} ({len(raw_bytes)} bytes)")
+
+        grid_ok = await asyncio.to_thread(extract_9_frames_from_mp4, mp4_path, grid_path, thumb_path)
+        try:
+            mp4_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+        if not grid_ok:
+            return {"ok": False, "error": "Gagal mengekstrak 9 frame dari video lokal via cv2."}
+
+        ACTIVE_JOB["percent"] = 55
+        thumb_url = await asyncio.to_thread(upload_file_to_supabase_storage, thumb_path, f"references/{ts_slug}/thumb.jpg")
+        frames_url = await asyncio.to_thread(upload_file_to_supabase_storage, grid_path, f"references/{ts_slug}/ref_frames.png")
+
+        ACTIVE_JOB["percent"] = 75
+        analysis = await asyncio.to_thread(
+            call_flow_vision_analyzer,
+            grid_path,
+            kw,
+            cat,
+            f"Local Upload ({filename}): {kw}",
+            "Local MP4",
+        )
+
+        ref_record = {
+            "video_id": ts_slug,
+            "platform": "local_mp4",
+            "keyword": kw,
+            "product_category": cat,
+            "author": "local_upload",
+            "video_url": (source_url or "").strip(),
+            "views_count": 0,
+            "views_text": "Local MP4",
+            "likes_count": 0,
+            "duration": 15,
+            "caption": f"Video referensi lokal ({filename}): {kw}",
+            "thumb_url": thumb_url,
+            "contact_sheet_url": frames_url,
+            "local_dir": str(ref_dir),
+            "is_gold": bool(is_gold),
+            "visual_dna": analysis.get("visual_dna") or {},
+            "prompt_blueprint": analysis.get("prompt_blueprint") or {},
+            "anti_animation_cues": analysis.get("anti_animation_cues") or [],
+        }
+        (ref_dir / "visual_dna.json").write_text(json.dumps(ref_record, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        save_res = await asyncio.to_thread(
+            post_to_muse_bridge,
+            sender="TikTokScout",
+            recipient="Manager",
+            task_id="general",
+            event_type="SAVE_VIRAL_REFERENCE",
+            content=f"[SAVE_VIRAL_REFERENCE] {kw} ({ts_slug})",
+            action="save_viral_reference",
+            extra_payload={"reference": ref_record},
+            metadata={"reference": ref_record},
+        )
+
+        saved_id = (save_res.get("reference") or {}).get("id") if isinstance(save_res, dict) else None
+        if is_gold and saved_id:
+            await asyncio.to_thread(
+                post_to_muse_bridge,
+                sender="Owner",
+                recipient="Manager",
+                task_id="general",
+                event_type="TOGGLE_GOLD_REFERENCE",
+                content=f"[TOGGLE_GOLD] {ts_slug}",
+                action="toggle_gold_reference",
+                extra_payload={"id": saved_id, "is_gold": True},
+            )
+
+        return {"ok": True, "video_id": ts_slug, "reference": ref_record, "vision_ok": bool(analysis.get("ok"))}
+    except Exception as exc:
+        print(f"[!] [Local Video] Error: {exc}\n{traceback.format_exc()}")
+        return {"ok": False, "error": str(exc)}
+    finally:
+        ACTIVE_JOB = None
+        LAST_ACTIVITY_TS = time.time()
+
+
 async def _dismiss_tiktok_guest_login_modal(page) -> None:
     """Tutup otomatis popup 'Log in' pada mode tamu TikTok tanpa meminta login akun."""
     close_sels = (
@@ -1183,13 +1365,13 @@ async def run_discover_trend(
                     )
                     probed_list.append(meta)
 
-            # Filter durasi 6-60 detik, sortir berdasarkan views_count tertinggi
+            # Filter durasi 6-60 detik, sortir berdasarkan views_count tertinggi (JANGAN potong [:limit] sebelum ekstraksi agar bisa auto-geser bila video terkunci)
             filtered = [c for c in probed_list if (c.get("duration", 15) == 0 or 6 <= c.get("duration", 15) <= 60)]
             if not filtered:
                 filtered = probed_list
             filtered.sort(key=lambda x: int(x.get("views_count") or 0), reverse=True)
-            candidates = filtered[:limit]
-            print(f"[TikTok Scout] Terkurasi {len(candidates)} video paling viral (No-Login) dari {len(probed_list)} kandidat untuk '{kw}'.")
+            candidates = filtered
+            print(f"[TikTok Scout] Siap memproses {len(candidates)} kandidat berurutan (target {limit} video sukses) untuk '{kw}'.")
 
         if not candidates:
             post_to_muse_bridge(
@@ -1207,21 +1389,21 @@ async def run_discover_trend(
 
         slug_kw = sanitize_slug(kw or cat)
         for idx, cand in enumerate(candidates, start=1):
-            if STOP_REQUESTED:
+            if STOP_REQUESTED or len(saved_refs) >= limit:
                 break
             vid_id = cand["video_id"]
             ACTIVE_JOB = {
                 "task_id": origin_tid,
                 "stage": "extract_and_analyze",
-                "percent": 30 + int((idx / max(1, len(candidates))) * 60),
-                "detail": f"Unduh & Bedah {idx}/{len(candidates)}: @{cand.get('author')} ({cand.get('views_text')})",
+                "percent": 30 + int((len(saved_refs) / max(1, limit)) * 60),
+                "detail": f"Unduh & Bedah ({len(saved_refs) + 1}/{limit}): @{cand.get('author')} ({cand.get('views_text')})",
             }
             ref_dir = CONFIG["references_root"] / slug_kw / vid_id
             ref_dir.mkdir(parents=True, exist_ok=True)
             grid_path = ref_dir / "ref_frames.png"
             thumb_path = ref_dir / "thumb.jpg"
 
-            print(f"[TikTok Scout] ({idx}/{len(candidates)}) Mengunduh via yt-dlp: {cand['video_url']} ({cand['views_text']} views)...")
+            print(f"[TikTok Scout] (Kandidat {idx}/{len(candidates)}, target {len(saved_refs) + 1}/{limit}) Mengunduh via yt-dlp: {cand['video_url']} ({cand['views_text']} views)...")
             dl_info = None
             try:
                 dl_info = await asyncio.wait_for(
@@ -1245,9 +1427,24 @@ async def run_discover_trend(
                 except Exception:
                     pass
 
-            # Fallback opsional Chrome Guest Mode HANYA jika yt-dlp gagal mengunduh MP4
+            # Fallback 1: Mobile API (TikWM) untuk video TikTok Shop yang diblokir di desktop
             if not grid_ok:
-                print(f"[*] [Fallback Guest] yt-dlp tidak menghasilkan MP4 untuk {vid_id}, mencoba screenshot <video> mode tamu...")
+                print(f"[*] [TikWM Fallback] yt-dlp gagal untuk {vid_id}, mencoba Mobile API tikwm.com...")
+                tikwm_mp4 = ref_dir / "_tikwm_video.mp4"
+                tw_info = await asyncio.to_thread(_download_tiktok_via_tikwm_fallback, cand["video_url"], tikwm_mp4)
+                if tw_info and tw_info.get("video_path") and Path(tw_info["video_path"]).exists():
+                    for k in ("author", "views_count", "views_text", "likes_count", "duration", "caption"):
+                        if tw_info.get(k) and not cand.get(k):
+                            cand[k] = tw_info[k]
+                    grid_ok = extract_9_frames_from_mp4(Path(tw_info["video_path"]), grid_path, thumb_path)
+                    try:
+                        Path(tw_info["video_path"]).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+            # Fallback 2: Chrome Guest Mode HANYA jika yt-dlp & TikWM gagal menghasilkan MP4
+            if not grid_ok:
+                print(f"[*] [Fallback Guest] yt-dlp & TikWM tidak menghasilkan MP4 untuk {vid_id}, mencoba screenshot <video> mode tamu...")
                 pw = browser = None
                 try:
                     cdp_url = ensure_tiktok_chrome_running()
@@ -1652,6 +1849,31 @@ async def run_daemon() -> None:
                 if BATCH_QUEUE is not None:
                     main_loop.call_soon_threadsafe(BATCH_QUEUE.put_nowait, item)
                 self._send_json(202, {"ok": True, "queued": True, "keyword": kw, "task_id": item["task_id"]})
+            elif route == "/analyze-local-video":
+                STOP_REQUESTED = False
+                LAST_ACTIVITY_TS = time.time()
+                v_b64 = str(body.get("video_base64") or "").strip()
+                if not v_b64:
+                    self._send_json(400, {"ok": False, "error": "video_base64 wajib diisi"})
+                    return
+                fut = asyncio.run_coroutine_threadsafe(
+                    run_analyze_local_video(
+                        filename=str(body.get("filename") or "local.mp4"),
+                        video_base64=v_b64,
+                        keyword=str(body.get("keyword") or ""),
+                        product_category=str(body.get("product_category") or "general"),
+                        source_url=str(body.get("source_url") or ""),
+                        is_gold=bool(body.get("is_gold", True)),
+                    ),
+                    main_loop,
+                )
+                ACTIVE_FUTURES.add(fut)
+                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
+                try:
+                    res = fut.result(timeout=240)
+                    self._send_json(200 if res.get("ok") else 500, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
             elif route == "/batch-scout":
                 STOP_REQUESTED = False
                 LAST_ACTIVITY_TS = time.time()

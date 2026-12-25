@@ -1911,3 +1911,49 @@ export async function deleteViralReference(id) {
     return { ok: false, error: "Gagal menghapus referensi." };
   }
 }
+
+export async function uploadLocalReferenceVideo({
+  file,
+  keyword = "",
+  productCategory = "fashion",
+  sourceUrl = "",
+  isGold = true,
+}) {
+  if (!file) {
+    return { ok: false, error: "Pilih file video MP4/MOV terlebih dahulu." };
+  }
+  if (file.size > 60 * 1024 * 1024) {
+    return { ok: false, error: "Ukuran file video maksimal 60 MB." };
+  }
+  try {
+    const base64Data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Gagal membaca file video."));
+      reader.readAsDataURL(file);
+    });
+    const res = await fetch(`${LOCAL_TIKTOK_URL}/analyze-local-video`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: file.name || "local.mp4",
+        video_base64: base64Data,
+        keyword: String(keyword || "").trim(),
+        product_category: productCategory || "general",
+        source_url: String(sourceUrl || "").trim(),
+        is_gold: Boolean(isGold),
+      }),
+      signal: AbortSignal.timeout(240000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, ...data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || "Worker TikTok Scout (:8768) offline. Pastikan start-background-studio.vbs aktif.",
+    };
+  }
+}

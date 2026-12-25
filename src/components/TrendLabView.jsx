@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Sparkles,
   Image as ImageIcon,
+  Upload,
 } from "lucide-react";
 import {
   LOCAL_TIKTOK_URL,
@@ -22,6 +23,7 @@ import {
   toggleGoldReference,
   deleteViralReference,
   controlWorkerBrowser,
+  uploadLocalReferenceVideo,
 } from "../lib/bridge";
 
 const CATEGORIES = [
@@ -54,6 +56,13 @@ export default function TrendLabView({
   const [maxVideos, setMaxVideos] = useState(2);
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [manualUrlsText, setManualUrlsText] = useState("");
+  const [showLocalUpload, setShowLocalUpload] = useState(false);
+  const [localFile, setLocalFile] = useState(null);
+  const [localKeyword, setLocalKeyword] = useState("");
+  const [localCategory, setLocalCategory] = useState("fashion");
+  const [localSourceUrl, setLocalSourceUrl] = useState("");
+  const [localIsGold, setLocalIsGold] = useState(true);
+  const [localBusy, setLocalBusy] = useState(false);
   const [scoutBusy, setScoutBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
@@ -150,6 +159,39 @@ export default function TrendLabView({
       }
     } finally {
       setBatchBusy(false);
+    }
+  }
+
+  async function handleLocalVideoUpload(e) {
+    e.preventDefault();
+    if (!localFile) {
+      setFeedback({ ok: false, text: "Pilih file video .mp4 / .mov terlebih dahulu." });
+      return;
+    }
+    setLocalBusy(true);
+    setFeedback({ ok: true, text: `Mengunggah & membedah "${localFile.name}" via Vision Analyzer (:8766)... (30-60 detik)` });
+    try {
+      const res = await uploadLocalReferenceVideo({
+        file: localFile,
+        keyword: localKeyword.trim() || localFile.name.replace(/\.[^.]+$/, ""),
+        productCategory: localCategory,
+        sourceUrl: localSourceUrl.trim(),
+        isGold: localIsGold,
+      });
+      if (res.ok) {
+        setFeedback({
+          ok: true,
+          text: `Video lokal "${localFile.name}" berhasil dibedah & disimpan ke Bank Memori${localIsGold ? " sebagai ⭐ Gold Reference" : ""}!`,
+        });
+        setLocalFile(null);
+        setLocalKeyword("");
+        setLocalSourceUrl("");
+        await loadRefs();
+      } else {
+        setFeedback({ ok: false, text: res.error || "Gagal membedah video lokal." });
+      }
+    } finally {
+      setLocalBusy(false);
     }
   }
 
@@ -334,7 +376,7 @@ export default function TrendLabView({
             </div>
 
             {/* Lipatan opsional tempel URL TikTok manual */}
-            <div>
+            <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
                 onClick={() => setShowManualUrl((v) => !v)}
@@ -343,17 +385,88 @@ export default function TrendLabView({
                 {showManualUrl ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                 <span>Atau tempel URL TikTok manual (jika ada)</span>
               </button>
-              {showManualUrl && (
-                <textarea
-                  rows={2}
-                  value={manualUrlsText}
-                  onChange={(e) => setManualUrlsText(e.target.value)}
-                  placeholder="https://www.tiktok.com/@creator/video/7400000000000000000 (1 URL per baris)"
-                  className="mt-2 w-full rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] p-2.5 text-xs text-[#1A1917] placeholder:text-[#7A756C] focus:border-[#1E6B52] focus:bg-white focus:outline-none"
-                />
-              )}
+              <button
+                type="button"
+                onClick={() => setShowLocalUpload((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E6B52] hover:underline"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Upload Video MP4 Lokal (TikTok Shop / Reels / Shopee Video)</span>
+              </button>
             </div>
+            {showManualUrl && (
+              <textarea
+                rows={2}
+                value={manualUrlsText}
+                onChange={(e) => setManualUrlsText(e.target.value)}
+                placeholder="https://www.tiktok.com/@creator/video/7400000000000000000 (1 URL per baris)"
+                className="mt-2 w-full rounded-lg border border-[#E4E1DA] bg-[#F7F6F2] p-2.5 text-xs text-[#1A1917] placeholder:text-[#7A756C] focus:border-[#1E6B52] focus:bg-white focus:outline-none"
+              />
+            )}
           </form>
+
+          {showLocalUpload && (
+            <form
+              onSubmit={handleLocalVideoUpload}
+              className="mt-3 space-y-2.5 rounded-lg border border-[#C3DFD2] bg-[#F4FAF7] p-3.5"
+            >
+              <div className="text-xs font-bold text-[#16533F]">
+                Upload Video MP4 Lokal (TikTok Shop / Reels / Shopee Video)
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  type="file"
+                  accept=".mp4,.mov,video/mp4,video/quicktime"
+                  onChange={(e) => setLocalFile(e.target.files?.[0] || null)}
+                  className="min-h-9 rounded-lg border border-[#C3DFD2] bg-white px-2.5 py-1.5 text-xs text-[#1A1917] sm:col-span-4"
+                />
+                <input
+                  type="text"
+                  value={localKeyword}
+                  onChange={(e) => setLocalKeyword(e.target.value)}
+                  placeholder="Keyword / catatan produk (mis: tas selempang pria)"
+                  className="min-h-9 rounded-lg border border-[#C3DFD2] bg-white px-3 text-xs text-[#1A1917] focus:border-[#1E6B52] focus:outline-none sm:col-span-4"
+                />
+                <select
+                  value={localCategory}
+                  onChange={(e) => setLocalCategory(e.target.value)}
+                  className="min-h-9 rounded-lg border border-[#C3DFD2] bg-white px-2.5 text-xs text-[#1A1917] sm:col-span-2"
+                >
+                  {CATEGORIES.filter((c) => c.id !== "all").map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  disabled={localBusy || !localFile}
+                  className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-[#1E6B52] px-3 text-xs font-bold text-white hover:bg-[#16533F] disabled:opacity-50 sm:col-span-2"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{localBusy ? "Membedah..." : "Bedah Video Lokal"}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <input
+                  type="url"
+                  value={localSourceUrl}
+                  onChange={(e) => setLocalSourceUrl(e.target.value)}
+                  placeholder="Link sumber opsional (TikTok Shop / Reels / Shopee)"
+                  className="min-h-8 flex-1 rounded-md border border-[#C3DFD2] bg-white px-2.5 text-xs text-[#1A1917] focus:border-[#1E6B52] focus:outline-none"
+                />
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#78350F]">
+                  <input
+                    type="checkbox"
+                    checked={localIsGold}
+                    onChange={(e) => setLocalIsGold(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[#D97706] accent-[#D97706]"
+                  />
+                  <span>Langsung jadikan ⭐ Gold Reference</span>
+                </label>
+              </div>
+            </form>
+          )}
 
           {feedback && (
             <div

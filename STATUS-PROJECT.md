@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-24 22:27 WIB
+- **Terakhir diperbarui:** 2026-12-25 10:41 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,7 +84,14 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-24)
+### Perubahan Terbaru (2026-12-25)
+- **Diubah/Dibuat:**
+  - **Dukungan Video TikTok Shop (Fallback Mobile API TikWM + Auto-Geser Kandidat) & Upload Video MP4 Lokal (`tiktok_scout_scrapling.py`, `src/lib/bridge.js`, `src/components/TrendLabView.jsx`):**
+    1) **Fallback Mobile API TikWM & Auto-Geser Kandidat (`tiktok_scout_scrapling.py`):** Menambahkan `_download_tiktok_via_tikwm_fallback()` (`https://www.tikwm.com/api/?url=...`, timeout 15 dtk, validasi > 50 KB + `cv2.VideoCapture`) yang dipanggil otomatis setiap kali `yt-dlp` gagal mengunduh video TikTok Shop sebelum fallback Chrome Guest Mode. Loop kandidat `/discover-trend` tidak lagi memotong `[:max_videos]` di awal sehingga otomatis bergeser ke kandidat berikutnya sampai target `max_videos` berhasil diekstrak.
+    2) **Endpoint Upload Video Lokal (`POST :8768/analyze-local-video`):** Menambahkan `run_analyze_local_video()` untuk membedah video MP4/MOV lokal (simpan sementara `G:\My Drive\Muse-Creative-Lab\References\local-<timestamp>\video.mp4`, ekstrak `thumb.jpg` & contact sheet 3x3 `ref_frames.png` via `cv2`, upload Supabase Storage, bedah lewat `:8766/analyze-reference-frames`, simpan ke `public.viral_prompt_references` + opsional `is_gold`).
+    3) **UI Upload MP4 Lokal (`src/lib/bridge.js`, `src/components/TrendLabView.jsx`):** Menambahkan helper `uploadLocalReferenceVideo()` dan lipatan **Upload Video MP4 Lokal (TikTok Shop / Reels / Shopee Video)** lengkap dengan file input `.mp4/.mov`, keyword, kategori, link sumber opsional, checkbox **Langsung jadikan ⭐ Gold Reference**, tombol **Bedah Video Lokal**, dan auto-refresh Bank Referensi.
+
+### Perubahan Sebelumnya (2026-12-24)
 - **Diubah/Dibuat:**
   - **TikTok Scout 100% No-Login / Guest Mode + `yt-dlp` (`tiktok_scout_scrapling.py`):**
     1) Memasang `yt-dlp` (`2026.12.12`) di `.venv` dan menambahkan `inspect_and_download_tiktok_ytdlp()` + `_probe_tiktok_metadata_ytdlp_sync()` untuk menarik metadata publik tanpa login (`view_count`, `like_count`, `duration`, `uploader`, `description`, `thumbnail`) sekaligus mengunduh `video.mp4` langsung untuk ekstraksi 9-frame contact sheet (`ref_frames.png` + `thumb.jpg`) via `cv2`.
