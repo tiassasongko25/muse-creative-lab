@@ -344,6 +344,150 @@ def close_agent_chrome(role: str, reason: str = "idle") -> None:
 # ==============================================================================
 # WAKE AGENT VIA CDP + LIVE SCREENSHOT
 # ==============================================================================
+_CHAT_INPUT_SELECTORS = (
+    'textarea[placeholder*="Message" i]:visible',
+    'div[contenteditable="true"][aria-placeholder*="Message" i]:visible',
+    'div[contenteditable="true"][data-placeholder*="Message" i]:visible',
+    'textarea:visible',
+    'div[contenteditable="true"][role="textbox"]:visible',
+    'div[contenteditable="true"]:visible',
+    '[role="textbox"]:visible',
+)
+
+_MAIN_CHAT_SELECTORS = (
+    'button:has-text("Main chat"):visible',
+    'a:has-text("Main chat"):visible',
+    '[role="button"]:has-text("Main chat"):visible',
+    '[role="listitem"]:has-text("Main chat"):visible',
+    'div:text-is("Main chat"):visible',
+    'span:text-is("Main chat"):visible',
+)
+
+_SEND_BTN_SELECTOR = (
+    'button[type="submit"]:visible, button[aria-label*="Send" i]:visible, '
+    'button[aria-label*="Kirim" i]:visible'
+)
+
+
+def _extract_verify_marker(prompt_text: str) -> str:
+    """Ambil penanda unik dari prompt wake (prioritas 'nomor <id>') untuk verifikasi DOM."""
+    m = re.search(r"nomor\s+\d+", prompt_text, flags=re.IGNORECASE)
+    if m:
+        return m.group(0).strip()
+    cleaned = re.sub(r"\s+", " ", (prompt_text or "").strip())
+    return cleaned[:40] if len(cleaned) > 40 else cleaned
+
+
+async def _find_ready_editor(page: Any) -> Any:
+    """Cari kotak input chat Muse yang sudah visible dan enabled."""
+    for sel in _CHAT_INPUT_SELECTORS:
+        try:
+            loc = page.locator(sel).last
+            if await loc.count() > 0 and await loc.is_visible():
+                try:
+                    if not await loc.is_enabled():
+                        continue
+                except Exception:
+                    pass
+                return loc
+        except Exception:
+            continue
+    return None
+
+
+async def _ensure_main_chat_active(page: Any, role: str) -> bool:
+    """Pastikan fokus berada di 'Main chat' (klik item 'Main chat' di sidebar kiri bila tersedia)."""
+    for sel in _MAIN_CHAT_SELECTORS:
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() > 0 and await loc.is_visible():
+                await loc.click(timeout=3000)
+                await page.wait_for_timeout(400)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _is_agent_connected_in_dom(page: Any) -> bool:
+    """Cek apakah indikator status 'Connected' muncul pada halaman Muse (bukan Disconnected)."""
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const txt = (document.body && document.body.innerText) ? document.body.innerText : "";
+                    return /\\bconnected\\b/i.test(txt) && !/\\bdisconnected\\b/i.test(txt);
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _count_marker_in_chat_dom(page: Any, marker: str) -> int:
+    """Hitung jumlah kemunculan marker di DOM chat (mengecualikan elemen input/textarea/contenteditable)."""
+    if not marker:
+        return 0
+    try:
+        return int(
+            await page.evaluate(
+                """(targetRaw) => {
+                    const target = (targetRaw || "").toLowerCase();
+                    if (!target || !document.body) return 0;
+                    const inputEls = new Set(
+                        Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+                    );
+                    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                    let chatText = "";
+                    let node;
+                    while ((node = walker.nextNode())) {
+                        let p = node.parentElement;
+                        let insideInput = false;
+                        while (p) {
+                            if (inputEls.has(p)) {
+                                insideInput = true;
+                                break;
+                            }
+                            p = p.parentElement;
+                        }
+                        if (!insideInput && node.nodeValue) {
+                            chatText += node.nodeValue + "\\n";
+                        }
+                    }
+                    const lowerChat = chatText.toLowerCase();
+                    let count = 0;
+                    let idx = 0;
+                    while ((idx = lowerChat.indexOf(target, idx)) !== -1) {
+                        count++;
+                        idx += target.length;
+                    }
+                    return count;
+                }""",
+                marker,
+            )
+        )
+    except Exception:
+        return 0
+
+
+async def _read_editor_value(editor: Any) -> str:
+    """Baca teks saat ini di dalam kotak input chat (kosong = '' bila pesan sudah terkirim)."""
+    try:
+        val = await editor.evaluate(
+            """(el) => {
+                if (!el) return "";
+                const tag = (el.tagName || "").toUpperCase();
+                if (tag === "TEXTAREA" || tag === "INPUT") {
+                    return (el.value || "").trim();
+                }
+                return (el.innerText || el.textContent || "").trim();
+            }"""
+        )
+        return str(val or "").strip()
+    except Exception:
+        return ""
+
+
 async def wake_agent(
     role: str,
     reason: str = "bridge_message",
@@ -356,23 +500,31 @@ async def wake_agent(
         AGENT_LOCKS[role] = asyncio.Lock()
 
     final_prompt = re.sub(r"[\[\]]", "", (prompt_text or WAKE_PROMPT_NATURAL).strip()) or WAKE_PROMPT_NATURAL
+    verify_marker = _extract_verify_marker(final_prompt)
 
     async with AGENT_LOCKS[role]:
         st = AGENT_STATE[role]
         prev_status = st["status"]
+        port = int(st["cdp_port"])
+        is_cold_start = (prev_status == "idle") or (not is_port_open("127.0.0.1", port))
         use_headless = False if prev_status == "visible_manual" else CONFIG["headless_default"]
         st["status"] = "waking"
         st["last_error"] = ""
-        emit_log(f"Membangunkan {role} ({reason})...", role=role)
+        emit_log(
+            f"Membangunkan {role} ({reason}, {'cold-start' if is_cold_start else 'warm'})...",
+            role=role,
+        )
 
         try:
             cdp_url = launch_agent_chrome(role, headless=use_headless)
             sent_ok = False
             needs_login = False
+            editor_found = False
+            dom_verify_failed = False
 
             async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
                 async def wake_action(page):
-                    nonlocal sent_ok, needs_login
+                    nonlocal sent_ok, needs_login, editor_found, dom_verify_failed
                     try:
                         await page.wait_for_load_state("domcontentloaded", timeout=15000)
                     except Exception:
@@ -384,27 +536,18 @@ async def wake_agent(
                         needs_login = True
                         return
 
-                    input_selectors = (
-                        'textarea:visible',
-                        'div[contenteditable="true"][role="textbox"]:visible',
-                        'div[contenteditable="true"]:visible',
-                        '[role="textbox"]:visible',
-                    )
+                    # 1. Cold-Start Guard: tunggu kotak input visible & enabled
+                    wait_editor_deadline = time.time() + (15.0 if is_cold_start else 8.0)
                     editor = None
-                    for sel in input_selectors:
-                        loc = page.locator(sel).last
-                        if await loc.count() > 0:
-                            editor = loc
+                    while time.time() < wait_editor_deadline:
+                        cur_url = (page.url or "").lower()
+                        if any(k in cur_url for k in ("accounts.google.com", "/login", "/signin", "auth.")):
+                            needs_login = True
+                            return
+                        editor = await _find_ready_editor(page)
+                        if editor is not None:
                             break
-
-                    if editor is None:
-                        # Tunggu 3 detik lagi barangkali SPA Muse masih hydrate
-                        await page.wait_for_timeout(3000)
-                        for sel in input_selectors:
-                            loc = page.locator(sel).last
-                            if await loc.count() > 0:
-                                editor = loc
-                                break
+                        await page.wait_for_timeout(500)
 
                     if editor is None:
                         body_txt = ""
@@ -416,31 +559,110 @@ async def wake_agent(
                             needs_login = True
                         return
 
-                    await editor.click()
-                    await page.wait_for_timeout(200)
-                    try:
-                        await editor.fill(final_prompt)
-                    except Exception:
-                        await page.keyboard.insert_text(final_prompt)
-                    await page.wait_for_timeout(300)
+                    editor_found = True
 
-                    send_btn = page.locator(
-                        'button[type="submit"]:visible, button[aria-label*="Send" i]:visible, '
-                        'button[aria-label*="Kirim" i]:visible'
-                    ).last
-                    if await send_btn.count() > 0:
+                    # Pastikan fokus berada di 'Main chat' (bukan side chat)
+                    await _ensure_main_chat_active(page, role)
+
+                    # Tunggu indikator 'Connected' atau minimal jeda stabilitas 3 detik ekstra saat cold-start
+                    conn_deadline = time.time() + (10.0 if is_cold_start else 3.0)
+                    connected_seen = False
+                    cold_start_mark = time.time()
+                    while time.time() < conn_deadline:
+                        if await _is_agent_connected_in_dom(page):
+                            connected_seen = True
+                            break
+                        await page.wait_for_timeout(500)
+
+                    if is_cold_start:
+                        elapsed_extra = time.time() - cold_start_mark
+                        if connected_seen:
+                            # Tetap beri jeda singkat agar hydration & socket benar-benar mapan
+                            await page.wait_for_timeout(1000)
+                        elif elapsed_extra < 3.0:
+                            await page.wait_for_timeout(int((3.0 - elapsed_extra) * 1000))
+                        emit_log(
+                            f"Cold-start guard {role} selesai (Connected={connected_seen}).",
+                            role=role,
+                            level="info",
+                        )
+
+                    # Re-check editor setelah memastikan Main chat aktif & halaman stabil
+                    editor = await _find_ready_editor(page) or editor
+
+                    # 2. Hitung jumlah kemunculan marker unik sebelum mengirim (baseline DOM)
+                    before_count = await _count_marker_in_chat_dom(page, verify_marker)
+
+                    # Kirim + verifikasi DOM (1 percobaan utama + maks 2x retry)
+                    max_attempts = 3
+                    for attempt in range(1, max_attempts + 1):
+                        if attempt > 1:
+                            emit_log(
+                                f"Verifikasi DOM {role} belum lolos (percobaan {attempt - 1}), jeda 3 dtk lalu retry {attempt - 1}/2...",
+                                role=role,
+                                level="warn",
+                            )
+                            await page.wait_for_timeout(3000)
+                            await _ensure_main_chat_active(page, role)
+                            editor = await _find_ready_editor(page)
+                            if editor is None:
+                                continue
+
                         try:
-                            await send_btn.click(timeout=4000)
-                            sent_ok = True
+                            await editor.click(timeout=4000)
                         except Exception:
-                            await page.keyboard.press("Enter")
-                            sent_ok = True
-                    else:
-                        await page.keyboard.press("Enter")
-                        sent_ok = True
-                    await page.wait_for_timeout(800)
+                            pass
+                        await page.wait_for_timeout(200)
 
-                await session.fetch(CONFIG["muse_url"], page_action=wake_action, network_idle=False, timeout=45000)
+                        # Isi ulang input bila kosong (atau belum berisi prompt)
+                        existing_val = await _read_editor_value(editor)
+                        if not existing_val or verify_marker.lower() not in existing_val.lower():
+                            try:
+                                await editor.fill(final_prompt)
+                            except Exception:
+                                try:
+                                    await page.keyboard.press("Control+A")
+                                    await page.keyboard.press("Backspace")
+                                except Exception:
+                                    pass
+                                await page.keyboard.insert_text(final_prompt)
+                            await page.wait_for_timeout(300)
+
+                        # Kirim via tombol kirim (bila ada & enabled) + fallback Enter
+                        clicked_send = False
+                        try:
+                            send_btn = page.locator(_SEND_BTN_SELECTOR).last
+                            if await send_btn.count() > 0 and await send_btn.is_visible():
+                                if await send_btn.is_enabled():
+                                    await send_btn.click(timeout=4000)
+                                    clicked_send = True
+                        except Exception:
+                            clicked_send = False
+
+                        if not clicked_send:
+                            await page.keyboard.press("Enter")
+                        else:
+                            await page.wait_for_timeout(400)
+                            if await _read_editor_value(editor):
+                                await page.keyboard.press("Enter")
+
+                        # Verifikasi nyata di DOM hingga 6 detik (tiap 0.5 detik)
+                        verify_deadline = time.time() + 6.0
+                        while time.time() < verify_deadline:
+                            after_count = await _count_marker_in_chat_dom(page, verify_marker)
+                            after_input = await _read_editor_value(editor)
+                            if after_count > before_count and after_input == "":
+                                sent_ok = True
+                                break
+                            await page.wait_for_timeout(500)
+
+                        if sent_ok:
+                            break
+
+                    if not sent_ok:
+                        dom_verify_failed = True
+
+                await session.fetch(CONFIG["muse_url"], page_action=wake_action, network_idle=False, timeout=90000)
 
             now_iso = datetime.now(timezone.utc).isoformat()
             st["last_activity_ts"] = time.time()
@@ -453,18 +675,27 @@ async def wake_agent(
             st["status"] = "visible_manual" if not use_headless else "warm_headless"
             if sent_ok:
                 st["last_wake_at"] = now_iso
+                st["last_error"] = ""
                 emit_log(f"Wake prompt berhasil dikirim ke {role}.", role=role, level="info")
                 return {"ok": True, "role": role, "status": st["status"], "last_wake_at": now_iso}
 
-            st["last_error"] = "Kotak input chat Muse tidak ditemukan pada halaman aktif."
-            emit_log(st["last_error"], role=role, level="warn")
+            if dom_verify_failed or editor_found:
+                st["last_error"] = "Verifikasi DOM gagal: pesan tidak muncul di Main chat"
+                emit_log(
+                    f"[ERROR] {st['last_error']} (role={role}, marker='{verify_marker}')",
+                    role=role,
+                    level="error",
+                )
+            else:
+                st["last_error"] = "Kotak input chat Muse tidak ditemukan pada halaman aktif."
+                emit_log(f"[ERROR] {st['last_error']} (role={role})", role=role, level="error")
             return {"ok": False, "role": role, "error": st["last_error"]}
         except Exception as exc:
             st["last_error"] = str(exc)
             st["status"] = "visible_manual" if not use_headless else (
                 "warm_headless" if is_port_open("127.0.0.1", int(st["cdp_port"])) else "idle"
             )
-            emit_log(f"Gagal membangunkan {role}: {exc}", role=role, level="error")
+            emit_log(f"[ERROR] Gagal membangunkan {role}: {exc}", role=role, level="error")
             return {"ok": False, "role": role, "error": str(exc)}
 
 

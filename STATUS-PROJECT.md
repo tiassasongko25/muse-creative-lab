@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 16:39 WIB
+- **Terakhir diperbarui:** 2026-12-25 16:58 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Cold-Start Guard & Verifikasi DOM Nyata (Anti False-Positive) pada `muse_wake_watcher.py` (`:8767`):**
+    1) **Cold-Start Guard & Fokus `Main chat`:** Mendeteksi kondisi cold-start (`idle` / port CDP baru diluncurkan), menunggu kotak input chat visible & enabled (hingga 15 dtk), memastikan fokus diklik ke `Main chat` di sidebar kiri, serta menunggu indikator `Connected` di DOM (atau minimal jeda stabilitas 3 detik ekstra pada cold-start) sebelum mengetik.
+    2) **Verifikasi Pengiriman Nyata di DOM + Auto-Retry 2x:** Menghitung baseline kemunculan marker unik (prioritas `nomor <id>`) di DOM chat (mengecualikan elemen input) sebelum mengirim; setelah klik kirim/Enter, memantau hingga 6 detik (tiap 0,5 detik) sampai jumlah kemunculan marker di riwayat gelembung chat bertambah **dan** kotak input chat kembali kosong. Jika belum lolos, otomatis retry hingga 2x (jeda 3 dtk, klik ulang `Main chat`, fokus & isi ulang input bila kosong, lalu kirim ulang).
+    3) **Log Jujur & Error Visibility `/health`:** Hanya mencetak `"Wake prompt berhasil dikirim ke {role}."` saat verifikasi DOM benar-benar lolos; jika gagal setelah retry, mencatat log `[ERROR]` dan mengisi `last_error` (`"Verifikasi DOM gagal: pesan tidak muncul di Main chat"`) pada status agen di `GET /health` tanpa mengubah konfigurasi port CDP `9224-9227`, profil Chrome, coalescing, maupun cooldown.
   - **Fix Reset/Blank Input Textarea Modal "Racik Brief Project Baru" & `SessionModal` Saat Background Polling (`src/components/Modals.jsx`, `src/App.jsx`):**
     1) **Hapus Regenerasi `PROJECT-YYYYMMDD-HHMMSS` di Body Render Induk (`src/App.jsx`):** Memindahkan `generateTimestampProjectId()` dari render body `App` ke state `newProjSuggestedId` yang hanya dihitung sekali saat `handleOpenNewProjectModal` dipanggil, serta menstabilkan `closeNewProject`, `closeSessionModal`, `handleOpenNewProjectModal` (`useCallback`), dan `newProjInitialBody` (`useMemo`).
     2) **Inisialisasi State Modal Khusus Transisi Tutup -> Buka (`src/components/Modals.jsx`):** Membungkus `NewProjectModal` dengan `React.memo`, memisahkan listener `Escape` menggunakan `onCloseRef`, dan mengunci inisialisasi form (`projId`, `recipient`, `projectType`, `countryId`, `body`, `statusMsg`) di `NewProjectModal` serta `SessionModal` hanya pada transisi `!prevOpenRef.current && open` agar polling health worker `:8765-:8768` (6 dtk) dan polling Supabase (10 dtk) tidak pernah mereset ketikan user.
