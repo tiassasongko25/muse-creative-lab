@@ -783,7 +783,7 @@ async def run_gemini_with_stealth_cdp(
         silent=False,
         prefer_url_substr="gemini.google.com",
     )
-    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "cdp_url": cdp_url}
+    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "page": page, "cdp_url": cdp_url}
     setattr(page, "_stealth_cdp_ctx", cdp_ctx)
     try:
         await page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -792,6 +792,7 @@ async def run_gemini_with_stealth_cdp(
         await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
         cdp_ctx["pw"] = None
         cdp_ctx["browser"] = None
+        cdp_ctx["page"] = None
 
 
 async def run_flow_with_stealth_cdp(
@@ -806,7 +807,7 @@ async def run_flow_with_stealth_cdp(
         silent=False,
         prefer_url_substr="flow.google.com",
     )
-    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "cdp_url": cdp_url}
+    cdp_ctx: dict[str, Any] = {"pw": pw, "browser": browser, "page": page, "cdp_url": cdp_url}
     setattr(page, "_stealth_cdp_ctx", cdp_ctx)
     try:
         await page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -815,6 +816,293 @@ async def run_flow_with_stealth_cdp(
         await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
         cdp_ctx["pw"] = None
         cdp_ctx["browser"] = None
+        cdp_ctx["page"] = None
+
+
+# ==============================================================================
+# SELF-HEALING AUTO-INSPECT & AUTO-RESOLVE DOM ENGINE
+# ==============================================================================
+HEALED_SELECTORS_FILE = Path(__file__).resolve().parent / "logs" / "flow_healed_selectors.json"
+_HEALED_SELECTORS_CACHE: dict[str, str] | None = None
+
+
+def _load_healed_selectors() -> dict[str, str]:
+    global _HEALED_SELECTORS_CACHE
+    if _HEALED_SELECTORS_CACHE is not None:
+        return _HEALED_SELECTORS_CACHE
+    try:
+        if HEALED_SELECTORS_FILE.exists():
+            data = json.loads(HEALED_SELECTORS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _HEALED_SELECTORS_CACHE = {str(k): str(v) for k, v in data.items() if k and v}
+                return _HEALED_SELECTORS_CACHE
+    except Exception:
+        pass
+    _HEALED_SELECTORS_CACHE = {}
+    return _HEALED_SELECTORS_CACHE
+
+
+def _save_healed_selector(action_key: str, selector: str) -> None:
+    if not action_key or not selector:
+        return
+    cache = _load_healed_selectors()
+    if cache.get(action_key) == selector:
+        return
+    cache[action_key] = selector
+    try:
+        HEALED_SELECTORS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HEALED_SELECTORS_FILE.write_text(
+            json.dumps(cache, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        print(f"[*] [Self-Heal] Gagal simpan {HEALED_SELECTORS_FILE.name}: {exc}")
+
+
+async def ensure_live_stealth_page(
+    page,
+    fallback_url: str,
+    prefer_url_substr: str = "gemini.google.com",
+):
+    """Pastikan handle `page` masih hidup (tidak TargetClosedError setelah Smart Pause / detach CDP)."""
+    cdp_ctx = getattr(page, "_stealth_cdp_ctx", None) if page is not None else None
+    if isinstance(cdp_ctx, dict):
+        ctx_page = cdp_ctx.get("page")
+        if ctx_page is not None:
+            try:
+                if not ctx_page.is_closed():
+                    return ctx_page
+            except Exception:
+                pass
+    if page is not None:
+        try:
+            if not page.is_closed():
+                if isinstance(cdp_ctx, dict):
+                    cdp_ctx["page"] = page
+                return page
+        except Exception:
+            pass
+
+    cdp_url_local = (cdp_ctx or {}).get("cdp_url") if isinstance(cdp_ctx, dict) else f"http://127.0.0.1:{CONFIG['cdp_port']}"
+    print(f"[*] [Self-Heal] Handle halaman tertutup/terlepas — menyambung ulang CDP ke {prefer_url_substr}...")
+    if isinstance(cdp_ctx, dict):
+        await detach_flowstudio_cdp_stealth(cdp_ctx.get("pw"), cdp_ctx.get("browser"))
+    new_pw, new_browser, new_page = await connect_flowstudio_cdp_stealth(
+        cdp_url_local,
+        silent=True,
+        prefer_url_substr=prefer_url_substr,
+    )
+    if isinstance(cdp_ctx, dict):
+        cdp_ctx["pw"] = new_pw
+        cdp_ctx["browser"] = new_browser
+        cdp_ctx["page"] = new_page
+        setattr(new_page, "_stealth_cdp_ctx", cdp_ctx)
+    if fallback_url and (not new_page.url or new_page.url.startswith("about:")):
+        try:
+            await new_page.goto(fallback_url, wait_until="domcontentloaded", timeout=30000)
+        except Exception:
+            pass
+    print(f"[+] [Self-Heal] Koneksi tab CDP dipulihkan otomatis -> {new_page.url}")
+    return new_page
+
+
+async def clear_blocking_overlay_if_needed(page, target_inside_overlay: bool = False) -> bool:
+    """Bersihkan overlay backdrop Angular yang tidak sengaja memblokir klik target utama."""
+    if target_inside_overlay:
+        return False
+    try:
+        backdrop = page.locator(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing").first
+        if await backdrop.count() > 0 and await backdrop.is_visible():
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(450)
+            print("[*] [Self-Heal] Overlay backdrop penghalang dibersihkan otomatis (Escape).")
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def auto_heal_find_and_click(
+    page,
+    action_key: str,
+    default_selectors: list[str],
+    semantic_hints: dict[str, Any],
+    *,
+    use_human_click: bool = True,
+    allow_backdrop_clear: bool = True,
+    pick_last: bool = False,
+    min_score: int = 4,
+    timeout_ms: int = 4000,
+) -> bool:
+    """Self-Healing Auto-Inspect & Auto-Click:
+    1) Cek selector sembuh tersimpan (flow_healed_selectors.json)
+    2) Cek default_selectors
+    3) Bersihkan overlay backdrop penghalang bila perlu
+    4) Panen DOM langsung (menembus shadowRoot, tanpa hash _ngcontent), skor semantik, klik, & simpan selector baru.
+    """
+    async def _try_selector(sel: str) -> bool:
+        try:
+            loc = page.locator(sel).last if pick_last else page.locator(sel).first
+            if await loc.count() > 0 and await loc.is_visible():
+                if use_human_click:
+                    if await human_move_and_click(page, loc):
+                        return True
+                await loc.click(timeout=timeout_ms)
+                return True
+        except Exception:
+            return False
+        return False
+
+    # 1. Coba selector sembuh yang sudah tersimpan sebelumnya
+    healed_cache = _load_healed_selectors()
+    cached_sel = healed_cache.get(action_key)
+    if cached_sel and await _try_selector(cached_sel):
+        return True
+
+    # 2. Coba selector standar bawaan
+    for sel in default_selectors:
+        if sel and await _try_selector(sel):
+            return True
+
+    # 3. Bersihkan overlay penghalang lalu coba sekali lagi selector standar
+    in_overlay = bool(semantic_hints.get("in_overlay", False))
+    if allow_backdrop_clear and await clear_blocking_overlay_if_needed(page, target_inside_overlay=in_overlay):
+        for sel in default_selectors:
+            if sel and await _try_selector(sel):
+                return True
+
+    # 4. Live Deep-DOM Semantic Harvest (menembus shadowRoot) untuk menyembuhkan selector otomatis
+    try:
+        best = await page.evaluate(
+            """(cfg) => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root || !root.querySelectorAll) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const targetSel = 'button, a, [role="button"], [role="menuitem"], [role="tab"], [role="radio"], [role="option"], gem-menu-item';
+                const nodes = queryAllDeep(document, targetSel);
+                const textKws = (cfg.text_keywords || []).map(s => s.toLowerCase());
+                const ariaKws = (cfg.aria_keywords || []).map(s => s.toLowerCase());
+                const testKws = (cfg.test_id_keywords || []).map(s => s.toLowerCase());
+                const prefRoles = (cfg.roles || []).map(s => s.toLowerCase());
+                const prefTags = (cfg.tags || []).map(s => s.toLowerCase());
+                const exclKws = (cfg.exclude_keywords || []).map(s => s.toLowerCase());
+                const wantOverlay = Boolean(cfg.in_overlay);
+                const pickLast = Boolean(cfg.pick_last);
+                const minScore = Number(cfg.min_score || 4);
+
+                const scored = [];
+                for (let idx = 0; idx < nodes.length; idx++) {
+                    const el = nodes[idx];
+                    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    if (!rect || rect.width < 6 || rect.height < 6) continue;
+                    const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                    if (style && (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0)) continue;
+                    if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) continue;
+
+                    const tag = (el.tagName || '').toLowerCase();
+                    const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+                    const aria = ((el.getAttribute && el.getAttribute('aria-label')) || '').trim();
+                    const ariaLow = aria.toLowerCase();
+                    const testId = ((el.getAttribute && el.getAttribute('data-test-id')) || '').trim();
+                    const testLow = testId.toLowerCase();
+                    const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                    const txtLow = txt.toLowerCase();
+                    const combined = (txtLow + ' ' + ariaLow + ' ' + testLow).trim();
+
+                    let disqualified = false;
+                    for (const ex of exclKws) {
+                        if (ex && combined.includes(ex)) { disqualified = true; break; }
+                    }
+                    if (disqualified) continue;
+
+                    let score = 0;
+                    for (const kw of testKws) {
+                        if (testLow && testLow.includes(kw)) score += 7;
+                    }
+                    for (const kw of ariaKws) {
+                        if (ariaLow === kw) score += 6;
+                        else if (ariaLow && ariaLow.includes(kw)) score += 4;
+                    }
+                    for (const kw of textKws) {
+                        if (txtLow === kw) score += 5;
+                        else if (txtLow && txtLow.includes(kw) && txtLow.length <= 80) score += 3;
+                    }
+                    if (prefRoles.length && prefRoles.includes(role)) score += 2;
+                    if (prefTags.length && prefTags.includes(tag)) score += 1;
+                    if (wantOverlay && el.closest && el.closest('.cdk-overlay-container, [role="menu"], [role="dialog"]')) {
+                        score += 3;
+                    }
+                    if (score < minScore) continue;
+
+                    // Bangun selector semantik bersih (bebas hash _ngcontent)
+                    let cleanSel = '';
+                    const esc = (v) => String(v).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"');
+                    if (testId) {
+                        cleanSel = `[data-test-id="${esc(testId)}"]`;
+                    } else if (aria) {
+                        cleanSel = `${tag}[aria-label="${esc(aria)}"]`;
+                    } else if (txt && txt.length <= 40) {
+                        cleanSel = `${tag}:has-text("${esc(txt)}")`;
+                    }
+                    scored.push({
+                        idx,
+                        score,
+                        cleanSel,
+                        cx: rect.left + rect.width / 2,
+                        cy: rect.top + rect.height / 2,
+                        tag,
+                        aria: aria.slice(0, 60),
+                        txt: txt.slice(0, 60),
+                    });
+                }
+                if (!scored.length) return null;
+                scored.sort((a, b) => {
+                    if (b.score !== a.score) return b.score - a.score;
+                    return pickLast ? (b.idx - a.idx) : (a.idx - b.idx);
+                });
+                return scored[0];
+            }""",
+            {
+                "text_keywords": semantic_hints.get("text_keywords", []),
+                "aria_keywords": semantic_hints.get("aria_keywords", []),
+                "test_id_keywords": semantic_hints.get("test_id_keywords", []),
+                "roles": semantic_hints.get("roles", []),
+                "tags": semantic_hints.get("tags", []),
+                "exclude_keywords": semantic_hints.get("exclude_keywords", []),
+                "in_overlay": in_overlay,
+                "pick_last": pick_last,
+                "min_score": min_score,
+            },
+        )
+        if isinstance(best, dict):
+            healed_sel = str(best.get("cleanSel") or "").strip()
+            clicked = False
+            if healed_sel:
+                clicked = await _try_selector(healed_sel)
+            if not clicked and best.get("cx") and best.get("cy"):
+                try:
+                    await page.mouse.move(float(best["cx"]), float(best["cy"]), steps=random.randint(6, 12))
+                    await asyncio.sleep(random.uniform(0.08, 0.18))
+                    await page.mouse.click(float(best["cx"]), float(best["cy"]))
+                    clicked = True
+                except Exception:
+                    clicked = False
+            if clicked:
+                if healed_sel:
+                    _save_healed_selector(action_key, healed_sel)
+                print(
+                    f"[+] [Self-Heal] Selector '{action_key}' sembuh otomatis -> "
+                    f"{healed_sel or '(koordinat DOM)'} (skor={best.get('score')}, text='{best.get('txt') or best.get('aria')}')."
+                )
+                return True
+    except Exception as exc_heal:
+        print(f"[*] [Self-Heal] Auto-inspect '{action_key}' gagal: {exc_heal}")
+    return False
 
 
 async def capture_flow_screenshot() -> bytes | None:
@@ -2283,9 +2571,11 @@ async def generate_image_on_gemini(
     require_portrait_9_16: bool = False,
     notify_bridge_on_fail: bool = True,
     _skip_images_chip: bool = False,
+    _redo_used: bool = False,
 ) -> bool:
     global NEEDS_MANUAL_ACTION, MANUAL_REASON
     MAX_AUTO_RETRIES = 2
+    page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
     print(f"[Gemini Web] Menyiapkan prompt {label} (percobaan {_retry_attempt + 1}/{MAX_AUTO_RETRIES + 1})...")
 
     # Catat state DOM sebelum mengirim prompt / klik Redo
@@ -2297,70 +2587,68 @@ async def generate_image_on_gemini(
     clicked_native_retry = False
     before_last_txt = str(before_state.get("last_text") or "").strip()
     if _use_native_retry_click:
-        redo_btn = page.locator(REDO_BUTTON_SELECTOR).last
-        if await redo_btn.count() > 0:
-            ok_click = await human_move_and_click(page, redo_btn)
-            if ok_click:
-                print(f"[+] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {_retry_attempt}) untuk {label}, mengecek menu 'Try again'...")
-                await asyncio.sleep(random.uniform(0.5, 1.0))
+        ok_click = await auto_heal_find_and_click(
+            page,
+            "gemini_redo_button",
+            [REDO_BUTTON_SELECTOR],
+            {
+                "aria_keywords": ["redo", "regenerate", "ulangi", "try again"],
+                "text_keywords": ["redo", "regenerate"],
+                "tags": ["button"],
+                "exclude_keywords": ["stop", "cancel", "copy", "share", "more"],
+            },
+            use_human_click=True,
+            pick_last=True,
+        )
+        if ok_click:
+            print(f"[+] [Auto-Recovery] Klik tombol Redo (↻) di tempat (percobaan {_retry_attempt}) untuk {label}, mengecek menu 'Try again'...")
+            await asyncio.sleep(random.uniform(0.5, 1.0))
 
-                menu_opt = None
-                for opt_sel in REDO_TRY_AGAIN_SELECTORS:
-                    cand_opt = page.locator(opt_sel).first
-                    try:
-                        if await cand_opt.count() > 0 and await cand_opt.is_visible():
-                            menu_opt = cand_opt
-                            break
-                    except Exception:
-                        continue
+            menu_clicked = await auto_heal_find_and_click(
+                page,
+                "gemini_try_again_option",
+                list(REDO_TRY_AGAIN_SELECTORS),
+                {
+                    "test_id_keywords": ["regenerate"],
+                    "text_keywords": ["try again", "coba lagi", "regenerate"],
+                    "roles": ["menuitem", "button"],
+                    "tags": ["gem-menu-item", "button"],
+                    "in_overlay": True,
+                },
+                use_human_click=True,
+                allow_backdrop_clear=False,
+            )
+            if menu_clicked:
+                print("[+] [Auto-Recovery] Menu 'Try again' berhasil diklik (termasuk fallback Self-Heal).")
 
-                menu_clicked = False
-                if menu_opt is not None:
-                    if not await human_move_and_click(page, menu_opt):
-                        try:
-                            await menu_opt.click(timeout=3000)
-                            menu_clicked = True
-                        except Exception:
-                            menu_clicked = False
-                    else:
-                        menu_clicked = True
-                    if menu_clicked:
-                        print("[+] [Auto-Recovery] Menu 'Try again' (data-test-id=regenerate-option) berhasil diklik.")
+            # Post-Click Handshake 10 detik untuk memastikan Try again benar-benar memulai regenerasi
+            started_regen = False
+            stop_now = False
+            txt_after_redo = before_last_txt
+            for _ in range(20):
+                await page.wait_for_timeout(500)
+                stop_now = await is_stop_active_deep(page)
+                cur_imgs = await count_generated_images_deep(page)
+                st_after_redo = await inspect_gemini_response_state_deep(page)
+                txt_after_redo = str(st_after_redo.get("last_text") or "").strip()
+                if stop_now or cur_imgs > before_gen_count or (txt_after_redo != before_last_txt):
+                    started_regen = True
+                    break
 
-                # Post-Click Handshake 10 detik untuk memastikan Try again benar-benar memulai regenerasi
-                started_regen = False
-                for _ in range(20):
-                    await page.wait_for_timeout(500)
-                    stop_now = await is_stop_active_deep(page)
-                    cur_imgs = await count_generated_images_deep(page)
-                    st_after_redo = await inspect_gemini_response_state_deep(page)
-                    txt_after_redo = str(st_after_redo.get("last_text") or "").strip()
-                    if stop_now or cur_imgs > before_gen_count or (txt_after_redo != before_last_txt):
-                        started_regen = True
-                        break
-
-                still_menu_open = False
-                if menu_opt is not None:
-                    try:
-                        still_menu_open = await menu_opt.is_visible()
-                    except Exception:
-                        still_menu_open = False
-
-                if started_regen:
-                    clicked_native_retry = True
-                    print(
-                        f"[+] [Auto-Recovery] Handshake 10d Redo -> Try again terverifikasi aktif "
-                        f"(stop={stop_now}, menu_closed={not still_menu_open}, text_changed={txt_after_redo != before_last_txt})."
-                    )
-                else:
-                    if still_menu_open:
-                        try:
-                            await page.keyboard.press("Escape")
-                        except Exception:
-                            pass
-                    print("[*] [Auto-Recovery] Menu Try again tertutup tanpa memulai regenerasi dalam 10 detik, lanjut kirim ulang di sesi baru...")
+            if started_regen:
+                clicked_native_retry = True
+                print(
+                    f"[+] [Auto-Recovery] Handshake 10d Redo -> Try again terverifikasi aktif "
+                    f"(stop={stop_now}, text_changed={txt_after_redo != before_last_txt})."
+                )
             else:
-                print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
+                try:
+                    await page.keyboard.press("Escape")
+                except Exception:
+                    pass
+                print("[*] [Auto-Recovery] Menu Try again tertutup tanpa memulai regenerasi dalam 10 detik, lanjut kirim ulang di sesi baru...")
+        else:
+            print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
 
     if not clicked_native_retry:
         # Jeda alami setelah halaman siap agar tidak terdeteksi interaksi instan
@@ -2426,11 +2714,18 @@ async def generate_image_on_gemini(
         # Post-Click Handshake 12 detik (anti "klik angin", maks 2x upaya submit)
         handshake_ok = False
         for submit_try in range(2):
-            send_btn = page.locator(send_sel).first
-            if await send_btn.count() > 0:
-                if not await human_move_and_click(page, send_btn):
-                    await page.keyboard.press("Enter")
-            else:
+            clicked_send = await auto_heal_find_and_click(
+                page,
+                "gemini_send_button",
+                [send_sel],
+                {
+                    "aria_keywords": ["send", "kirim", "submit"],
+                    "tags": ["button"],
+                    "exclude_keywords": ["stop", "cancel", "upload", "microphone", "mic"],
+                },
+                use_human_click=True,
+            )
+            if not clicked_send:
                 await page.keyboard.press("Enter")
 
             for _ in range(24):
@@ -2593,7 +2888,7 @@ async def generate_image_on_gemini(
                 notify_bridge_on_fail=notify_bridge_on_fail,
                 _skip_images_chip=False,
             )
-        is_first_refusal_redo = error_category == "REFUSAL_FILTER" and _retry_attempt == 0
+        is_first_refusal_redo = error_category == "REFUSAL_FILTER" and (not _redo_used)
         if is_stuck_spinner and _retry_attempt < 2:
             next_attempt = _retry_attempt + 1
             if next_attempt == 1:
@@ -2626,9 +2921,10 @@ async def generate_image_on_gemini(
                 require_portrait_9_16=require_portrait_9_16,
                 notify_bridge_on_fail=notify_bridge_on_fail,
                 _skip_images_chip=False,
+                _redo_used=_redo_used,
             )
-        if (error_category == "TRANSIENT_ERROR" or is_first_refusal_redo) and _retry_attempt < 2:
-            next_attempt = _retry_attempt + 1
+        if (error_category == "TRANSIENT_ERROR" and _retry_attempt < 2) or is_first_refusal_redo:
+            next_attempt = min(_retry_attempt + 1, MAX_AUTO_RETRIES)
             wait_sec = random.uniform(4.0, 5.0) if next_attempt == 1 else 6.0
             await asyncio.sleep(wait_sec)
             has_redo = await page.locator(REDO_BUTTON_SELECTOR).count() > 0
@@ -2646,6 +2942,7 @@ async def generate_image_on_gemini(
                     require_portrait_9_16=require_portrait_9_16,
                     notify_bridge_on_fail=notify_bridge_on_fail,
                     _skip_images_chip=_skip_images_chip,
+                    _redo_used=True,
                 )
             # Fallback bila tombol Redo tidak ditemukan: buka /u/0/app dengan prompt ringkas
             fallback_url = "https://gemini.google.com/u/0/app"
@@ -2783,6 +3080,7 @@ async def generate_image_on_gemini(
                         if isinstance(cdp_ctx, dict):
                             cdp_ctx["pw"] = probe_pw
                             cdp_ctx["browser"] = probe_browser
+                            cdp_ctx["page"] = probe_tab
                             setattr(page, "_stealth_cdp_ctx", cdp_ctx)
                         print(
                             f"[+] [SMART PAUSE] Gambar baru terdeteksi pada detik ke-{elapsed_pause} setelah Redo manual! "
@@ -2810,6 +3108,7 @@ async def generate_image_on_gemini(
                     )
                     cdp_ctx["pw"] = rec_pw
                     cdp_ctx["browser"] = rec_browser
+                    cdp_ctx["page"] = rec_tab
                     page = rec_tab
                     setattr(page, "_stealth_cdp_ctx", cdp_ctx)
                 except Exception:
@@ -3220,6 +3519,24 @@ async def _wait_for_new_flow_video(page, before_videos: int, stage_label: str) -
                         "[+] [Google Flow] Langkah 5: Konfirmasi kredit Flow ('Approve') terdeteksi dan diklik otomatis (maks 1x per klip)."
                     )
                     continue
+                elif ("approve" in body_tail) and ("credit" in body_tail or "kredit" in body_tail):
+                    healed_app = await auto_heal_find_and_click(
+                        page,
+                        "flow_approve_radio",
+                        [approve_sel],
+                        {
+                            "aria_keywords": ["approve"],
+                            "text_keywords": ["approve"],
+                            "roles": ["radio", "button"],
+                            "exclude_keywords": ["always", "reject", "cancel"],
+                        },
+                        use_human_click=True,
+                        pick_last=True,
+                    )
+                    if healed_app:
+                        approved_credit_prompt = True
+                        print("[+] [Google Flow] Langkah 5: Konfirmasi kredit 'Approve' diklik otomatis via Self-Heal (maks 1x per klip).")
+                        continue
             except Exception as exc_app:
                 print(f"[*] [Google Flow] Gagal klik tombol Approve ({exc_app}), akan dicoba lagi...")
 
@@ -3487,33 +3804,43 @@ async def generate_video_on_flow(
 
     # Jika editor belum tampil, buka tab "Projects" di beranda baru Google Flow lalu klik "New project"
     if await page.locator(editor_selector).count() == 0:
-        projects_tab = page.locator(
-            'button[role="tab"]:has-text("Projects"), [role="tab"]:has-text("Projects")'
-        ).first
-        if await projects_tab.count() > 0 and await projects_tab.is_visible():
-            try:
-                await projects_tab.click(timeout=6000)
-                print("[+] [Google Flow] Tab 'Projects' diklik, menunggu tombol 'New project'...")
-                await page.wait_for_timeout(2000)
-            except Exception as exc_tab:
-                print(f"[*] Klik tab 'Projects' gagal ({exc_tab}).")
+        tab_clicked = await auto_heal_find_and_click(
+            page,
+            "flow_projects_tab",
+            ['button[role="tab"]:has-text("Projects")', '[role="tab"]:has-text("Projects")'],
+            {
+                "text_keywords": ["projects", "proyek"],
+                "roles": ["tab", "button"],
+                "exclude_keywords": ["new project", "proyek baru"],
+            },
+            use_human_click=False,
+        )
+        if tab_clicked:
+            print("[+] [Google Flow] Tab 'Projects' diklik, menunggu tombol 'New project'...")
+            await page.wait_for_timeout(2000)
 
-        new_proj = page.locator(
-            'button:has-text("New project"):visible, '
-            'a:has-text("New project"):visible, '
-            'button[aria-label*="New project" i]:visible, '
-            'button:has-text("Proyek baru"):visible'
-        ).first
-        if await new_proj.count() > 0:
+        new_proj_clicked = await auto_heal_find_and_click(
+            page,
+            "flow_new_project_btn",
+            [
+                'button:has-text("New project"):visible',
+                'a:has-text("New project"):visible',
+                'button[aria-label*="New project" i]:visible',
+                'button:has-text("Proyek baru"):visible',
+            ],
+            {
+                "text_keywords": ["new project", "proyek baru", "create project"],
+                "aria_keywords": ["new project", "create project"],
+                "tags": ["button", "a"],
+            },
+            use_human_click=False,
+        )
+        if new_proj_clicked:
+            print("[+] [Google Flow] Tombol 'New project' diklik, menunggu URL /project/ & editor ProseMirror...")
             try:
-                await new_proj.click(timeout=8000)
-                print("[+] [Google Flow] Tombol 'New project' diklik, menunggu URL /project/ & editor ProseMirror...")
-                try:
-                    await page.wait_for_url(re.compile(r"flow\.google\.com/project/", re.IGNORECASE), timeout=20000)
-                except Exception:
-                    await page.wait_for_timeout(2500)
-            except Exception as exc:
-                print(f"[*] Klik 'New project' gagal ({exc}).")
+                await page.wait_for_url(re.compile(r"flow\.google\.com/project/", re.IGNORECASE), timeout=20000)
+            except Exception:
+                await page.wait_for_timeout(2500)
         else:
             print("[*] Tombol 'New project' tidak ditemukan di tab Projects, mencoba tunggu editor langsung...")
 
@@ -3655,7 +3982,24 @@ async def generate_video_on_flow(
                     )
                     await page.wait_for_timeout(1500)
                 else:
-                    print("[*] [Google Flow] [3e] Tombol 'Add to prompt' tidak muncul dalam 10 detik, menutup overlay aset...")
+                    healed_atp = await auto_heal_find_and_click(
+                        page,
+                        "flow_add_to_prompt_btn",
+                        [add_to_prompt_sel],
+                        {
+                            "text_keywords": ["add to prompt", "tambahkan ke prompt", "use image", "insert"],
+                            "aria_keywords": ["add to prompt"],
+                            "tags": ["button"],
+                            "in_overlay": True,
+                            "exclude_keywords": ["cancel", "close", "delete", "remove"],
+                        },
+                        use_human_click=True,
+                        allow_backdrop_clear=False,
+                    )
+                    if healed_atp:
+                        print(f"[+] [Google Flow] [3e] Tombol 'Add to prompt' berhasil diklik via Self-Heal.")
+                    else:
+                        print("[*] [Google Flow] [3e] Tombol 'Add to prompt' tidak muncul dalam 10 detik, menutup overlay aset...")
                     await page.wait_for_timeout(1500)
 
                 # Pastikan .cdk-overlay-backdrop-showing benar-benar hilang sebelum Langkah 4/5
@@ -4461,6 +4805,7 @@ async def run_render_pipeline(
                     if ok_c:
                         char_path = new_char_path
                         char_paths = [new_char_path]
+                    page = await ensure_live_stealth_page(page, CONFIG["asset_notebook_url"])
 
                 if need_new_env and not (need_new_char and not char_path):
                     desc = clean_new_asset_description(env_spec.split(":", 1)[1].strip())
@@ -4473,6 +4818,7 @@ async def run_render_pipeline(
                     )
                     if ok_e:
                         env_path = new_env_path
+                    page = await ensure_live_stealth_page(page, CONFIG["asset_notebook_url"])
 
             await run_gemini_with_stealth_cdp(cdp_url, CONFIG["asset_notebook_url"], notebook_asset_action)
 
@@ -4578,6 +4924,7 @@ async def run_render_pipeline(
                                 )
                                 return
                         if need_sb or need_ff:
+                            page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                             await page.wait_for_timeout(2000)
                             await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
 
@@ -4588,6 +4935,7 @@ async def run_render_pipeline(
                         if p and p.exists()
                     ]
                     if need_sb:
+                        page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                         results["storyboard_saved"] = await generate_image_on_gemini(
                             page,
                             prompt_text=build_split_storyboard_prompt(
@@ -4605,9 +4953,11 @@ async def run_render_pipeline(
                         if not results["storyboard_saved"] and LAST_GEMINI_ERROR.get("reason"):
                             results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
                         if need_ff:
+                            page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                             await page.wait_for_timeout(2500)
                             await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (reset tool-limit)")
                     if need_ff:
+                        page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                         results["first_frame_saved"] = await generate_image_on_gemini(
                             page,
                             prompt_text=ff_prompt,
@@ -4623,6 +4973,7 @@ async def run_render_pipeline(
                 except Exception as exc_gp:
                     print(f"[!] [ERROR] Exception pada gemini_pipeline_action: {exc_gp}\n{traceback.format_exc()}")
                     results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
+                    abort_reason = f"Exception di tahap Gemini Web: {exc_gp}"
 
             await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], gemini_pipeline_action)
         elif not abort_reason:
@@ -4672,6 +5023,13 @@ async def run_render_pipeline(
         # (d) GOOGLE FLOW (Pakai Flow Credits khusus Video)
         audit_grid_path = out_dir / "05_video_audit_frames.png"
         browser_grid_done = False
+
+        if not abort_reason and (need_ff or mode == "affiliate") and not ff_path.exists():
+            abort_reason = (
+                f"03_first_frame.png tidak tersedia ({results.get('gemini_error_reason') or 'gagal dibuat di Gemini Web'}). "
+                f"Google Flow dibatalkan agar tidak membuang kredit untuk text-to-video tanpa First Frame."
+            )
+            print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}")
 
         if abort_reason:
             print(f"[!] [Google Flow] Dilewati karena Fail-Safe Hard-Stop aktif: {abort_reason}")

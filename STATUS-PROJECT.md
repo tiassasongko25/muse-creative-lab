@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 21:55 WIB
+- **Terakhir diperbarui:** 2026-12-25 22:18 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Self-Healing Auto-Inspect & Auto-Resolve DOM Engine + Perbaikan 3 Bug Kritis (`flow_studio_scrapling.py`):**
+    1) **Self-Healing DOM Engine (`auto_heal_find_and_click` + `logs/flow_healed_selectors.json`):** Memanen elemen interaktif langsung dari DOM menembus `shadowRoot` (tanpa hash `_ngcontent`), membersihkan overlay `.cdk-overlay-backdrop` penghalang, memberi skor semantik (`aria-label`, `data-test-id`, `role`, teks), mengklik kandidat terbaik, dan menyimpan selector sembuh secara permanen. Terpasang pada aksi kritis Gemini Web (`gemini_send_button`, `gemini_redo_button`, `gemini_try_again_option`) dan Google Flow (`flow_projects_tab`, `flow_new_project_btn`, `flow_add_to_prompt_btn`, `flow_approve_radio` dengan guard kredit maks 1x/klip).
+    2) **Fix `TargetClosedError` pasca Smart Pause (`ensure_live_stealth_page`):** `cdp_ctx["page"]` kini ikut diperbarui setiap kali Smart Pause melepas dan menyambungkan ulang CDP, serta handle `page` selalu disegarkan otomatis setelah setiap `generate_image_on_gemini` di `notebook_asset_action` & `gemini_pipeline_action` agar pipeline lanjut mulus ke `02_storyboard.png` dan `03_first_frame.png`.
+    3) **Hard-Stop Aman Kredit Flow:** Jika `gemini_pipeline_action` terkena exception atau `03_first_frame.png` tidak tersedia (mode `affiliate` / `need_ff`), pipeline berhenti sebelum Google Flow (mencegah text-to-video tanpa First Frame).
+    4) **Fix `REFUSAL_FILTER` Redo pasca `STUCK_SPINNER`:** Pelacakan `_redo_used` dipisah dari `_retry_attempt` sehingga `REFUSAL_FILTER` pada percobaan ke-3 tetap menjalankan 1x auto `Redo -> Try again` di tempat sebelum jatuh ke Smart Pause.
   - **Pola `Pre-Send Gate + Post-Click Handshake + Active Phase Guard` untuk Gemini Web & Google Flow (`flow_studio_scrapling.py`):**
     1) **Pre-Send Gate (`wait_gemini_attachments_ready`):** Menunggu seluruh preview lampiran muncul tanpa spinner/loading progress dan tombol Send benar-benar enabled sebelum klik kirim (dengan baseline `before_resp_count` & `before_gen_count` diperbarui tepat sebelum klik).
     2) **Post-Click Handshake 12 Detik (Anti Klik Angin) & 10 Detik (`Redo -> Try again`):** Memverifikasi dalam 12 detik (tiap 0.5 dtk) bahwa input kosong / `model-response` bertambah / tombol Stop aktif; bila diam, fokus ulang editor dan retry submit maks 2x. Hal yang sama diterapkan 10 detik pasca-klik `[data-test-id="regenerate-option"]` (`Try again`).
