@@ -371,11 +371,11 @@ function extractSkillsFromTelemetryBody(body) {
   const pushSkill = (raw) => {
     const cleaned = String(raw || "")
       .trim()
-      .replace(/^\d+[.)]\s+/, "")
       .replace(/^[`"'*•\-\s]+|[`"'.,;:\s]+$/g, "");
     if (!cleaned || cleaned === "-" || cleaned.length < 3) return;
     if (SKILL_BLACKLIST_RE.test(cleaned)) return;
     if (/\.md$/i.test(cleaned)) return;
+    if (/^\d+(?:[-_]\d+)+$/.test(cleaned)) return;
     const key = cleaned.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -383,10 +383,37 @@ function extractSkillsFromTelemetryBody(body) {
     }
   };
 
+  const sanitizeRawSkillSource = (src) =>
+    String(src || "")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\([^)]*$/g, " ")
+      .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, " ")
+      .replace(
+        /\b\d{1,2}\s+(?:Jan(?:uari)?|Feb(?:ruari)?|Mar(?:et)?|Apr(?:il)?|Mei|May|Jun(?:i)?|Jul(?:i)?|Agu(?:stus)?|Ags|Aug|Sep(?:tember)?|Okt(?:ober)?|Oct|Nov(?:ember)?|Des(?:ember)?|Dec)\s+20\d{2}\b/gi,
+        " "
+      );
+
+  const extractFromChunkList = (rawSrc) => {
+    const cleanedSrc = sanitizeRawSkillSource(rawSrc);
+    const parts = cleanedSrc.split(/[,;\n+]+/);
+    for (const part of parts) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const upperSkills = seg.match(/\bSKILL-[A-Z0-9][A-Z0-9_-]*\b/g) || [];
+      upperSkills.forEach(pushSkill);
+
+      const slugSkills = seg.match(/\b[a-z0-9]+(?:[-_][a-z0-9]+)+\b/gi) || [];
+      slugSkills.forEach((tok) => {
+        if (/^SKILL-/i.test(tok)) return;
+        pushSkill(tok);
+      });
+    }
+  };
+
   // Prioritas 1: blok eksplisit [SKILLS: ...]
   const mSkillBlock = txt.match(/\[SKILLS:\s*([^\]]+)\]/i);
   if (mSkillBlock) {
-    mSkillBlock[1].split(",").forEach(pushSkill);
+    extractFromChunkList(mSkillBlock[1]);
     if (out.length > 0) return out;
   }
 
@@ -395,19 +422,53 @@ function extractSkillsFromTelemetryBody(body) {
     /(?:skill(?:\s+[a-z0-9_-]+){0,6}\s+(?:aktif|terverifikasi(?:\s+aktif)?)|daftar\s+skill(?:\s+aktif)?)\s*:?\s*([\s\S]+)$/i
   );
   if (secMatch) {
-    const section = secMatch[1];
-    const upperSkills = section.match(/\bSKILL-[A-Z0-9][A-Z0-9_-]*\b/g) || [];
-    upperSkills.forEach(pushSkill);
-
-    const slugSkills = section.match(/\b[a-z0-9]+(?:[-_][a-z0-9]+)+\b/g) || [];
-    slugSkills.forEach((tok) => {
-      // Abaikan angka jam/tanggal seperti 12-05 atau token murni angka
-      if (/^\d+(?:[-_]\d+)+$/.test(tok)) return;
-      pushSkill(tok);
-    });
+    extractFromChunkList(secMatch[1]);
   }
 
   return out;
+}
+
+const MONTH_SHORT_MAP = {
+  januari: "Jan",
+  februari: "Feb",
+  maret: "Mar",
+  april: "Apr",
+  mei: "Mei",
+  juni: "Jun",
+  juli: "Jul",
+  agustus: "Agu",
+  september: "Sep",
+  oktober: "Okt",
+  november: "Nov",
+  desember: "Des",
+  january: "Jan",
+  february: "Feb",
+  march: "Mar",
+  may: "Mei",
+  june: "Jun",
+  july: "Jul",
+  august: "Agu",
+  october: "Okt",
+  december: "Des",
+};
+
+function normalizeResetSchedule(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/^(?:(?:jadwal\s+)?reset(?:\s+berikutnya)?\s*:?\s*)+/i, "").trim();
+  s = s.replace(
+    /\b(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember|January|February|March|May|June|July|August|October|December)\b/gi,
+    (m) => MONTH_SHORT_MAP[m.toLowerCase()] || m.slice(0, 3)
+  );
+  s = s.replace(/\b20\d{2}\b/g, "");
+  s = s.replace(/\b(?:pukul|jam)\b/gi, ",");
+  s = s.replace(/\b(\d{1,2})\.(\d{2})\b/g, "$1:$2");
+  s = s.replace(/\s*,\s*/g, ", ");
+  s = s.replace(/\s{2,}/g, " ");
+  s = s.replace(/^[,.\s]+|[,.\s]+$/g, "");
+  // Pastikan ada koma rapi sebelum jam jika format "26 Des 10:15 WIB"
+  s = s.replace(/\b([A-Za-z]{3})\s+(\d{1,2}:\d{2})\b/, "$1, $2");
+  return s.trim();
 }
 
 export function extractAgentTelemetry(messages, agentName) {
@@ -477,17 +538,25 @@ export function extractAgentTelemetry(messages, agentName) {
       leftPct = nextLeft;
     }
 
-    // Ekstrak sisa_token (terstruktur & bahasa natural dengan kata sisa/tersisa; jangan karang jika "belum terpakai")
+    // Ekstrak sisa_token: prioritaskan nominal eksplisit (30B / 31B / 30 miliar / 31000000000) sebelum "Belum terpakai"
     const mTokenStruct = body.match(/(?:sisa[_ ]?token|token[_ ]?tersisa)\s*[:=]\s*([^,;\n\]]+)/i);
     const mTokenNat = body.match(
       /\b(?:tersisa|sisa)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:b|m|miliar|milyar|juta)\b|\d[\d._,]{5,}|\d+(?:[.,]\d+)?(?=\s+token\b))(?!\s*%)/i
     );
-    if (mTokenStruct) {
-      tokenInfo = formatBillionTokens(mTokenStruct[1]);
+    const mTokenAnyNominal = body.match(
+      /(?:token(?:\s+tambahan)?|cadangan\s+token)[^.\n]{0,55}\b(\d+(?:[.,]\d+)?\s*(?:b|m|miliar|milyar)\b|\d[\d._,]{7,})/i
+    );
+    const structParsed = mTokenStruct ? formatBillionTokens(mTokenStruct[1]) : null;
+    if (structParsed && structParsed.numericB !== null) {
+      tokenInfo = structParsed;
     } else if (mTokenNat) {
       tokenInfo = formatBillionTokens(mTokenNat[1]);
+    } else if (mTokenAnyNominal) {
+      tokenInfo = formatBillionTokens(mTokenAnyNominal[1]);
+    } else if (structParsed && structParsed.label !== "-") {
+      tokenInfo = structParsed;
     } else if (
-      /(?:token(?:\s+tambahan)?[^.\n]{0,25}(?:belum\s+terpakai|0%\s*terpakai)|(?:belum\s+terpakai|0%\s*terpakai)[^.\n]{0,25}token)/i.test(
+      /(?:token(?:\s+tambahan)?[^.\n]{0,30}(?:belum\s+terpakai|0%\s*(?:terpakai|digunakan))|(?:belum\s+terpakai|0%\s*(?:terpakai|digunakan))[^.\n]{0,30}token)/i.test(
         body
       )
     ) {
@@ -501,11 +570,11 @@ export function extractAgentTelemetry(messages, agentName) {
       .join("\n");
     if (mLimStruct) {
       const parenReset = mLimStruct[1].match(/\(([^)]+)\)/);
-      if (parenReset) resetNote = parenReset[1].trim();
+      if (parenReset) resetNote = normalizeResetSchedule(parenReset[1]);
     }
-    const natReset = ownBodyLines.match(/\b(reset\s+[^,\n;()]{3,36}?(?:WIB|WITA|WIT))\b/i);
+    const natReset = ownBodyLines.match(/\b((?:jadwal\s+)?reset(?:\s+berikutnya)?\s*:?\s*[^,\n;()]{3,42}?(?:WIB|WITA|WIT))\b/i);
     if (natReset) {
-      resetNote = natReset[1].replace(/[.,;\s]+$/, "").trim();
+      resetNote = normalizeResetSchedule(natReset[1]);
     }
   }
 

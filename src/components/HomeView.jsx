@@ -61,6 +61,7 @@ export default function HomeView({
   onOpenNewProject,
 }) {
   const [prefs, setPrefs] = useState(loadUiPrefs);
+  const [expandedSkills, setExpandedSkills] = useState({});
 
   function toggleSection(key) {
     setPrefs((prev) => {
@@ -350,11 +351,12 @@ export default function HomeView({
                               }`}
                             />
                           </div>
-                          {tel.resetNote && (
-                            <p className="mt-1 font-mono text-[10px] text-[#7A756C]">
-                              Jadwal reset: {tel.resetNote}
-                            </p>
-                          )}
+                          <p
+                            title={tel.resetNote ? `Jadwal reset: ${tel.resetNote}` : ""}
+                            className="mt-1 min-h-[15px] truncate font-mono text-[10px] text-[#7A756C]"
+                          >
+                            {tel.resetNote ? `Jadwal reset: ${tel.resetNote}` : "\u00A0"}
+                          </p>
                         </div>
 
                         {/* Billion Token Balance Bar */}
@@ -371,29 +373,61 @@ export default function HomeView({
                           </div>
                           <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
                             <div
-                              style={{ width: `${tokenFillPct}%` }}
-                              className="bar-animate-in h-full rounded-full bg-[#2B7A5E] transition-all duration-700 ease-out"
+                              style={{
+                                width:
+                                  tel.tokenLeftLabel === "Belum terpakai"
+                                    ? "100%"
+                                    : `${tel.tokenLeftLabel !== "-" ? Math.max(tokenFillPct, 100) : 0}%`,
+                              }}
+                              className={`bar-animate-in h-full rounded-full transition-all duration-700 ease-out ${
+                                tel.tokenLeftLabel === "Belum terpakai"
+                                  ? "bg-[#D1CEC7]"
+                                  : "bg-[#2B7A5E]"
+                              }`}
                             />
                           </div>
                         </div>
                       </div>
 
-                      {/* Installed Skills */}
-                      <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-[#5E5A53]">Skill:</span>
-                        {tel.skills.length > 0 ? (
-                          tel.skills.map((sk) => (
-                            <span
-                              key={sk}
-                              className="rounded-md border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1A1917]"
-                            >
-                              {sk}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="font-mono text-xs text-[#7A756C]">-</span>
-                        )}
-                      </div>
+                      {/* Installed Skills (max 4 default + interactive +N lainnya) */}
+                      {(() => {
+                        const isSkillExpanded = Boolean(expandedSkills[ag.name]);
+                        const shownSkills = isSkillExpanded ? tel.skills : tel.skills.slice(0, 4);
+                        const hiddenCount = Math.max(0, tel.skills.length - 4);
+                        return (
+                          <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#5E5A53]">Skill:</span>
+                            {shownSkills.length > 0 ? (
+                              <>
+                                {shownSkills.map((sk) => (
+                                  <span
+                                    key={sk}
+                                    className="rounded-md border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1A1917]"
+                                  >
+                                    {sk}
+                                  </span>
+                                ))}
+                                {hiddenCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSkills((prev) => ({
+                                        ...prev,
+                                        [ag.name]: !prev[ag.name],
+                                      }))
+                                    }
+                                    className="rounded-md border border-[#C3DFD2] bg-[#EDF5F1] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#16533F] hover:bg-[#DCEEE4]"
+                                  >
+                                    {isSkillExpanded ? "Ringkas" : `+${hiddenCount} lainnya`}
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="font-mono text-xs text-[#7A756C]">-</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E1DA] pt-3">

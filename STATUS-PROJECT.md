@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 11:39 WIB
+- **Terakhir diperbarui:** 2026-12-25 11:52 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,11 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-25)
 - **Diubah/Dibuat:**
+  - **Sanitasi Parser Telemetri Dashboard Home (Skill, Jadwal Reset, & Cadangan Token) + Kerapian Kartu (`src/lib/bridge.js`, `src/components/HomeView.jsx`, `src/components/ChatView.jsx`):**
+    1) **Sanitasi `extractSkillsFromTelemetryBody` (`src/lib/bridge.js`):** Menghapus seluruh catatan dalam tanda kurung `(...)` (termasuk kurung terpotong) dan tanggal `YYYY-MM-DD` / `DD Des YYYY` sebelum memecah pada `,`, `;`, `\n`, `+`, lalu hanya mengekstrak identifier skill valid (`SKILL-*` atau `snake_case`/`kebab-case` >= 2 segmen) dengan deduplikasi case-insensitive & blacklist non-skill (`ATURAN-*`, `RULES.md`, `frame-by-frame`, dll.).
+    2) **Normalisasi `jadwal_reset` & Prioritas Nominal `sisa_token` (`src/lib/bridge.js`):** Menambahkan `normalizeResetSchedule()` (buang kata `reset`/`jadwal reset` ganda, singkat bulan ke 3 huruf, hapus tahun, seragamkan waktu menjadi `26 Des, 10:15 WIB` 1 baris), serta memprioritaskan nominal eksplisit (`30B`/`31B`/`30 miliar`) sebelum fallback `"Belum terpakai"`.
+    3) **Kesejajaran Kartu Metrik & Chip Skill (`src/components/HomeView.jsx`):** Baris `Jadwal reset:` 1 baris `truncate` + `title` dengan tinggi konsisten; kotak `Cadangan Token` selalu merender progress bar (hijau penuh bila ada nominal, abu-abu netral saat `"Belum terpakai"`); daftar badge `Skill` dibatasi maksimal 4 default + tombol interaktif `+N lainnya` / `Ringkas`.
+    4) **Perjelas Perintah Tombol `Cek Limit & Skill` (`src/components/ChatView.jsx`):** Mengarahkan agen menjawab dengan persentase limit, nominal token satuan B, jadwal reset ringkas, dan daftar skill dipisah koma tanpa catatan kurung/tanggal.
   - **Fitur 1-Klik `Restart Studio BG` (HTTP `:8767/restart-studio` + Protokol Cadangan `muse-studio://`) (`scripts/restart-background-studio.ps1`, `restart-background-studio.vbs`, `scripts/pasang-protokol-restart.ps1`, `muse_wake_watcher.py`, `src/lib/bridge.js`, `src/App.jsx`, `src/components/Sidebar.jsx`, `src/components/MonitorView.jsx`):**
     1) **Skrip Restart Sunyi & Protokol Custom:** Membuat `scripts/restart-background-studio.ps1` (jeda 2 dtk -> `stop-background-studio.ps1` -> jeda 3 dtk -> `start-background-studio.vbs`), wrapper sunyi `restart-background-studio.vbs` (0 kedipan jendela), dan `scripts/pasang-protokol-restart.ps1` untuk mendaftarkan protokol `muse-studio://` di `HKCU:\Software\Classes\muse-studio` (tanpa Admin, tanpa meneruskan argumen URL).
     2) **Endpoint Aman `POST :8767/restart-studio` (`muse_wake_watcher.py`):** Validasi ketat header `Origin` (hanya `https://muse-creative-lab.netlify.app`, `http://localhost:5173`, `http://127.0.0.1:5173`, atau lokal kosong; selain itu HTTP 403), validasi token bila dikirim, cooldown 15 detik, meluncurkan `restart-background-studio.vbs` secara detached (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`), dan langsung membalas HTTP 202 `{ ok: true, status: "restarting" }`.

@@ -465,7 +465,11 @@ export default function ChatView({
   async function handleQuickCheckTelemetry() {
     setSending(true);
     setSendFeedback("Meminta laporan limit & skill ke seluruh agen...");
-    const res = await onSendMessage("semua", "[OBROLAN] Halo tim, tolong cek limit dan cek skill terbaru ya.", null);
+    const res = await onSendMessage(
+      "semua",
+      "[OBROLAN] Halo tim, tolong laporan singkat limit mingguan (% terpakai), sisa cadangan token dalam satuan B (mis. 30B atau 31B), jadwal reset ringkas (contoh: 26 Des, 10:15 WIB), dan tulis daftar nama skill aktif dipisah koma saja tanpa catatan kurung atau tanggal ya.",
+      null
+    );
     setSending(false);
     setSendFeedback(res.ok ? `Permintaan cek limit & skill terkirim (#${res.id}).` : res.error);
   }
