@@ -77,7 +77,7 @@ function buildRoleGuidance(
   const r = (role || "").trim().toLowerCase();
   const pt = (projectType || "affiliate").trim().toLowerCase();
   const refHint = hasAdaptiveRefs
-    ? " PRIORITAS VISUAL: adaptive_visual_references tersedia — jadikan Visual DNA TikTok viral (lensa kamera, arah lighting, tekstur realistis, ritme gerak, anti_animation_cues) sebagai acuan UTAMA, lebih prioritas daripada template statis lama."
+    ? " PRIORITAS VISUAL V2: adaptive_visual_references tersedia — serap vibe, pencahayaan nyata Indonesia, optik HP deep-focus (~26mm NO DSLR bokeh), audio_format_recommendation, dan ritmenya, NAMUN jarak framing WAJIB mengikuti anatomi fisik produk (required_framing_for_product: jangan menyalin buta chest-up untuk dress/celana/sepatu!)."
     : "";
 
   if (pt === "general") {
@@ -89,19 +89,19 @@ function buildRoleGuidance(
       ? "Mode ANIMATION (3D Pixar/CGI, 60fps, tanpa #affiliate dan tanpa gaya iPhone/vlog)."
       : pt === "short"
         ? "Mode SHORT (drama komedi keluarga 9:16 raw iPhone 18 Pro, dukung multi-cast, produk opsional jika endorse)."
-        : "Mode AFFILIATE (UGC 9:16 dokumenter smartphone mentah 26mm, wajib #affiliate, klaim wajib sesuai data Shopee).";
+        : "Mode AFFILIATE V2 (Real-TikTok Adaptive Engine: optik HP ~26mm deep focus tanpa DSLR bokeh, TIDAK harus selalu dialog — utamakan FORMAT_AUDIO: SILENT_ACTION_BROLL atau HANDS_ONLY_POV bila lebih natural & anti-AI; boleh memakai ENVIRONMENT: TEXT_CONCRETE: <ruang nyata Indonesia> dan CHARACTER: HANDS_ONLY atau CANDID_AUTO: <orang Indonesia biasa> tanpa terpaksa memakai stok IKEA/salon lama; wajib #affiliate).";
 
   if (r === "manager") {
-    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk + rekomendasikan FORMAT_AUDIO (SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) & framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
   }
   if (r === "rnd") {
-    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle & 3 hook berbasis fakta.${refHint}`;
+    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle, rekomendasi FORMAT_AUDIO, & 3 hook aksi fisik berbasis fakta.${refHint}`;
   }
   if (r === "eksekusi") {
-    return `${modeHint} Eksekusi: susun naskah VO + Storyboard 9:16 + Prompt Google Flow langsung di chat (jangan pakai 'clean white background' jika ENVIRONMENT berupa ruangan stok), kirim ke QA.${refHint}`;
+    return `${modeHint} Eksekusi V2: wajib tulis FORMAT_AUDIO: (SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK), boleh pakai CHARACTER: HANDS_ONLY / CANDID_AUTO: dan ENVIRONMENT: TEXT_CONCRETE:, pisahkan BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B (Prompt First Frame tunggal bersih), dan BAGIAN 3 (Prompt Google Flow dengan interaksi fisik produk konkret + blok Audio: tegas, TANPA kata hyper-realistic/photorealistic/8k/iPhone 18 Pro/ProRes/Rec.709/shallow depth of field/bokeh/filmic warmth), kirim ke QA.${refHint}`;
   }
   if (r === "qa") {
-    return `${modeHint} QA: audit kelayakan produk, retensi 3 detik pertama, konsistensi aset, dan kepatuhan klaim/hashtag sebelum mengembalikan ke Manager.${refHint}`;
+    return `${modeHint} QA V2: audit kelayakan produk, pastikan FORMAT_AUDIO + BAGIAN 2B + blok Audio: di BAGIAN 3 patuh standar V2 (bebas istilah DSLR/bokeh/AI sintetis, framing cocok dengan fisik produk, ada aksi sentuh/gerak produk nyata), sebelum mengembalikan ke Manager.${refHint}`;
   }
   return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.${refHint}`;
 }
@@ -221,7 +221,7 @@ function isProductionDraftPayload(
     return false;
   }
   return (
-    /PROMPT\s+GEMINI|PROMPT\s+GOOGLE\s+FLOW|FLOW\s+MODE\s*:|BAGIAN\s*[123]\b|STORYBOARD\s*9:16/i.test(
+    /PROMPT\s+GEMINI|PROMPT\s+FIRST\s+FRAME|PROMPT\s+GOOGLE\s+FLOW|FLOW\s+MODE\s*:|FORMAT_AUDIO\s*:|BAGIAN\s*(?:[123]|2B)\b|STORYBOARD\s*9:16/i.test(
       trimmed,
     ) ||
     (trimmed.includes("```") &&
@@ -332,7 +332,7 @@ function isFinalEksekusiProductionDraft(
     return false;
   }
   const hasDraftSections =
-    /PROMPT\s+GEMINI|PROMPT\s+GOOGLE\s+FLOW|FLOW\s+MODE\s*:|BAGIAN\s*[123]\b|STORYBOARD\s*9:16/i.test(
+    /PROMPT\s+GEMINI|PROMPT\s+FIRST\s+FRAME|PROMPT\s+GOOGLE\s+FLOW|FLOW\s+MODE\s*:|FORMAT_AUDIO\s*:|BAGIAN\s*(?:[123]|2B)\b|STORYBOARD\s*9:16/i.test(
       trimmed,
     ) ||
     (trimmed.includes("```") &&
@@ -1169,19 +1169,26 @@ Deno.serve(async (req) => {
         resolvedProjectType = "affiliate";
       }
 
-      // 1) Cek konflik ENVIRONMENT stok ruangan vs "clean white background"
+      // 1) Cek konflik ENVIRONMENT stok ruangan vs "clean white background" (khusus non-TEXT_CONCRETE)
       const envLineMatch = rawText.match(
-        /(?:^|\n)\s*[-*]?\s*ENVIRONMENT\s*:\s*([^\n]+)/i,
+        /(?:^|\n)\s*[-*]?\s*(?:\*\*)?ENVIRONMENT(?:\*\*)?\s*:\s*([^\n]+)/i,
       );
-      const envSpec = envLineMatch ? envLineMatch[1].trim() : "";
+      const envSpec = envLineMatch ? envLineMatch[1].trim().replace(/^\*+|\*+$/g, "").trim() : "";
+      const isTextConcreteEnv = /^TEXT_CONCRETE\b/i.test(envSpec);
       const usesRoomAsset =
         Boolean(envSpec) &&
+        !isTextConcreteEnv &&
         /(?:fitting\s*room|fittingroom|kamar|ruang|dapur|teras|rumah|kantor|cafe|toko|living|bedroom|kitchen|\.(?:png|jpg|jpeg|webp))/i.test(
           envSpec,
         ) &&
         !/white\s*background|polos\s*putih/i.test(envSpec);
 
-      if (usesRoomAsset && /clean\s+white\s+background/i.test(rawText)) {
+      const textWithoutNegatedWhiteBg = rawText.replace(
+        /\b(?:no|not|without|zero|tanpa|bukan|hindari)\s+clean\s+white\s+background\b/gi,
+        "",
+      );
+
+      if (usesRoomAsset && /clean\s+white\s+background/i.test(textWithoutNegatedWhiteBg)) {
         return json(
           {
             ok: false,
@@ -1212,7 +1219,7 @@ Deno.serve(async (req) => {
         }
       }
 
-      // 3) Cek aturan khusus project_type === "affiliate"
+      // 3) Cek aturan V2 Real-TikTok Adaptive Engine khusus project_type === "affiliate"
       if (resolvedProjectType === "affiliate") {
         // 3a) Wajib menyertakan #affiliate
         if (!/#affiliate\b/i.test(rawText)) {
@@ -1228,17 +1235,149 @@ Deno.serve(async (req) => {
           );
         }
 
-        // 3b) Anti-Prompt Kaku: tolak frasa robotik/plastik terlarang (ATURAN-013)
-        const roboticMatch = rawText.match(
-          /tilts\s+5\s+degrees|points\s+down\s+toward\s+(?:the\s+)?bottom(?:\s+of\s+frame)?|8k\s+commercial/i,
+        // Guard V2 #1: Wajib ada baris FORMAT_AUDIO: (SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK)
+        const fmtAudioMatch = rawText.match(
+          /(?:^|\n)\s*[-*]?\s*(?:\*\*)?FORMAT_AUDIO(?:\*\*)?\s*:\s*`?\*?([A-Z_]+)\*?`?/i,
         );
-        if (roboticMatch) {
+        const formatAudioVal = fmtAudioMatch ? fmtAudioMatch[1].trim().toUpperCase() : "";
+        if (
+          !["SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "CASUAL_NATIVE_TALK"].includes(
+            formatAudioVal,
+          )
+        ) {
           return json(
             {
               ok: false,
-              error: `Prompt AFFILIATE masih mengandung frasa robotik/plastik terlarang ('${roboticMatch[0]}') yang membuat video terlihat kaku seperti AI.`,
+              error:
+                "Guard V2 #1: Draf AFFILIATE wajib mencantumkan baris 'FORMAT_AUDIO: SILENT_ACTION_BROLL', 'HANDS_ONLY_POV', atau 'CASUAL_NATIVE_TALK'.",
               resolution:
-                "Sesuai ATURAN-013, ganti frasa tersebut dengan gerakan tubuh dan kamera organik alami (mis. candid vertical 9:16 smartphone footage, warm natural directional daylight, organic handheld motion, tanpa '8k commercial' atau sudut kaku).",
+                "Tambahkan baris 'FORMAT_AUDIO: SILENT_ACTION_BROLL' (atau HANDS_ONLY_POV / CASUAL_NATIVE_TALK sesuai kebutuhan produk) di bagian metadata aset draf Eksekusi.",
+            },
+            400,
+          );
+        }
+
+        // Guard V2 #2: Wajib ada BAGIAN 2B (Prompt First Frame terpisah) DAN BAGIAN 3 dengan blok Audio: eksplisit
+        const hasBagian2B =
+          /(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b)/i.test(
+            rawText,
+          );
+        const bagian3Match = rawText.match(
+          /(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|$)/i,
+        );
+        if (!hasBagian2B || !bagian3Match) {
+          return json(
+            {
+              ok: false,
+              error:
+                "Guard V2 #2: Draf AFFILIATE wajib memiliki 'BAGIAN 2B' (Prompt First Frame tunggal bersih terpisah dari Storyboard) dan 'BAGIAN 3' (Prompt Google Flow).",
+              resolution:
+                "Pisahkan prompt menjadi BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B (Prompt First Frame foto tunggal 9:16 mentah), dan BAGIAN 3 (Prompt Google Flow).",
+            },
+            400,
+          );
+        }
+
+        const bagian3Text = bagian3Match[1].trim();
+        const hasAudioBlock = /(?:^|\n)\s*[-*]?\s*(?:\*\*)?Audio(?:\s+Lock)?(?:\*\*)?\s*:/i.test(
+          bagian3Text,
+        );
+        if (!hasAudioBlock) {
+          return json(
+            {
+              ok: false,
+              error:
+                "Guard V2 #2: BAGIAN 3 (Prompt Google Flow) belum memiliki blok 'Audio:' eksplisit untuk mengunci suara Veo.",
+              resolution:
+                formatAudioVal === "CASUAL_NATIVE_TALK"
+                  ? 'Tambahkan blok "Audio: Raw smartphone microphone audio... speak ONLY the exact quoted Indonesian words, do NOT add extra filler words, NO background music, NO giggling." beserta kalimat dialog pendek dalam tanda kutip.'
+                  : 'Tambahkan blok "Audio: Quiet authentic everyday ambient room tone and subtle real physical sounds. Strictly NO spoken dialogue, NO voiceover, NO lip-sync talking, NO background music, NO giggling or laughter." di akhir BAGIAN 3.',
+            },
+            400,
+          );
+        }
+
+        if (
+          formatAudioVal === "SILENT_ACTION_BROLL" ||
+          formatAudioVal === "HANDS_ONLY_POV"
+        ) {
+          if (
+            !/no\s+(?:spoken\s+)?dialogue|no\s+voiceover|no\s+talking|no\s+lip-?sync|tanpa\s+dialog|tanpa\s+suara\s+bicara/i.test(
+              bagian3Text,
+            )
+          ) {
+            return json(
+              {
+                ok: false,
+                error: `Guard V2 #2: FORMAT_AUDIO adalah ${formatAudioVal}, tetapi blok Audio: di BAGIAN 3 belum melarang dialog/voiceover secara tegas.`,
+                resolution:
+                  'Cantumkan tegas di blok Audio: BAGIAN 3: "Strictly NO spoken dialogue, NO voiceover, NO lip-sync talking, NO background music, NO giggling or laughter."',
+              },
+              400,
+            );
+          }
+        } else if (formatAudioVal === "CASUAL_NATIVE_TALK") {
+          const hasQuotedTalk = /["“][^"”\n]{4,220}["”]/.test(bagian3Text);
+          const hasNoExtraWordsGuard =
+            /only\s+the\s+exact\s+quoted|do\s+not\s+add|no\s+extra\s+filler|jangan\s+tambah|tanpa\s+kata\s+tambahan|no\s+background\s+music/i.test(
+              bagian3Text,
+            );
+          if (!hasQuotedTalk || !hasNoExtraWordsGuard) {
+            return json(
+              {
+                ok: false,
+                error:
+                  "Guard V2 #2: FORMAT_AUDIO adalah CASUAL_NATIVE_TALK, tetapi BAGIAN 3 belum memuat kalimat dialog pendek dalam tanda kutip + kunci larangan kata tambahan/musik.",
+                resolution:
+                  'Tulis kalimat dialog pendek Indonesia di dalam tanda kutip ("...") pada BAGIAN 3 dan tambahkan di Audio: "speak ONLY the exact quoted Indonesian words, do NOT add extra filler words, NO background music, NO giggling." (atau ubah FORMAT_AUDIO ke SILENT_ACTION_BROLL jika tanpa bicara).',
+              },
+              400,
+            );
+          }
+        }
+
+        // Guard V2 #3: Tolak kata pemicu tampilan AI/DSLR di prompt AFFILIATE (izinkan negasi seperti "NO DSLR bokeh")
+        const promptZonesMatch = rawText.match(
+          /(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\b|PROMPT\s+GEMINI)[\s\S]*/i,
+        );
+        const promptCheckText = (promptZonesMatch ? promptZonesMatch[0] : rawText)
+          .replace(
+            /\b(?:no|not|without|zero|never|strictly\s+no|tanpa|bukan|hindari|jangan(?:\s+pakai)?)\s+(?:dslr\s+|creamy\s+|soft\s+)?(?:bokeh|shallow\s+depth\s+of\s+field|clean\s+white\s+background|hyper-?realistic|photorealistic|8k|filmic\s+warmth)\b/gi,
+            " ",
+          );
+
+        const forbiddenV2Match = promptCheckText.match(
+          /\b(?:hyper-?realistic|photorealistic|8k|iphone\s*18\s*pro|prores|rec\.?\s*709|shallow\s+depth\s+of\s+field|bokeh|filmic\s+warmth|clean\s+white\s+background)\b|points\s+down\s+toward\s+(?:the\s+)?bottom|tilts\s+5\s+degrees/i,
+        );
+        if (forbiddenV2Match) {
+          return json(
+            {
+              ok: false,
+              error: `Guard V2 #3: Prompt AFFILIATE masih memuat istilah AI/DSLR terlarang ('${forbiddenV2Match[0]}') yang memicu tampilan sintetis/iklan.`,
+              resolution:
+                "Hapus istilah tersebut dan ganti dengan optik HP nyata V2: 'raw unedited vertical 9:16 smartphone video frame, ~26mm phone camera deep focus (background remains legible, NO DSLR bokeh), ungraded phone auto-exposure, ordinary Indonesian real-life lighting, mild digital phone sensor noise'.",
+            },
+            400,
+          );
+        }
+
+        // Guard V2 #4: Wajib ada interaksi fisik nyata dengan produk di BAGIAN 3 (tolak tangan mengambang / presenter diam)
+        const floatingHandsMatch = bagian3Text.match(
+          /hands?\s+floating\s+in\s+(?:the\s+)?air|gesturing\s+in\s+mid-?air\s+without\s+touching|tangan\s+mengambang(?:\s+di\s+udara)?|presenter\s+pose\s+without\s+touching/i,
+        );
+        const hasPhysicalProductAction =
+          /\b(?:pinch(?:es|ing)?|stretch(?:es|ing)?|shak(?:e|es|ing)|drap(?:e|es|ing)|rub(?:s|bing)?|smooth(?:s|es|ing)?|adjust(?:s|ing)?|turn(?:s|ing)?|rotat(?:e|es|ing)|flip(?:s|ping)?|walk(?:s|ing)?|step(?:s|ping)?|strid(?:e|es|ing)|apply|applies|applying|spread(?:s|ing)?|dab(?:s|bing)?|pour(?:s|ing)?|press(?:es|ing)?|click(?:s|ing)?|open(?:s|ing)?|clos(?:e|es|ing)|zip(?:s|ping)?|unbutton(?:s|ing)?|button(?:s|ing)?|unwrap(?:s|ping)?|unbox(?:es|ing)?|squeez(?:e|es|ing)|spray(?:s|ing)?|lift(?:s|ing)?|plac(?:e|es|ing)|pick(?:s|ing)?\s+up|glid(?:e|es|ing)|flex(?:es|ing)?|bend(?:s|ing)?|fold(?:s|ing)?|unfold(?:s|ing)?|touch(?:es|ing)?|grip(?:s|ping)?|sway(?:s|ing)?|twirl(?:s|ing)?|swipe(?:s|ing)?|plug(?:s|ging)?|wear(?:s|ing)?|put(?:s|ting)?\s+on|cubit|kibas|oles|usap|melangkah|berjalan|putar|tekan|tuang|buka|tutup|lipat|tarik|geser|semprot|raba|angkat|pakai|genggam|sentuh)\b/i.test(
+            bagian3Text,
+          );
+        if (floatingHandsMatch || !hasPhysicalProductAction) {
+          return json(
+            {
+              ok: false,
+              error: floatingHandsMatch
+                ? `Guard V2 #4: BAGIAN 3 masih memakai pose presenter tangan mengambang ('${floatingHandsMatch[0]}') tanpa interaksi fisik nyata dengan produk.`
+                : "Guard V2 #4: BAGIAN 3 belum mendeskripsikan aksi fisik konkret tangan/tubuh terhadap produk.",
+              resolution:
+                "Deskripsikan aksi taktil nyata pada produk di BAGIAN 3 (mis. jari mencubit & mengibas jatuhnya kain, melangkah berjalan agar siluet/sepatu terlihat, mengoles tekstur di punggung tangan, menekan tombol, atau memutar/menuang produk).",
             },
             400,
           );

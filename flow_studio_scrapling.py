@@ -192,38 +192,107 @@ ANIMATION_STYLE_PROMPT = (
     "expressive animation, cinematic global illumination, 60fps"
 )
 
-AFFILIATE_ORGANIC_STYLE_PROMPT = (
-    "raw unedited vertical 9:16 smartphone video frame, handheld 26mm phone lens, "
-    "natural ambient daylight with soft uneven shadows, realistic skin pores and natural fabric creases, "
-    "subtle digital phone sensor grain, authentic lived-in everyday setting, slight organic motion blur, "
-    "candid Indonesian TikTok review look, strictly no 3D render, no airbrushed skin, no studio CGI sheen"
+AFFILIATE_V2_OPTICS_PROMPT = (
+    "raw unedited vertical 9:16 smartphone video frame, ~26mm phone camera deep focus (background remains legible, NO DSLR bokeh), "
+    "ungraded phone auto-exposure, ordinary Indonesian real-life lighting (overhead ceiling LED bulb or uneven everyday daylight), "
+    "mild digital phone sensor noise and subtle social media video compression, natural everyday skin pores and real fabric creases, "
+    "strictly NO studio polish, NO plastic skin, NO IKEA/Pinterest showroom aesthetic"
 )
 
-AFFILIATE_ORGANIC_STILL_PROMPT = (
-    "raw unedited vertical 9:16 smartphone photograph, handheld 26mm phone lens, "
-    "natural ambient daylight with soft uneven shadows, realistic skin pores and natural fabric creases, "
-    "subtle digital phone sensor grain, authentic lived-in everyday setting, "
-    "candid Indonesian TikTok review look, strictly no 3D render, no airbrushed skin, no studio CGI sheen"
+AFFILIATE_ORGANIC_STYLE_PROMPT = AFFILIATE_V2_OPTICS_PROMPT
+AFFILIATE_ORGANIC_STILL_PROMPT = AFFILIATE_V2_OPTICS_PROMPT
+
+AFFILIATE_FF_V2_PREFIX = (
+    "Generate a SINGLE clean vertical 9:16 candid raw smartphone photo "
+    "(NOT a grid, NOT a storyboard, NO text, NO borders, NO captions)."
+)
+
+SILENT_AUDIO_LOCK_BLOCK = (
+    "\nAudio: Quiet authentic everyday ambient room tone and subtle real physical sounds "
+    "(fabric rustle, footsteps, or gentle product handling). Strictly NO spoken dialogue, "
+    "NO voiceover, NO lip-sync talking, NO background music, NO giggling or laughter."
+)
+
+CASUAL_TALK_AUDIO_LOCK_BLOCK = (
+    "\nAudio Lock: Raw smartphone microphone audio with slight natural room echo, casual Indonesian speaking pace, "
+    "speak ONLY the exact quoted Indonesian words, do NOT add 'Halo semuanya' or extra filler words, "
+    "NO background music, NO giggling."
 )
 
 
 def sanitize_affiliate_organic_prompt(prompt_text: str) -> str:
-    """Hapus kata kunci pemicu animasi/plastik dari prompt affiliate tanpa memotong kalimat."""
+    """Hapus seluruh kata pemicu tampilan AI/iklan/DSLR dari prompt affiliate tanpa memotong kalimat."""
     txt = (prompt_text or "").strip()
     if not txt:
         return ""
+    # Lindungi frasa negatif yang sah seperti "NO DSLR bokeh" atau "no bokeh"
+    txt = re.sub(r"(?i)\bno\s+dslr\s+bokeh\b", "__KEEP_NO_DSLR_BOKEH__", txt)
+    txt = re.sub(r"(?i)\bno\s+bokeh\b", "__KEEP_NO_BOKEH__", txt)
     cleaned = re.sub(
         r"(?i)\b(?:"
-        r"8k\s+commercial\s+ugc\s+photography|commercial\s+ugc\s+photography|8k\s+commercial|"
+        r"8k\s+commercial\s+ugc\s+photography|commercial\s+ugc\s+photography|commercial\s+ugc|8k\s+commercial|"
         r"hyper-?realistic|photorealistic|ultra-?realistic|8k\s+resolution|8k|"
-        r"iphone\s*18\s*pro|prores\s*rec\.?709|cinematic\s+lighting|60\s*fps"
+        r"iphone\s*18\s*pro|prores\s*rec\.?\s*709|prores|rec\.?\s*709|"
+        r"soft\s+shallow\s+depth\s+of\s+field|shallow\s+depth\s+of\s+field|"
+        r"dslr\s+bokeh|creamy\s+bokeh|soft\s+bokeh|bokeh|"
+        r"filmic\s+warmth|subtle\s+natural\s+filmic\s+grain|filmic\s+grain|"
+        r"cinematic\s+lighting|studio\s+glow|clean\s+white\s+background|60\s*fps"
         r")\b,?\s*",
         "",
         txt,
     )
+    cleaned = cleaned.replace("__KEEP_NO_DSLR_BOKEH__", "NO DSLR bokeh").replace("__KEEP_NO_BOKEH__", "NO bokeh")
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     return cleaned.strip(" ,")
+
+
+def normalize_format_audio(raw_val: str | None, char_spec: str = "") -> str:
+    val = re.sub(r"[^A-Z_]", "", (raw_val or "").strip().upper())
+    if val in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "CASUAL_NATIVE_TALK"):
+        return val
+    if "HANDS_ONLY" in (char_spec or "").upper():
+        return "HANDS_ONLY_POV"
+    return "SILENT_ACTION_BROLL"
+
+
+def _has_valid_quoted_dialogue(flow_prompt: str) -> bool:
+    """Cek apakah prompt Google Flow memuat kalimat dialog berkutip nyata (>= 2 kata) untuk CASUAL_NATIVE_TALK."""
+    if not flow_prompt:
+        return False
+    quotes = re.findall(r'["“]([^"”\n]{4,220})["”]', flow_prompt)
+    for q in quotes:
+        clean_q = q.strip()
+        low_q = clean_q.lower()
+        if low_q in ("halo semuanya", "start", "approve", "9:16"):
+            continue
+        if len(clean_q.split()) >= 2:
+            return True
+    return False
+
+
+def enforce_flow_audio_lock(
+    flow_prompt: str,
+    format_audio: str = "SILENT_ACTION_BROLL",
+    project_type: str = "affiliate",
+) -> str:
+    """Hard Audio-Lock Guard sebelum mengirim prompt ke Google Flow (khusus affiliate V2)."""
+    txt = (flow_prompt or "").strip()
+    if not txt or project_type != "affiliate":
+        return txt
+    fmt = normalize_format_audio(format_audio)
+    low = txt.lower()
+    has_dialogue = _has_valid_quoted_dialogue(txt)
+
+    if fmt in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV") or not has_dialogue:
+        if "strictly no spoken dialogue" not in low or "no giggling" not in low:
+            txt = f"{txt.rstrip()}{SILENT_AUDIO_LOCK_BLOCK}"
+        return txt
+
+    # CASUAL_NATIVE_TALK dengan dialog berkutip yang sah
+    if "speak only the exact quoted" not in low or "no giggling" not in low:
+        txt = f"{txt.rstrip()}{CASUAL_TALK_AUDIO_LOCK_BLOCK}"
+    return txt
 
 
 def normalize_project_type(raw_type: str | None = "", text_hint: str = "") -> str:
@@ -261,12 +330,12 @@ def adapt_prompt_for_project_type(prompt_text: str, project_type: str) -> str:
         has_custom_dna = (
             "[ref-visual-dna]" in low_c
             or "visual_dna" in low_c
-            or "handheld 26mm" in low_c
-            or "sensor grain" in low_c
+            or "26mm phone" in low_c
+            or "deep focus" in low_c
             or "raw unedited vertical 9:16" in low_c
         )
         if not has_custom_dna:
-            cleaned = f"STYLE MODE: {AFFILIATE_ORGANIC_STYLE_PROMPT}.\n{cleaned}"
+            cleaned = f"OPTICS LOCK: {AFFILIATE_V2_OPTICS_PROMPT}.\n{cleaned}"
         return cleaned
     return txt
 
@@ -346,6 +415,8 @@ def build_split_storyboard_prompt(
     base_prompt: str,
     project_type: str = "affiliate",
     has_product: bool = True,
+    has_char_ref: bool = True,
+    has_env_ref: bool = True,
 ) -> str:
     mode = normalize_project_type(project_type, base_prompt)
     prod_clause = ", Product-Set for the exact same product shape/color/details" if has_product else ""
@@ -371,13 +442,23 @@ def build_split_storyboard_prompt(
         )
         return enforcer + (base_prompt or "").strip()
 
+    ref_parts: list[str] = []
+    if has_product:
+        ref_parts.append("attached product photo for 100% exact product shape, motif, color, and material details")
+    if has_char_ref:
+        ref_parts.append("attached character reference for exact same person")
+    if has_env_ref:
+        ref_parts.append("attached environment reference for exact same room/location")
+    ref_line = (
+        f"STRICT REFERENCE LOCK: Match {', '.join(ref_parts)}.\n"
+        if ref_parts
+        else "VISUAL CONSISTENCY LOCK: Keep the exact same everyday Indonesian person, location, and product across all 3 frames.\n"
+    )
     enforcer = (
-        "STRICT REFERENCE LOCK: Use the attached 11-panel reference sheets strictly "
-        f"(Character-Set(s) for the exact same person, Environment-Set for the exact same setting/lighting{prod_clause}).\n"
-        "MANDATORY 9:16 SPLIT-LAYOUT PER PANEL: Every single panel in the vertical 9:16 storyboard grid MUST use "
-        f"a clean 75% / 25% split layout: TOP 75% is {AFFILIATE_ORGANIC_STYLE_PROMPT}, "
-        "and BOTTOM 25% is a clean white narration textbox containing the exact Indonesian "
-        "voice-over/dialogue script in bold legible dark text with timestamp badge.\n\n"
+        f"{ref_line}"
+        "MANDATORY V2 STORYBOARD LAYOUT: Render 3 tall vertical 9:16 portrait video frames placed side-by-side in a single row "
+        "(NOT wide horizontal/landscape boxes). Below each tall 9:16 frame, include a compact caption strip with timestamp and action/audio note. "
+        f"Visual style inside every 9:16 frame: {AFFILIATE_V2_OPTICS_PROMPT}.\n\n"
     )
     return enforcer + sanitize_affiliate_organic_prompt(base_prompt)
 
@@ -1371,77 +1452,221 @@ def build_clean_first_frame_prompt(storyboard_prompt: str, mode: str) -> str:
             f"{details_part}"
         )
     affiliate_scene1 = sanitize_affiliate_organic_prompt(scene1_block)
-    affiliate_details = f"\nVisual Subject & Setting Details:\n{sanitize_affiliate_organic_prompt(header_clean)}" if header_clean else ""
+    affiliate_details = f"\nScene & Subject Details:\n{sanitize_affiliate_organic_prompt(header_clean)}" if header_clean else ""
     return (
-        "Using the attached images strictly as visual identity references (exact same person, exact same setting/lighting, "
-        f"exact same product shape/color/details), generate ONE SINGLE VERTICAL 9:16 PORTRAIT photograph (height strictly greater than width, taller than wide, smartphone 9:16 vertical aspect ratio) in {AFFILIATE_ORGANIC_STILL_PROMPT}. "
-        "Follow the exact opening pose, framing, and camera angle described in Scene 1 below (do NOT default to mirror selfie unless Scene 1 explicitly describes one). "
-        "Strict output constraints: SINGLE full-bleed vertical 9:16 portrait photograph only, NOT landscape 16:9, NOT a multi-panel layout, NOT a grid, NOT a storyboard, NOT a collage, "
-        "NO text overlay, NO captions, NO narration box, NO borders, NO split screen.\n"
-        f"Scene 1 Still Composition: {affiliate_scene1}"
+        f"{AFFILIATE_FF_V2_PREFIX} "
+        "Match the attached product photo with 100% accuracy in shape, motif, color, and material texture. "
+        "Follow the exact opening pose, framing, and camera angle described below (do NOT default to mirror selfie unless explicitly requested).\n"
+        f"Optics & Lighting: {AFFILIATE_V2_OPTICS_PROMPT}.\n"
+        f"Opening Frame Composition: {affiliate_scene1}"
         f"{affiliate_details}"
     )
+
+
+def build_v2_direct_first_frame_prompt(
+    bagian_2b_raw: str,
+    mode: str = "affiliate",
+    char_inline_desc: str = "",
+    env_inline_desc: str = "",
+) -> str:
+    """Bangun prompt 03_first_frame.png langsung & utuh dari BAGIAN 2B tanpa mencampur storyboard atau memotong kalimat."""
+    core = re.sub(r"^```(?:text|prompt|markdown)?\s*", "", (bagian_2b_raw or "").strip(), flags=re.IGNORECASE)
+    core = re.sub(r"\s*```$", "", core).strip()
+    if not core:
+        return ""
+    if mode != "affiliate":
+        return adapt_prompt_for_project_type(core, mode)
+
+    clean_core = sanitize_affiliate_organic_prompt(core)
+    extra_context: list[str] = []
+    if char_inline_desc and char_inline_desc.lower() not in clean_core.lower():
+        extra_context.append(f"Subject context: {sanitize_affiliate_organic_prompt(char_inline_desc)}")
+    if env_inline_desc and env_inline_desc.lower() not in clean_core.lower():
+        extra_context.append(f"Indonesian room/location context: {sanitize_affiliate_organic_prompt(env_inline_desc)}")
+    context_str = ("\n" + "\n".join(extra_context)) if extra_context else ""
+
+    low_core = clean_core.lower()
+    prefix = "" if "generate a single clean vertical 9:16" in low_core else f"{AFFILIATE_FF_V2_PREFIX}\n"
+    optics = (
+        ""
+        if ("26mm phone camera deep focus" in low_core or "no dslr bokeh" in low_core)
+        else f"\nOptics & Texture Lock: {AFFILIATE_V2_OPTICS_PROMPT}."
+    )
+    prod_lock = (
+        ""
+        if "attached product" in low_core
+        else "\nProduct Accuracy: Keep 100% exact product shape, color, pattern, and material from the attached raw product photo."
+    )
+    return f"{prefix}{clean_core}{context_str}{prod_lock}{optics}".strip()
+
+
+def _strip_single_code_fence(section_text: str) -> str:
+    """Ambil isi bersih dari sebuah bagian teks; jika dibungkus 1 blok ```...```, buka pagarnya tanpa memotong isi."""
+    s = (section_text or "").strip()
+    if not s:
+        return ""
+    fenced = re.findall(r"```(?:text|prompt|markdown)?\s*([\s\S]*?)```", s, flags=re.IGNORECASE)
+    if len(fenced) == 1:
+        return fenced[0].strip()
+    s = re.sub(r"^```(?:text|prompt|markdown)?\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*```$", "", s)
+    return s.strip()
+
+
+def classify_affiliate_character_spec(char_spec: str) -> tuple[str, str]:
+    """Kembalikan (mode_karakter, deskripsi_teks).
+    mode_karakter: 'hands_only' | 'candid_auto' | 'new_sheet' | 'stock_file' | 'none'
+    """
+    raw = (char_spec or "").strip()
+    if not raw:
+        return ("candid_auto", "")
+    up = raw.upper()
+    if up.startswith("HANDS_ONLY"):
+        desc = raw.split(":", 1)[1].strip() if ":" in raw else "Natural Indonesian hands POV interacting directly with the product"
+        return ("hands_only", desc)
+    if up.startswith("CANDID_AUTO"):
+        desc = raw.split(":", 1)[1].strip() if ":" in raw else ""
+        return ("candid_auto", desc)
+    if up.startswith("NEW:"):
+        return ("new_sheet", raw.split(":", 1)[1].strip())
+    return ("stock_file", raw)
+
+
+def classify_affiliate_environment_spec(env_spec: str) -> tuple[str, str]:
+    """Kembalikan (mode_environment, deskripsi_teks).
+    mode_environment: 'text_concrete' | 'new_sheet' | 'stock_file'
+    """
+    raw = (env_spec or "").strip()
+    if not raw:
+        return ("text_concrete", "")
+    up = raw.upper()
+    if up.startswith("TEXT_CONCRETE"):
+        desc = raw.split(":", 1)[1].strip() if ":" in raw else ""
+        return ("text_concrete", desc)
+    if up.startswith("NEW:"):
+        return ("new_sheet", raw.split(":", 1)[1].strip())
+    return ("stock_file", raw)
 
 
 def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") -> dict[str, str]:
     text = raw_draft or ""
     mode = normalize_project_type(project_type, text)
-    code_blocks = re.findall(r"```(?:text|prompt)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
 
+    # 1) Prioritaskan ekstraksi berbasis header eksplisit BAGIAN 2, BAGIAN 2B, dan BAGIAN 3 agar tidak tertukar
     storyboard_prompt = ""
+    bagian_2b_prompt = ""
     flow_prompt = ""
 
+    m_sb = re.search(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2(?!\s*B)\b[^\n]*|PROMPT\s+GEMINI[^\n]*STORYBOARD[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b|BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_sb:
+        storyboard_prompt = _strip_single_code_fence(m_sb.group(1))
+
+    m_2b = re.search(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b[^\n]*|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW|BAGIAN\s*4\b|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_2b:
+        bagian_2b_prompt = _strip_single_code_fence(m_2b.group(1))
+
+    m_fl = re.search(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_fl:
+        flow_prompt = _strip_single_code_fence(m_fl.group(1))
+
+    # 2) Fallback code blocks untuk format draf lama yang belum memakai header BAGIAN 2 / 2B / 3
+    code_blocks = re.findall(r"```(?:text|prompt|markdown)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
     for blk in code_blocks:
         clean = blk.strip()
+        up_blk = clean.upper()
         if not flow_prompt and (
-            "FLOW MODE:" in clean
-            or "TIMELINE:" in clean
-            or "CHARACTER LOCK:" in clean
-            or "ONE-MOMENT" in clean.upper()
-            or "CLIP PART 1" in clean.upper()
+            "FLOW MODE:" in up_blk
+            or "TIMELINE:" in up_blk
+            or "CHARACTER LOCK:" in up_blk
+            or "ONE-MOMENT" in up_blk
+            or "CLIP PART 1" in up_blk
+            or re.search(r"(?:^|\n)\s*AUDIO(?:\s+LOCK)?\s*:", clean, flags=re.IGNORECASE)
         ):
             flow_prompt = clean
-        elif not storyboard_prompt and ("storyboard" in clean.lower() or "panel" in clean.lower()):
+        elif not bagian_2b_prompt and (
+            "SINGLE CLEAN VERTICAL 9:16" in up_blk
+            or "NOT A STORYBOARD" in up_blk
+            or "FIRST FRAME" in up_blk and "PANEL 2" not in up_blk and "00:05" not in up_blk
+        ):
+            bagian_2b_prompt = clean
+        elif not storyboard_prompt and ("storyboard" in clean.lower() or "panel" in clean.lower() or "00:00" in clean):
             storyboard_prompt = clean
 
-    if not storyboard_prompt and len(code_blocks) >= 1:
+    if not storyboard_prompt and len(code_blocks) >= 1 and code_blocks[0].strip() != bagian_2b_prompt:
         storyboard_prompt = code_blocks[0].strip()
-    if not flow_prompt and len(code_blocks) >= 2:
-        flow_prompt = code_blocks[1].strip()
-
-    # Fallback plain-text section header (untuk draf Eksekusi tanpa blok ``` ... ``` seperti BAGIAN 2 / BAGIAN 3)
-    if not storyboard_prompt:
-        m_sb = re.search(
-            r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\b[^\n]*|PROMPT\s+GEMINI[^\n]*STORYBOARD[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if m_sb:
-            storyboard_prompt = m_sb.group(1).strip()
-
     if not flow_prompt:
-        m_fl = re.search(
-            r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
-            text,
-            flags=re.IGNORECASE,
+        if len(code_blocks) >= 3:
+            flow_prompt = code_blocks[2].strip()
+        elif len(code_blocks) == 2 and not bagian_2b_prompt:
+            flow_prompt = code_blocks[1].strip()
+
+    char_matches = re.findall(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?(?:CHARACTER|CAST)(?:\*\*)?\s*:\s*([^\n]+)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    char_spec_joined = ", ".join(m.strip().strip("*") for m in char_matches if m.strip())
+    env_match = re.search(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?ENVIRONMENT(?:\*\*)?\s*:\s*([^\n]+)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    env_spec_val = env_match.group(1).strip().strip("*") if env_match else ""
+    prod_match = re.search(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?(?:PRODUCT|Produk|Endorse)(?:\*\*)?\s*:\s*([^\n]+)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    fmt_audio_match = re.search(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?FORMAT_AUDIO(?:\*\*)?\s*:\s*([^\n]+)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    format_audio = normalize_format_audio(
+        fmt_audio_match.group(1).strip().strip("*`") if fmt_audio_match else "",
+        char_spec=char_spec_joined,
+    )
+
+    char_mode, char_inline_desc = classify_affiliate_character_spec(char_spec_joined)
+    env_mode, env_inline_desc = classify_affiliate_environment_spec(env_spec_val)
+
+    if bagian_2b_prompt:
+        first_frame_prompt = build_v2_direct_first_frame_prompt(
+            bagian_2b_prompt,
+            mode=mode,
+            char_inline_desc=char_inline_desc if char_mode in ("hands_only", "candid_auto") else "",
+            env_inline_desc=env_inline_desc if env_mode == "text_concrete" else "",
         )
-        if m_fl:
-            flow_prompt = m_fl.group(1).strip()
-
-    char_matches = re.findall(r"(?:^|\n)\s*[-*]?\s*(?:CHARACTER|CAST)\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
-    char_spec_joined = ", ".join(m.strip() for m in char_matches if m.strip())
-    env_match = re.search(r"(?:^|\n)\s*[-*]?\s*ENVIRONMENT\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
-    prod_match = re.search(r"(?:^|\n)\s*[-*]?\s*(?:PRODUCT|Produk|Endorse)\s*:\s*([^\n]+)", text, flags=re.IGNORECASE)
-
-    first_frame_prompt = build_clean_first_frame_prompt(storyboard_prompt, mode) if storyboard_prompt else ""
+    elif storyboard_prompt:
+        first_frame_prompt = build_clean_first_frame_prompt(storyboard_prompt, mode)
+    else:
+        first_frame_prompt = ""
 
     return {
         "storyboard_prompt": storyboard_prompt,
+        "bagian_2b_raw": bagian_2b_prompt,
         "first_frame_prompt": first_frame_prompt,
         "flow_prompt": flow_prompt,
+        "format_audio": format_audio,
         "character_spec": char_spec_joined,
-        "environment_spec": env_match.group(1).strip() if env_match else "",
-        "product_hint": prod_match.group(1).strip() if prod_match else "",
+        "character_mode": char_mode,
+        "character_inline_desc": char_inline_desc,
+        "environment_spec": env_spec_val,
+        "environment_mode": env_mode,
+        "environment_inline_desc": env_inline_desc,
+        "product_hint": prod_match.group(1).strip().strip("*") if prod_match else "",
     }
 
 
@@ -3776,6 +4001,8 @@ async def generate_video_on_flow(
     first_frame_path: Path | None,
     out_video_path: Path,
     extra_ingredients: list[Path] | None = None,
+    format_audio: str = "SILENT_ACTION_BROLL",
+    project_type: str = "affiliate",
 ) -> bool:
     print("[Google Flow] Langkah 1/5: Membuka beranda Google Flow & menyiapkan project baru...")
     await wait_if_google_login(page, "Google Flow")
@@ -4050,7 +4277,12 @@ async def generate_video_on_flow(
         part1_prompt = f"Vertical 9:16 portrait video. Use the attached image strictly as the exact opening First Frame (00:00), no grid or storyboard overlay.\n{part1_prompt}"
     elif target_first_frame and "exact opening first frame" not in part1_prompt.lower():
         part1_prompt = f"Use the attached image strictly as the exact opening First Frame (00:00). Do not render any storyboard grid or text box.\n{part1_prompt}"
-    part2_prompt = flow_plan["part2"]
+    part1_prompt = enforce_flow_audio_lock(part1_prompt, format_audio=format_audio, project_type=project_type)
+    part2_prompt = (
+        enforce_flow_audio_lock(flow_plan["part2"], format_audio=format_audio, project_type=project_type)
+        if flow_plan["part2"]
+        else ""
+    )
     is_extend_mode = flow_plan["mode"] == "extend" and bool(part2_prompt)
 
     if not part1_prompt:
@@ -4534,35 +4766,44 @@ def _build_cinematography_vision_prompt(
     views_text: str,
 ) -> str:
     return (
-        "You are a senior documentary smartphone cinematographer reverse-engineering a viral Indonesian TikTok product review video.\n"
-        "Analyze the attached 3x3 contact sheet (00:00 to 00:08) strictly for REAL optical camera behavior, lighting imperfections, "
-        "and non-CGI physical realism.\n"
+        "You are a senior documentary smartphone video analyst reverse-engineering a viral Indonesian TikTok product video (V2 Real-TikTok Engine).\n"
+        "Analyze the attached 3x3 contact sheet (00:00 to 00:08) strictly for raw unedited ~26mm smartphone camera behavior, "
+        "real Indonesian room/street lighting imperfections, concrete physical product actions, and audio format suitability.\n"
         f"Context: keyword='{keyword}', category='{product_category}', views='{views_text}', caption='{caption[:300]}'.\n\n"
         "Return ONLY valid raw JSON (no markdown commentary outside JSON) with this exact schema:\n"
         "{\n"
         '  "visual_dna": {\n'
-        '    "camera_lens_feel": "focal length feel, phone sensor behavior, lens distortion",\n'
-        '    "framing_and_angle": "exact shot scale, eye/chest/low angle, subject placement",\n'
-        '    "camera_movement": "handheld micro-shake, pan, tilt, static tripod, or walking POV",\n'
-        '    "lighting_direction_and_quality": "ambient daylight/indoor source, uneven shadows, highlight roll-off",\n'
-        '    "color_and_exposure": "white balance warmth, contrast, ungraded phone dynamic range",\n'
-        '    "skin_and_fabric_realism": "pores, fabric wrinkles, natural drape, specular texture",\n'
-        '    "environment_imperfections": "background clutter, wall texture, real everyday details",\n'
-        '    "viral_hook_0_3s": "what visually hooks viewers in frames 00:00-00:02",\n'
-        '    "pacing_rhythm": "cut cadence or continuous action rhythm across 00:00-00:08"\n'
+        '    "audio_format_recommendation": "SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK",\n'
+        '    "physical_product_action": "concrete hand/body tactile action on the product (e.g. pinching & shaking fabric drape, outdoor walking steps, rubbing texture on back of hand - NOT static presenter holding)",\n'
+        '    "required_framing_for_product": "exact framing distance needed so product features are fully legible (e.g. medium_full_thigh_up, full_body, low_angle_feet, hands_closeup_pov, waist_up_tabletop)",\n'
+        '    "phone_optics_and_imperfections": "~26mm phone deep focus (background legible, NO DSLR bokeh), real Indonesian ceiling LED bulb or uneven daylight, phone sensor noise & compression, everyday home/street clutter",\n'
+        '    "camera_lens_feel": "~26mm smartphone wide lens deep focus behavior and natural perspective",\n'
+        '    "framing_and_angle": "exact shot scale, camera height, and subject placement",\n'
+        '    "camera_movement": "handheld micro-shake, static leaning phone, or walking POV",\n'
+        '    "lighting_direction_and_quality": "ordinary overhead LED bulb or window daylight, uneven shadows, ungraded highlights",\n'
+        '    "color_and_exposure": "ungraded phone auto-exposure and auto-white-balance",\n'
+        '    "skin_and_fabric_realism": "natural skin pores, real fabric creases and movement",\n'
+        '    "environment_imperfections": "lived-in Indonesian room/street textures, cables, tiles, everyday background items",\n'
+        '    "viral_hook_0_3s": "what physical visual action hooks viewers in 00:00-00:02",\n'
+        '    "pacing_rhythm": "continuous movement rhythm across 00:00-00:08"\n'
         "  },\n"
         '  "prompt_blueprint": {\n'
-        '    "character_realism_rules": "actionable English prompt rules for authentic human look",\n'
-        '    "environment_realism_rules": "actionable English prompt rules for lived-in Indonesian location",\n'
-        '    "product_detail_rules": "how to keep product texture/scale physically grounded",\n'
-        '    "first_frame_formula": "1-sentence English formula for opening 9:16 still frame",\n'
-        '    "flow_video_motion_formula": "1-2 sentence English motion prompt formula for natural handheld video"\n'
+        '    "audio_format_recommendation": "SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK",\n'
+        '    "physical_product_action": "exact English action phrase describing hands/body manipulating or demonstrating the product",\n'
+        '    "required_framing_for_product": "recommended framing scale matching product anatomy",\n'
+        '    "phone_optics_and_imperfections": "concise English phone deep-focus & real Indonesian lighting imperfection rules",\n'
+        '    "character_realism_rules": "everyday Indonesian person or HANDS_ONLY rules without model/avatar polish",\n'
+        '    "environment_realism_rules": "ordinary Indonesian room/outdoor rules (strictly NO IKEA/Pinterest showroom look)",\n'
+        '    "product_detail_rules": "how to keep product texture, drape, and scale physically accurate",\n'
+        '    "first_frame_formula": "1-sentence English formula for clean single 9:16 candid raw smartphone photo",\n'
+        '    "flow_video_motion_formula": "1-2 sentence English motion + audio lock formula for Google Flow"\n'
         "  },\n"
         '  "anti_animation_cues": [\n'
-        '    "5 to 6 concise technical optical imperfection cues that prevent CGI/3D/plastic look"\n'
+        '    "5 to 6 concise raw smartphone optical imperfection cues (deep focus, LED bulb cast, sensor noise, NO DSLR bokeh)"\n'
         "  ]\n"
         "}\n"
-        "NEVER use CGI/ad buzzwords like hyper-realistic, photorealistic, 8k, cinematic lighting, or 60fps."
+        "STRICTLY FORBIDDEN WORDS in your JSON: NEVER write DSLR, shallow depth of field, creamy bokeh, filmic warmth, "
+        "hyper-realistic, photorealistic, 8k, ProRes, Rec.709, iPhone 18 Pro, cinematic lighting, studio glow, or 60fps."
     )
 
 
@@ -4648,12 +4889,24 @@ async def analyze_reference_frames_on_gemini(
 
     parsed = _extract_json_object_safe(received_txt)
     if parsed and ("visual_dna" in parsed or "prompt_blueprint" in parsed):
-        print(f"[+] [Gemini Vision] Bedah sinematografi JSON berhasil ({len(received_txt)} char).")
+        def _clean_v2_obj(val: Any) -> Any:
+            if isinstance(val, str):
+                return sanitize_affiliate_organic_prompt(val)
+            if isinstance(val, list):
+                return [_clean_v2_obj(x) for x in val]
+            if isinstance(val, dict):
+                return {k: _clean_v2_obj(v) for k, v in val.items()}
+            return val
+
+        vdna = _clean_v2_obj(parsed.get("visual_dna") or {})
+        pblue = _clean_v2_obj(parsed.get("prompt_blueprint") or {})
+        cues = _clean_v2_obj(parsed.get("anti_animation_cues") or [])
+        print(f"[+] [Gemini Vision] Bedah sinematografi JSON V2 berhasil ({len(received_txt)} char).")
         return {
             "ok": True,
-            "visual_dna": parsed.get("visual_dna") or {},
-            "prompt_blueprint": parsed.get("prompt_blueprint") or {},
-            "anti_animation_cues": parsed.get("anti_animation_cues") or [],
+            "visual_dna": vdna,
+            "prompt_blueprint": pblue,
+            "anti_animation_cues": cues,
             "raw_text": received_txt[:1200],
         }
     return {
@@ -4715,11 +4968,27 @@ async def run_render_pipeline(
 
     parsed = extract_prompts_from_draft(raw_draft, project_type=mode)
     sb_prompt = storyboard_prompt.strip() or parsed["storyboard_prompt"]
-    ff_prompt = adapt_prompt_for_project_type(first_frame_prompt.strip() or parsed["first_frame_prompt"], mode)
-    fl_prompt = adapt_prompt_for_project_type(flow_prompt.strip() or parsed["flow_prompt"], mode)
+    raw_ff_source = first_frame_prompt.strip() or parsed["first_frame_prompt"]
+    if mode == "affiliate":
+        ff_prompt = sanitize_affiliate_organic_prompt(raw_ff_source)
+        if ff_prompt and "generate a single clean vertical 9:16" not in ff_prompt.lower():
+            ff_prompt = f"{AFFILIATE_FF_V2_PREFIX}\n{ff_prompt}"
+    else:
+        ff_prompt = adapt_prompt_for_project_type(raw_ff_source, mode)
+    format_audio = parsed.get("format_audio", "SILENT_ACTION_BROLL")
+    fl_prompt_base = adapt_prompt_for_project_type(flow_prompt.strip() or parsed["flow_prompt"], mode)
+    fl_prompt = enforce_flow_audio_lock(fl_prompt_base, format_audio=format_audio, project_type=mode)
     char_spec = parsed["character_spec"]
+    char_mode = parsed.get("character_mode", "stock_file")
     env_spec = parsed["environment_spec"]
+    env_mode = parsed.get("environment_mode", "stock_file")
     product_hint = parsed["product_hint"]
+    has_bagian_2b = bool(parsed.get("bagian_2b_raw"))
+
+    print(
+        f"[*] [Engine V2 Config] FORMAT_AUDIO={format_audio} | CHAR_MODE={char_mode} ({char_spec[:48] or '-'}) | "
+        f"ENV_MODE={env_mode} ({env_spec[:48] or '-'}) | BAGIAN_2B={'DIRECT' if has_bagian_2b else 'FALLBACK_SCENE1'}"
+    )
 
     out_dir = CONFIG["output_root"] / clean_tid
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -4832,18 +5101,47 @@ async def run_render_pipeline(
                 print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. Menghentikan pipeline sebelum Storyboard/Flow.")
 
         if not want_new_char:
-            if mode in ("short", "animation") and re.search(r"[,;+]", char_spec or ""):
+            if mode == "affiliate":
+                if char_mode == "stock_file" and char_spec:
+                    # Hanya lampirkan stok karakter jika nama file stok benar-benar cocok (bukan fallback acak)
+                    matched_c = resolve_multiple_assets(CONFIG["char_assets_dir"], char_spec)
+                    exact_c = [
+                        p for p in matched_c
+                        if char_spec.strip().strip('"\'`').lower() in p.name.lower()
+                        or p.stem.lower() in char_spec.lower()
+                    ]
+                    char_paths = exact_c[:1]
+                    char_path = char_paths[0] if char_paths else None
+                    if not char_path:
+                        print(f"[*] [Engine V2] CHARACTER '{char_spec}' bukan file stok di Drive — lanjut mode deskripsi teks tanpa sheet karakter.")
+                else:
+                    print(f"[*] [Engine V2] CHARACTER mode={char_mode.upper()} — tanpa lampiran sheet karakter 11-panel.")
+            elif mode in ("short", "animation") and re.search(r"[,;+]", char_spec or ""):
                 char_paths = resolve_multiple_assets(CONFIG["char_assets_dir"], char_spec)
                 char_path = char_paths[0] if char_paths else None
             else:
                 char_path = resolve_existing_asset(CONFIG["char_assets_dir"], char_spec)
                 char_paths = [char_path] if char_path else []
         if not want_new_env:
-            env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
+            if mode == "affiliate":
+                if env_mode == "stock_file" and env_spec:
+                    matched_e = resolve_multiple_assets(CONFIG["env_assets_dir"], env_spec)
+                    exact_e = [
+                        p for p in matched_e
+                        if env_spec.strip().strip('"\'`').lower() in p.name.lower()
+                        or p.stem.lower() in env_spec.lower()
+                    ]
+                    env_path = exact_e[0] if exact_e else None
+                    if not env_path:
+                        print(f"[*] [Engine V2] ENVIRONMENT '{env_spec}' bukan file stok di Drive — lanjut mode TEXT_CONCRETE tanpa sheet kamar stok.")
+                else:
+                    print("[*] [Engine V2] ENVIRONMENT mode=TEXT_CONCRETE — tanpa lampiran gambar kamar stok lama (anti-IKEA).")
+            else:
+                env_path = resolve_existing_asset(CONFIG["env_assets_dir"], env_spec)
 
-        results["character_asset"] = str(char_path) if char_path else ""
+        results["character_asset"] = str(char_path) if char_path else char_mode.upper()
         results["character_assets"] = [str(p) for p in char_paths]
-        results["environment_asset"] = str(env_path) if env_path else ""
+        results["environment_asset"] = str(env_path) if env_path else env_mode.upper()
 
         # Cek Smart Resume & aturan per mode untuk 01_product_set.png
         need_prod_set = False
@@ -4928,12 +5226,26 @@ async def run_render_pipeline(
                             await page.wait_for_timeout(2000)
                             await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
 
-                    prod_ref = (prod_set_path if prod_set_path.exists() else raw_prod_path) if use_product_ref else None
-                    ref_sheets = [
-                        p
-                        for p in (*char_paths, env_path, prod_ref)
-                        if p and p.exists()
-                    ]
+                    if mode == "affiliate":
+                        # V2 Lean Attachment Pipeline (Anti-33-Panel Dilution):
+                        # Prioritaskan 00_product_raw.jpg asli Shopee; pakai 01_product_set.png hanya jika 00_product_raw.jpg tidak ada
+                        ff_prod_ref = (
+                            raw_prod_path
+                            if (use_product_ref and raw_prod_path.exists())
+                            else (prod_set_path if (use_product_ref and prod_set_path.exists()) else None)
+                        )
+                        sb_prod_ref = ff_prod_ref
+                        sb_ref_sheets = [p for p in (*char_paths, env_path, sb_prod_ref) if p and p.exists()]
+                        ff_ref_sheets = [p for p in (ff_prod_ref, *char_paths, env_path) if p and p.exists()]
+                        print(
+                            f"[*] [Engine V2 Attachments] Storyboard={[p.name for p in sb_ref_sheets]} | "
+                            f"FirstFrame={[p.name for p in ff_ref_sheets]}"
+                        )
+                    else:
+                        prod_ref = (prod_set_path if prod_set_path.exists() else raw_prod_path) if use_product_ref else None
+                        sb_ref_sheets = [p for p in (*char_paths, env_path, prod_ref) if p and p.exists()]
+                        ff_ref_sheets = sb_ref_sheets
+
                     if need_sb:
                         page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                         results["storyboard_saved"] = await generate_image_on_gemini(
@@ -4941,13 +5253,15 @@ async def run_render_pipeline(
                             prompt_text=build_split_storyboard_prompt(
                                 sb_prompt,
                                 project_type=mode,
-                                has_product=bool(prod_ref and prod_ref.exists()),
+                                has_product=bool(use_product_ref and (raw_prod_path.exists() or prod_set_path.exists())),
+                                has_char_ref=bool(char_paths),
+                                has_env_ref=bool(env_path and env_path.exists()),
                             ),
                             out_path=sb_path,
-                            label=f"[Storyboard 9:16] [{mode}] (75/25 Split)",
-                            attach_files=ref_sheets,
+                            label=f"[Storyboard 9:16] [{mode}] ({'3-Vertical-Row V2' if mode == 'affiliate' else '75/25 Split'})",
+                            attach_files=sb_ref_sheets,
                             task_id=task_id or clean_tid,
-                            require_portrait_9_16=True,
+                            require_portrait_9_16=(mode != "affiliate"),
                             notify_bridge_on_fail=False,
                         )
                         if not results["storyboard_saved"] and LAST_GEMINI_ERROR.get("reason"):
@@ -4955,15 +5269,17 @@ async def run_render_pipeline(
                         if need_ff:
                             page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
                             await page.wait_for_timeout(2500)
-                            await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (reset tool-limit)")
+                            await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (sesi bersih V2)")
                     if need_ff:
                         page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
+                        if not need_sb and not need_prod_set:
+                            await open_fresh_gemini_notebook_turn(page, "sesi bersih langsung 03_first_frame.png")
                         results["first_frame_saved"] = await generate_image_on_gemini(
                             page,
                             prompt_text=ff_prompt,
                             out_path=ff_path,
-                            label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Still)",
-                            attach_files=ref_sheets,
+                            label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Candid Raw)",
+                            attach_files=ff_ref_sheets,
                             task_id=task_id or clean_tid,
                             require_portrait_9_16=True,
                             notify_bridge_on_fail=False,
@@ -5047,6 +5363,8 @@ async def run_render_pipeline(
                         first_frame_path=ff_path if ff_path.exists() else None,
                         out_video_path=vid_path,
                         extra_ingredients=extra_refs,
+                        format_audio=format_audio,
+                        project_type=mode,
                     )
                     if not results["video_saved"] and LAST_FLOW_ERROR.get("reason"):
                         results["flow_error_reason"] = LAST_FLOW_ERROR["reason"]

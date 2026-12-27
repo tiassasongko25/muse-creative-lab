@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-25 22:18 WIB
+- **Terakhir diperbarui:** 2026-12-27 17:16 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -84,7 +84,16 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ## 5. Catatan Perubahan Terbaru & Kendala Terakhir
 
-### Perubahan Terbaru (2026-12-25)
+### Perubahan Terbaru (2026-12-27)
+- **Diubah/Dibuat:**
+  - **Perombakan Total "Real-TikTok Adaptive Engine V2" — Anti-AI, Anti-Avatar, Anti-IKEA, Adaptive Audio (`flow_studio_scrapling.py`, `tiktok_scout_scrapling.py`, `supabase/functions/bridge/index.ts`):**
+    1) **Parsing Field V2 & Prompt `BAGIAN 2B` Utuh (`flow_studio_scrapling.py`):** Mendukung `FORMAT_AUDIO:` (`SILENT_ACTION_BROLL` default, `HANDS_ONLY_POV`, `CASUAL_NATIVE_TALK`), `CHARACTER: HANDS_ONLY` / `CANDID_AUTO:`, `ENVIRONMENT: TEXT_CONCRETE:` (default anti-IKEA tanpa melampirkan sheet kamar stok lama), serta ekstraksi langsung & utuh `BAGIAN 2B` (`PROMPT FIRST FRAME`) tanpa tercampur teks storyboard atau terpotong kalimat (fallback aman bila draf lama).
+    2) **Pembungkus Optik HP Mentah V2 & Layout Storyboard 3-Frame Vertikal (`flow_studio_scrapling.py`):** Menghapus total seluruh kata pemicu tampilan AI/DSLR (`hyper-realistic`, `photorealistic`, `8k`, `iPhone 18 Pro`, `ProRes`, `Rec.709`, `shallow depth of field`, `bokeh`, `filmic warmth`, `cinematic lighting`, `studio glow`, `clean white background`), menggantinya dengan optik HP `~26mm phone camera deep focus (background remains legible, NO DSLR bokeh)` + lampu nyata Indonesia, serta mengubah layout `02_storyboard.png` affiliate menjadi 3 frame vertikal 9:16 berjejer 1 baris.
+    3) **Lean Attachment Pipeline `03_first_frame.png` & Hard Audio-Lock Guard (`flow_studio_scrapling.py`):** Pada kategori `affiliate`, `03_first_frame.png` memprioritaskan `00_product_raw.jpg` asli Shopee tanpa memaksa menempel 3 lembar 11-panel sekaligus, dijalankan di sesi bersih dengan prefiks foto tunggal 9:16, serta mengunci `fl_prompt` (baik ONE-SHOT maupun EXTEND 2 tahap) dengan blok keras `Audio:` (silent ambient tanpa dialog/musik/tawa untuk `SILENT_ACTION_BROLL`/`HANDS_ONLY_POV`, atau raw phone mic hanya kata berkutip untuk `CASUAL_NATIVE_TALK`).
+    4) **Upgrade Vision Trend Analyzer V2 (`flow_studio_scrapling.py` & `tiktok_scout_scrapling.py`):** Menambahkan ekstraksi `audio_format_recommendation`, `physical_product_action`, `required_framing_for_product`, dan `phone_optics_and_imperfections` (bebas istilah DSLR/bokeh) ke JSON `visual_dna` & `prompt_blueprint` serta ringkasan `[TIKTOK_TREND_READY]`.
+    5) **Arahan Konteks V2 & 4 Guard Ketat di `supabase/functions/bridge/index.ts`:** Memperbarui `role_guidance` `GET /bridge/context` ke standar V2 dan memasang 4 Guard HTTP 400 pada `POST /bridge` untuk draf akhir `Eksekusi` affiliate (wajib `FORMAT_AUDIO:`, wajib `BAGIAN 2B` + blok `Audio:` eksplisit di `BAGIAN 3`, tolak kata terlarang AI/DSLR, dan wajib interaksi fisik nyata pada produk tanpa tangan mengambang).
+
+### Perubahan Sebelumnya (2026-12-25)
 - **Diubah/Dibuat:**
   - **Self-Healing Auto-Inspect & Auto-Resolve DOM Engine + Perbaikan 3 Bug Kritis (`flow_studio_scrapling.py`):**
     1) **Self-Healing DOM Engine (`auto_heal_find_and_click` + `logs/flow_healed_selectors.json`):** Memanen elemen interaktif langsung dari DOM menembus `shadowRoot` (tanpa hash `_ngcontent`), membersihkan overlay `.cdk-overlay-backdrop` penghalang, memberi skor semantik (`aria-label`, `data-test-id`, `role`, teks), mengklik kandidat terbaik, dan menyimpan selector sembuh secara permanen. Terpasang pada aksi kritis Gemini Web (`gemini_send_button`, `gemini_redo_button`, `gemini_try_again_option`) dan Google Flow (`flow_projects_tab`, `flow_new_project_btn`, `flow_add_to_prompt_btn`, `flow_approve_radio` dengan guard kredit maks 1x/klip).

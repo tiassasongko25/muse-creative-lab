@@ -1576,14 +1576,21 @@ async def run_discover_trend(
             return {"aborted": True, "reason": "aborted_by_stop", "keyword": kw}
 
         if saved_refs:
-            lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok (No-Login) untuk '{kw}' (Kategori: {cat}):"]
+            lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok (No-Login V2) untuk '{kw}' (Kategori: {cat}):"]
             for i, r in enumerate(saved_refs, start=1):
-                hook = (r.get("visual_dna") or {}).get("viral_hook_0_3s") or "-"
-                cam = (r.get("visual_dna") or {}).get("camera_lens_feel") or "-"
+                vdna = r.get("visual_dna") or {}
+                pblue = r.get("prompt_blueprint") or {}
+                hook = vdna.get("viral_hook_0_3s") or "-"
+                audio_rec = vdna.get("audio_format_recommendation") or pblue.get("audio_format_recommendation") or "SILENT_ACTION_BROLL"
+                phys_act = vdna.get("physical_product_action") or pblue.get("physical_product_action") or "-"
+                req_frame = vdna.get("required_framing_for_product") or pblue.get("required_framing_for_product") or vdna.get("framing_and_angle") or "-"
+                optics = vdna.get("phone_optics_and_imperfections") or vdna.get("camera_lens_feel") or "-"
                 lines.append(
                     f"{i}. @{r['author']} ({r['views_text']} views) — {r['video_url']}\n"
+                    f"   • Format Audio V2: {audio_rec} | Framing Wajib: {req_frame}\n"
+                    f"   • Aksi Fisik Produk: {phys_act}\n"
                     f"   • Hook 0-3s: {hook}\n"
-                    f"   • Kamera/Lensa: {cam}\n"
+                    f"   • Optik HP Mentah: {optics}\n"
                     f"   • Contact Sheet: {r.get('contact_sheet_url') or r['local_dir']}"
                 )
             post_to_muse_bridge(
