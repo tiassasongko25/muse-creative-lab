@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-27 22:21 WIB
+- **Terakhir diperbarui:** 2026-12-27 23:02 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-27)
 - **Diubah/Dibuat:**
+  - **Sistem Filter & Skoring Foto Produk Bersih 3 Lapis — Anti Poster Infografis & Kolase (`shopee_scout_scrapling.py`):**
+    1) **Lapis 1 (Isolasi Sumber Foto PDP):** Jalur API PDP hanya mengambil `item.images` + `tier_variations[].images` (tanpa gambar deskripsi); fallback DOM `extract_pdp_dom` mengunci pengambilan `<img>` memakai koordinat dokumen (`docY < 1050` dan di atas heading `Spesifikasi Produk`/`Deskripsi Produk`/`Penilaian Produk`), mengecualikan `.product-detail`, `[class*="description"]`, ulasan, profil toko, avatar `11134233-`, serta membersihkan `_tn` dan mengumpulkan hingga 8 kandidat unik per produk.
+    2) **Lapis 2 & 3 (`evaluate_product_image_bytes` & `score_and_select_clean_product_image`):** Evaluasi otomatis memakai `PIL` + `cv2`/`numpy` (fallback graceful `PIL`-only bila `cv2` absen): hard-reject resolusi `< 350px` dan rasio poster/banner (`< 0.72` atau `> 1.38`), deteksi kolase/grid multi-foto (`-50`), deteksi kepadatan teks/infografis/size chart (`> 0.22` `-60`, `0.10-0.22` `-30`, `<= 0.06` `+15`), penalti layout promo latar putih berlebih (`-25`), bonus persegi (`+10`) dan sumber variasi SKU (`+8`).
+    3) **Seleksi & Reorder Aman:** Memilih kandidat terbaik skor `>= 60` (fallback kandidat terbaik lolos rasio atau `thumbnail_url` bersih `shopee_candidates.json`), mengurutkan ulang `gallery_images` dari skor tertinggi di `shopee_enriched_eksekusi.json`, dan mencetak ringkasan `[ImageFilter]` per produk di terminal `:8765`.
   - **Gelombang 3 — P2 Pengalaman Publish 1-Klik, Safe-Zone TikTok/Reels & Optimasi Performa Bundle (`src/App.jsx`, `src/components/MessageBubble.jsx`, `src/components/ChatView.jsx`, `src/lib/bridge.js`, `vite.config.js`, `supabase/functions/bridge/index.ts`):**
     1) **Tombol 1-Klik `"Setuju & Render Sekarang"` (`MessageBubble.jsx`, `App.jsx`, `bridge.js`):** Pada kartu **Approval 1: Izin Render (Flow Studio)**, tombol utama emerald menjalankan 2 langkah sekaligus: kirim `[KEPUTUSAN: <TASK_ID>] SETUJU` ke `/bridge`, kunci kartu approval, lalu otomatis memicu `POST :8766/render-pipeline` dengan draf `Eksekusi` terakhir di ruang proyek (`findLatestEksekusiDraft`) + notifikasi toast status.
     2) **Kartu `"Siap Posting"` (`PublishKitCard`) + Toggle `"Cek Safe-Zone"` (`MessageBubble.jsx`, `ChatView.jsx`, `bridge.js`, `bridge/index.ts` — Deployed):** Tampil otomatis saat ruang proyek sudah memiliki `04_video.mp4` (`extractPublishKitData`), dilengkapi pemutar video 9:16 + overlay panduan **Safe-Zone TikTok/Reels** (bar ikon kanan Like/Comment/Save/Share + area bawah Caption & Keranjang Kuning), tombol **Download MP4**, ringkasan produk/harga (*cek ulang sebelum post*)/`FORMAT_AUDIO`, tombol **Salin 1-Klik** (Caption TikTok/Shopee `#affiliate`, Caption Reels, Teks Layar), tautan **Buka Produk Shopee**, serta tombol **"Tandai Sudah Publish"** (`action: mark_published` / `OWNER_PUBLISHED` di `bridge/index.ts` + localStorage).

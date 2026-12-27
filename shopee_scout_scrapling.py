@@ -1210,6 +1210,14 @@ def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id:
             for img_h in (item.get("images") or [])
             if img_h
         ]
+        variant_urls = []
+        seen_v = set()
+        for tv in tier_variations:
+            for opt in tv.get("options") or []:
+                u = (opt.get("image_url") or "").strip()
+                if u and u not in seen_v:
+                    seen_v.add(u)
+                    variant_urls.append(u)
 
         raw_price = item.get("price", 0)
         price_idr = int(raw_price / 100000) if raw_price and raw_price > 100000 else raw_price
@@ -1228,6 +1236,7 @@ def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id:
             "specifications": specs,
             "description": (item.get("description") or "").strip(),
             "gallery_images": gallery_urls,
+            "variant_images": variant_urls,
         }
 
     return None
@@ -1705,13 +1714,39 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
                 description = descMatch[1].trim().slice(0, 2000);
             }
 
+            // Lapis 1: Isolasi ketat foto produk hanya dari galeri media utama atas lipatan & thumbnail variasi SKU
+            let descCutY = 0;
+            const cutHeadings = Array.from(document.querySelectorAll('h2, h3, div, span, section')).filter(el => {
+                const t = (el.innerText || '').trim();
+                return /^(?:spesifikasi\\s+produk|deskripsi\\s+produk|penilaian\\s+produk)$/i.test(t);
+            });
+            for (const h of cutHeadings) {
+                const hr = h.getBoundingClientRect();
+                const hy = hr.top + window.scrollY;
+                if (hy > 400 && (descCutY === 0 || hy < descCutY)) {
+                    descCutY = hy;
+                }
+            }
+
             const rawImgs = Array.from(document.querySelectorAll('img[src*="susercontent"], picture img'));
             const scored = [];
+            const variantImgs = [];
             const seenSrc = new Set();
             for (const img of rawImgs) {
-                if (img.closest('header, nav, [role="banner"], [class*="navbar"], [class*="header"], [class*="avatar"]')) {
+                if (
+                    img.closest(
+                        'header, nav, [role="banner"], [class*="navbar"], [class*="header"], [class*="avatar"], ' +
+                        '.product-detail, [class*="description"], [class*="product-rating"], [class*="review"], ' +
+                        '[class*="shop-page"], [class*="similar"], [class*="recommend"]'
+                    )
+                ) {
                     continue;
                 }
+                const r = img.getBoundingClientRect();
+                const docY = r.top + window.scrollY;
+                if (docY >= 1050) continue;
+                if (descCutY > 0 && docY >= descCutY - 20) continue;
+
                 const src = (img.currentSrc || img.getAttribute('src') || '').trim();
                 if (!src.startsWith('http')) continue;
                 const cleanUrl = src.split('?')[0];
@@ -1722,18 +1757,19 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
 
                 const nw = img.naturalWidth || 0;
                 const nh = img.naturalHeight || 0;
-                const r = img.getBoundingClientRect();
                 const cw = r.width || 0;
                 const ch = r.height || 0;
-                const inHeroZone = r.top >= 80 && r.top <= 950 ? 1 : 0;
-                if (nw < 250 && cw < 250 && !(isTnThumb && inHeroZone)) continue;
-                if (r.top < 110 && ch < 120) continue;
+                const isVariant = Boolean(img.closest('button, [class*="variation"], [class*="tier"]'));
+                const inHeroZone = docY >= 70 && docY <= 980 ? 1 : 0;
+                if (!isVariant && nw < 250 && cw < 250 && !(isTnThumb && inHeroZone)) continue;
+                if (docY < 110 && ch < 120) continue;
 
                 seenSrc.add(finalSrc);
                 const area = Math.max(nw * nh, cw * ch);
-                scored.push({ src: finalSrc, inHeroZone, area });
+                scored.push({ src: finalSrc, inHeroZone, isVariant, area });
+                if (isVariant) variantImgs.push(finalSrc);
             }
-            scored.sort((a, b) => (b.inHeroZone - a.inHeroZone) || (b.area - a.area));
+            scored.sort((a, b) => (b.inHeroZone - a.inHeroZone) || ((a.isVariant ? 1 : 0) - (b.isVariant ? 1 : 0)) || (b.area - a.area));
             const gallery = scored.map(x => x.src).slice(0, 8);
 
             return {
@@ -1747,6 +1783,7 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
                 specifications: specs,
                 description,
                 gallery_images: gallery,
+                variant_images: variantImgs.slice(0, 6),
             };
         }"""
     )
@@ -1768,6 +1805,7 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
         "specifications": raw.get("specifications") or {},
         "description": raw.get("description") or "",
         "gallery_images": raw.get("gallery_images") or [],
+        "variant_images": raw.get("variant_images") or [],
     }
 
 
@@ -1815,6 +1853,303 @@ def clean_pdp_detail(detail: dict[str, Any]) -> dict[str, Any]:
                 detail["stock_total"] = 99
                 detail["stock_source"] = "available_flag"
     return detail
+
+
+# ==============================================================================
+# LAPIS 2 & 3: FILTER & SKORING KEBERSIHAN FOTO PRODUK (ANTI INFOGRAFIS / KOLASE)
+# ==============================================================================
+def _fetch_image_bytes(url: str, timeout_sec: float = 8.0) -> bytes | None:
+    if not url or not url.startswith("http"):
+        return None
+    req = Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+            "Referer": "https://shopee.co.id/",
+        },
+        method="GET",
+    )
+    try:
+        with urlopen(req, timeout=timeout_sec) as resp:
+            data = resp.read()
+            if data and len(data) >= 2000:
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def evaluate_product_image_bytes(
+    img_bytes: bytes,
+    is_variant: bool = False,
+) -> dict[str, Any]:
+    """Evaluasi 1 kandidat foto produk memakai PIL + cv2/numpy (graceful fallback PIL-only bila cv2 absen)."""
+    try:
+        from io import BytesIO
+        from PIL import Image  # type: ignore
+
+        with Image.open(BytesIO(img_bytes)) as pil_im:
+            rgb_im = pil_im.convert("RGB")
+            w, h = rgb_im.size
+    except Exception as exc:
+        return {"rejected": True, "score": 0, "reason": f"decode_err({exc})", "tags": ["decode_err"], "w": 0, "h": 0}
+
+    if min(w, h) < 350:
+        return {
+            "rejected": True,
+            "score": 0,
+            "reason": f"small={w}x{h}",
+            "tags": [f"small={w}x{h}"],
+            "w": w,
+            "h": h,
+        }
+
+    aspect_ratio = w / float(h)
+    if aspect_ratio < 0.72 or aspect_ratio > 1.38:
+        return {
+            "rejected": True,
+            "score": 0,
+            "reason": f"ratio={aspect_ratio:.2f} infographic",
+            "tags": ["infographic_ratio"],
+            "w": w,
+            "h": h,
+            "aspect_ratio": round(aspect_ratio, 3),
+        }
+
+    score = 100
+    tags: list[str] = []
+    if 0.90 <= aspect_ratio <= 1.12:
+        score += 10
+
+    text_density = 0.0
+    white_ratio = 0.0
+    collage_detected = False
+
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+
+        arr_rgb = np.array(rgb_im)
+        max_dim = 600
+        scale = min(1.0, max_dim / float(max(w, h)))
+        if scale < 1.0:
+            work_rgb = cv2.resize(arr_rgb, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        else:
+            work_rgb = arr_rgb
+
+        wh, ww = work_rgb.shape[:2]
+        gray = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2GRAY)
+
+        # 1) Deteksi rasio piksel putih polos (RGB > 245)
+        white_mask = (work_rgb[:, :, 0] > 245) & (work_rgb[:, :, 1] > 245) & (work_rgb[:, :, 2] > 245)
+        white_ratio = float(np.mean(white_mask))
+
+        # 2) Deteksi Kolase / Multi-Grid:
+        #    (a) Garis gutter putih/polos internal di 20%-80% sumbu X/Y yang memisahkan 2 sisi konten non-putih
+        y0, y1 = int(wh * 0.20), int(wh * 0.80)
+        x0, x1 = int(ww * 0.20), int(ww * 0.80)
+
+        h_gutter = False
+        if y1 > y0:
+            row_means = gray[y0:y1, :].mean(axis=1)
+            row_stds = gray[y0:y1, :].std(axis=1)
+            row_bright_frac = (gray[y0:y1, :] > 235).mean(axis=1)
+            cand_rows = np.where((row_means > 235) & (row_stds < 8.0) & (row_bright_frac >= 0.75))[0]
+            if len(cand_rows) > 0:
+                gy = y0 + int(cand_rows[len(cand_rows) // 2])
+                top_nonwhite = float((gray[:gy, :] < 230).mean()) if gy > 10 else 0.0
+                bot_nonwhite = float((gray[gy + 1 :, :] < 230).mean()) if (wh - gy) > 10 else 0.0
+                if top_nonwhite > 0.22 and bot_nonwhite > 0.22:
+                    h_gutter = True
+
+        v_gutter = False
+        if x1 > x0:
+            col_means = gray[:, x0:x1].mean(axis=0)
+            col_stds = gray[:, x0:x1].std(axis=0)
+            col_bright_frac = (gray[:, x0:x1] > 235).mean(axis=0)
+            cand_cols = np.where((col_means > 235) & (col_stds < 8.0) & (col_bright_frac >= 0.75))[0]
+            if len(cand_cols) > 0:
+                gx = x0 + int(cand_cols[len(cand_cols) // 2])
+                left_nonwhite = float((gray[:, :gx] < 230).mean()) if gx > 10 else 0.0
+                right_nonwhite = float((gray[:, gx + 1 :] < 230).mean()) if (ww - gx) > 10 else 0.0
+                if left_nonwhite > 0.22 and right_nonwhite > 0.22:
+                    v_gutter = True
+
+        #    (b) Deteksi >= 3 kotak foto besar terpisah berbingkai putih
+        non_white_bin = (gray < 238).astype(np.uint8) * 255
+        contours, _ = cv2.findContours(non_white_bin, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        total_area = float(ww * wh)
+        photo_boxes = 0
+        for cnt in contours:
+            cx, cy, cw_box, ch_box = cv2.boundingRect(cnt)
+            box_area = float(cw_box * ch_box)
+            frac = box_area / total_area
+            if 0.05 <= frac <= 0.45 and cw_box >= 50 and ch_box >= 50:
+                extent = float(cv2.contourArea(cnt)) / max(1.0, box_area)
+                if extent >= 0.65:
+                    photo_boxes += 1
+
+        if h_gutter or v_gutter or photo_boxes >= 3:
+            collage_detected = True
+            score -= 50
+            tags.append("collage_grid")
+
+        # 3) Deteksi Kepadatan Teks / Infografis / Size Chart
+        bin_txt = cv2.adaptiveThreshold(
+            gray,
+            255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV,
+            15,
+            12,
+        )
+        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(bin_txt, connectivity=8)
+        glyph_area = 0.0
+        for lbl_i in range(1, num_labels):
+            cw_c = int(stats[lbl_i, cv2.CC_STAT_WIDTH])
+            ch_c = int(stats[lbl_i, cv2.CC_STAT_HEIGHT])
+            area_c = int(stats[lbl_i, cv2.CC_STAT_AREA])
+            if 7 <= ch_c <= 42 and 2 <= cw_c <= 48:
+                ar_c = cw_c / float(ch_c)
+                fill_c = area_c / float(max(1, cw_c * ch_c))
+                if 0.15 <= ar_c <= 4.5 and 0.14 <= fill_c <= 0.85:
+                    glyph_area += cw_c * ch_c
+        text_density = glyph_area / total_area
+
+        if text_density > 0.22:
+            score -= 60
+            tags.append("heavy_text_infographic")
+        elif text_density > 0.10:
+            score -= 30
+            tags.append("moderate_text")
+        elif text_density <= 0.06:
+            score += 15
+
+        # 4) Penalti Frame Promo Tebal / Latar Putih Kosong Berlebih + Teks
+        if white_ratio > 0.55 and text_density > 0.08:
+            score -= 25
+            tags.append("white_promo_layout")
+    except ImportError:
+        tags.append("pil_only")
+    except Exception as exc_cv:
+        tags.append(f"cv_fallback({type(exc_cv).__name__})")
+
+    # 5) Bonus Sumber Variasi SKU jika lolos cek & bukan teks padat
+    if is_variant and text_density <= 0.22:
+        score += 8
+
+    final_score = max(0, min(100, int(score)))
+    if not tags:
+        tags.append("CLEAN")
+    return {
+        "rejected": False,
+        "score": final_score,
+        "reason": ",".join(tags),
+        "tags": tags,
+        "w": w,
+        "h": h,
+        "aspect_ratio": round(aspect_ratio, 3),
+        "text_density": round(text_density, 3),
+        "white_ratio": round(white_ratio, 3),
+        "collage_detected": collage_detected,
+    }
+
+
+def score_and_select_clean_product_image(
+    candidate_entries: list[tuple[str, bool]],
+    product_idx: int = 1,
+    fallback_thumb_url: str = "",
+) -> dict[str, Any]:
+    """Unduh & nilai maks 8 kandidat foto produk di memori; pilih foto paling bersih & urutkan ulang gallery_images."""
+    deduped: list[tuple[str, bool]] = []
+    seen_u: set[str] = set()
+    for u, is_var in candidate_entries:
+        if u and u not in seen_u:
+            seen_u.add(u)
+            deduped.append((u, is_var))
+        if len(deduped) >= 8:
+            break
+
+    evaluated: list[dict[str, Any]] = []
+    log_parts: list[str] = []
+
+    for c_idx, (url, is_var) in enumerate(deduped, start=1):
+        raw_bytes = _fetch_image_bytes(url, timeout_sec=8.0)
+        if not raw_bytes:
+            log_parts.append(f"#{c_idx}(SKIP fetch_fail)")
+            continue
+        ev = evaluate_product_image_bytes(raw_bytes, is_variant=is_var)
+        ev["idx"] = c_idx
+        ev["url"] = url
+        ev["is_variant"] = is_var
+        ev["bytes"] = raw_bytes
+        evaluated.append(ev)
+        if ev["rejected"]:
+            log_parts.append(f"#{c_idx}(REJECT {ev['reason']})")
+        else:
+            log_parts.append(f"#{c_idx}(score={ev['score']}, {ev['reason']})")
+
+    accepted = sorted(
+        [e for e in evaluated if not e["rejected"]],
+        key=lambda x: (x["score"], 1 if x["is_variant"] else 0, -x["idx"]),
+        reverse=True,
+    )
+    clean_hits = [e for e in accepted if e["score"] >= 60]
+
+    chosen: dict[str, Any] | None = None
+    chosen_label = "NONE"
+    if clean_hits:
+        chosen = clean_hits[0]
+        chosen_label = f"#{chosen['idx']}"
+    elif accepted:
+        chosen = accepted[0]
+        chosen_label = f"#{chosen['idx']} (LOW-SCORE fallback)"
+        print(
+            f"[!] [ImageFilter] Produk #{product_idx}: tidak ada kandidat score>=60; "
+            f"memakai kandidat terbaik lolos rasio #{chosen['idx']} (score={chosen['score']})."
+        )
+    elif fallback_thumb_url:
+        fb_bytes = _fetch_image_bytes(fallback_thumb_url, timeout_sec=8.0)
+        if fb_bytes:
+            chosen = {"idx": 0, "url": fallback_thumb_url, "bytes": fb_bytes, "score": 50}
+            chosen_label = "FALLBACK_CANDIDATE_THUMB"
+            print(
+                f"[!] [ImageFilter] Produk #{product_idx}: semua kandidat PDP gagal/tertolak; "
+                f"memakai fallback thumbnail shopee_candidates.json: {fallback_thumb_url}"
+            )
+
+    summary_str = ", ".join(log_parts) if log_parts else "(0 kandidat terunduh)"
+    print(f"[ImageFilter] Produk #{product_idx}: evaluasi {len(deduped)} kandidat -> {summary_str} => PILIH {chosen_label}")
+
+    reordered_urls: list[str] = [e["url"] for e in accepted]
+    for u, _ in deduped:
+        if u not in reordered_urls and not any(e["url"] == u and e["rejected"] for e in evaluated):
+            reordered_urls.append(u)
+    if not reordered_urls and chosen and chosen.get("url"):
+        reordered_urls = [chosen["url"]]
+
+    return {
+        "chosen_url": chosen["url"] if chosen else "",
+        "chosen_bytes": chosen["bytes"] if chosen else None,
+        "chosen_score": chosen["score"] if chosen else 0,
+        "reordered_gallery": reordered_urls,
+    }
+
+
+def save_product_image_bytes(img_bytes: bytes | None, out_path: Path) -> bool:
+    if not img_bytes or len(img_bytes) < 2000:
+        return False
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from io import BytesIO
+        from PIL import Image  # type: ignore
+
+        with Image.open(BytesIO(img_bytes)) as im:
+            im.convert("RGB").save(out_path, "JPEG", quality=92)
+    except Exception:
+        out_path.write_bytes(img_bytes)
+    print(f"[+] Foto utama produk bersih disimpan ke: {out_path}")
+    return True
 
 
 # ==============================================================================
@@ -1917,17 +2252,46 @@ async def run_stage2_enrich_for_eksekusi(
     raw_img_saved = False
     saved_product_images: list[str] = []
     for idx, prod in enumerate(enriched_products, start=1):
-        clean_gallery = [u for u in (prod.get("gallery_images") or []) if is_clean_product_url(u)]
-        prod["gallery_images"] = clean_gallery
-        chosen_url = clean_gallery[0] if clean_gallery else ""
-        if not chosen_url and prod.get("item_id"):
-            fb = candidates_thumb_map.get(int(prod["item_id"]), "")
-            if is_clean_product_url(fb):
-                chosen_url = fb
-                print(f"[*] Memakai fallback thumbnail shopee_candidates.json untuk produk #{idx}: {chosen_url}")
+        variant_url_set = {
+            strip_tn_suffix(u)
+            for u in (prod.get("variant_images") or [])
+            if is_clean_product_url(strip_tn_suffix(u))
+        }
+        candidate_entries: list[tuple[str, bool]] = []
+        seen_cand: set[str] = set()
+        for raw_u in prod.get("gallery_images") or []:
+            cu = strip_tn_suffix(raw_u)
+            if is_clean_product_url(cu) and cu not in seen_cand:
+                seen_cand.add(cu)
+                candidate_entries.append((cu, cu in variant_url_set))
+        for raw_vu in prod.get("variant_images") or []:
+            cu = strip_tn_suffix(raw_vu)
+            if is_clean_product_url(cu) and cu not in seen_cand:
+                seen_cand.add(cu)
+                candidate_entries.append((cu, True))
+
+        fb_thumb = ""
+        if prod.get("item_id"):
+            fb_cand = candidates_thumb_map.get(int(prod["item_id"]), "")
+            if is_clean_product_url(fb_cand):
+                fb_thumb = fb_cand
+
+        sel = score_and_select_clean_product_image(
+            candidate_entries,
+            product_idx=idx,
+            fallback_thumb_url=fb_thumb,
+        )
+        prod["gallery_images"] = sel["reordered_gallery"]
+        prod.pop("variant_images", None)
 
         per_prod_path = project_folder / f"00_product_{idx}_raw.jpg"
-        if chosen_url and download_product_raw_image(chosen_url, per_prod_path):
+        saved_ok = False
+        if sel["chosen_bytes"]:
+            saved_ok = save_product_image_bytes(sel["chosen_bytes"], per_prod_path)
+        elif sel["chosen_url"]:
+            saved_ok = download_product_raw_image(sel["chosen_url"], per_prod_path)
+
+        if saved_ok:
             saved_product_images.append(str(per_prod_path))
             if not raw_img_saved:
                 try:
