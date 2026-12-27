@@ -583,9 +583,15 @@ export default function MonitorView({
                             {bState.text}
                           </span>
                           {online && (
-                            <span className="rounded bg-[#F1EFE9] px-1.5 py-0.5 font-mono text-[10px] text-[#5E5A53]">
-                              cv2:{w?.data?.cv2_ready ? "OK" : "-"} • ffmpeg:{w?.data?.ffmpeg_ready ? "OK" : "-"}
-                            </span>
+                            w?.data?.ffmpeg_ready === false ? (
+                              <span className="rounded bg-[#F1EFE9] px-2 py-0.5 text-[10px] font-semibold text-[#5E5A53]">
+                                {w?.data?.cv2_ready ? "cv2 aktif (ffmpeg opsional)" : "ffmpeg opsional"}
+                              </span>
+                            ) : (
+                              <span className="rounded bg-[#EDF5F1] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#16533F]">
+                                cv2:OK • ffmpeg:OK
+                              </span>
+                            )
                           )}
                         </div>
                         {job && (
@@ -644,9 +650,24 @@ export default function MonitorView({
                               online ? "bg-[#EDF5F1] text-[#1E6B52]" : "bg-[#FEE2E2] text-[#991B1B]"
                             }`}
                           >
-                            {online ? (w?.data?.realtime_connected ? "REALTIME" : "ONLINE") : "OFFLINE"}
+                            {online ? "ONLINE" : "OFFLINE"}
                           </span>
                         </div>
+                        {online && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {w?.data?.realtime_connected === true ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-[#EDF5F1] px-2 py-0.5 text-[10px] font-semibold text-[#1E6B52]">
+                                <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+                                <span>Realtime ON</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                <span>Fallback Poll 10d (websockets off)</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div className="mt-2.5 space-y-1.5">
                           {["Manager", "RnD", "Eksekusi", "QA"].map((role) => {
                             const info = agentsObj[role] || {};

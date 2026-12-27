@@ -252,11 +252,17 @@ def sanitize_slug(text: str, fallback: str = "trend") -> str:
     return cleaned[:60] or fallback
 
 
+FASHION_CATEGORY_RE = re.compile(
+    r"\b(?:tanktop|tank top|daster|outer|celana|rok|blouse|dress|kemeja|kaos|cardigan|hoodie|sweater|kulot|gamis|hijab|baju|atasan|jaket|tas|dompet|fashion)\b",
+    re.IGNORECASE,
+)
+
+
 def detect_product_category(text: str) -> str:
     low = (text or "").lower()
     if any(k in low for k in ("sepatu", "sandal", "sneaker", "loafer", "boots", "heels", "footwear", "selop")):
         return "footwear"
-    if any(k in low for k in ("baju", "kaos", "kemeja", "celana", "dress", "gamis", "hijab", "jaket", "hoodie", "rok", "blouse", "cardigan", "tas", "dompet", "fashion")):
+    if FASHION_CATEGORY_RE.search(low):
         return "fashion"
     if any(k in low for k in ("serum", "sunscreen", "skincare", "toner", "moisturizer", "lip", "cushion", "parfum", "sabun", "facial", "cream")):
         return "skincare"

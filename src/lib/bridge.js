@@ -924,6 +924,9 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       if (dbStatus === "cancelled") {
         stageKey = "cancelled";
         stageLabel = "Dibatalkan";
+      } else if (dbStatus === "archived") {
+        stageKey = "archived";
+        stageLabel = "Diarsipkan";
       } else if (
         dbStatus === "incomplete" ||
         (p.isIncomplete && !p.isRendered && dbStatus !== "completed")
@@ -1012,6 +1015,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         ...p,
         dbStatus,
         dbLastEvent,
+        isArchived: dbStatus === "archived" || dbStatus === "cancelled",
         projectType,
         folderLabel: folderMeta.label,
         monetizationModel,
@@ -1075,6 +1079,7 @@ const STALL_SUPPRESSED_STATUSES = new Set([
   "awaiting_owner_approval",
   "completed",
   "cancelled",
+  "archived",
   "flow_video_qa_review",
 ]);
 
@@ -1147,6 +1152,7 @@ export function computeAlerts(messages, projects, dismissedSet, options = {}) {
       // Abaikan proyek yang sudah selesai penuh / dibatalkan / publish disetujui
       if (
         dbSt === "cancelled" ||
+        dbSt === "archived" ||
         dbSt === "ready_to_publish" ||
         dbLe === "OWNER_PUBLISH_APPROVED" ||
         dbLe === "OWNER_REJECTED" ||
@@ -1211,7 +1217,7 @@ export function computeAlerts(messages, projects, dismissedSet, options = {}) {
   // Jangan tampilkan alarm watchdog stall saat Mode Hibernasi aktif
   if (!agentsPaused) {
     projects.forEach((p) => {
-      if (p.isDone || !p.lastMessage) return;
+      if (p.isDone || p.isArchived || !p.lastMessage) return;
       const dbSt = String(p.dbStatus || "").trim().toLowerCase();
       if (STALL_SUPPRESSED_STATUSES.has(dbSt)) return;
       if (["approval", "rendered", "cancelled", "done", "flow_video_qa_review"].includes(p.stageKey)) {
@@ -1312,6 +1318,32 @@ export async function upsertProjectTaskMeta({
     return { ok: res.ok, ...data };
   } catch {
     return { ok: false };
+  }
+}
+
+export async function archiveProjectTask(taskId, archived = true) {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return { ok: false, needToken: true, error: `Isi dan simpan Token ${OWNER_DISPLAY_NAME} dulu.` };
+  }
+  if (!isProjectTaskId(taskId)) return { ok: false, error: "task_id proyek tidak valid." };
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: archived ? "archive_task" : "unarchive_task",
+        task_id: taskId.trim(),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && data.ok !== false, ...data };
+  } catch {
+    return { ok: false, error: "Gagal menghubungi Edge Function bridge untuk arsip proyek." };
   }
 }
 

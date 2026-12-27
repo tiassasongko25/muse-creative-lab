@@ -22,6 +22,7 @@ import {
   fetchTasksMap,
   postBridgeMessage,
   upsertProjectTaskMeta,
+  archiveProjectTask,
   parseProposalMetadata,
   getProjectFolderMeta,
   generateTimestampProjectId,
@@ -542,6 +543,23 @@ export default function App() {
     return res;
   };
 
+  const handleArchiveProject = async (taskId, archived = true) => {
+    const res = await archiveProjectTask(taskId, archived);
+    if (res.needToken) {
+      setSessionModalOpen(true);
+      return res;
+    }
+    if (res.ok) {
+      if (archived && activeView === "project" && activeProjectId === taskId) {
+        handleSwitchView("home");
+      }
+      await loadAll();
+    } else if (res.error) {
+      window.alert(res.error);
+    }
+    return res;
+  };
+
   const handleMoveProjectFolder = async (taskId, nextType) => {
     if (!taskId || !["affiliate", "short", "animation"].includes(nextType)) return;
     const folderMeta = getProjectFolderMeta(nextType);
@@ -825,6 +843,7 @@ export default function App() {
         onRefreshWorkersHealth={refreshWorkersHealth}
         onOpenSession={() => setSessionModalOpen(true)}
         onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
+        onArchiveProject={handleArchiveProject}
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -838,7 +857,7 @@ export default function App() {
               type="button"
               onClick={() => handleSwitchView("monitor")}
               title="Buka Live Background Studio di Monitor Progres"
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors md:min-h-0 ${
                 activeBgJobLabel
                   ? "border-[#D97706] bg-[#FEF3C7] text-[#78350F]"
                   : (workersHealth?.onlineCount || 0) > 0

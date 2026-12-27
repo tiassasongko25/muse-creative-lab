@@ -22,6 +22,8 @@ import {
   Play,
   OctagonX,
   RotateCw,
+  Archive,
+  ArchiveRestore,
 } from "lucide-react";
 import {
   APP_NAME,
@@ -73,6 +75,7 @@ export default function Sidebar({
   onRefreshWorkersHealth,
   onOpenSession,
   onOpenNewProject,
+  onArchiveProject,
 }) {
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState({});
@@ -164,17 +167,25 @@ export default function Sidebar({
     animation: true,
   });
   const [roomQuery, setRoomQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "active" | "done"
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "active" | "done" | "archive"
 
   function toggleFolder(folderId) {
     setOpenFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
   }
 
+  const activeProjectCount = useMemo(() => projects.filter((p) => !p.isArchived).length, [projects]);
+  const archivedProjectCount = projects.length - activeProjectCount;
+
   const filteredProjects = useMemo(() => {
     const q = roomQuery.trim().toLowerCase();
     return projects.filter((p) => {
-      if (statusFilter === "active" && (p.isDone || p.isRendered)) return false;
-      if (statusFilter === "done" && !p.isDone && !p.isRendered) return false;
+      if (statusFilter === "archive") {
+        if (!p.isArchived) return false;
+      } else {
+        if (p.isArchived) return false;
+        if (statusFilter === "active" && (p.isDone || p.isRendered)) return false;
+        if (statusFilter === "done" && !p.isDone && !p.isRendered) return false;
+      }
       if (!q) return true;
       return (
         p.id.toLowerCase().includes(q) ||
@@ -188,7 +199,9 @@ export default function Sidebar({
   const groupedFolders = useMemo(() => {
     return PROJECT_FOLDERS.map((folder) => {
       const items = filteredProjects.filter((p) => (p.projectType || "affiliate") === folder.id);
-      const totalInFolder = projects.filter((p) => (p.projectType || "affiliate") === folder.id).length;
+      const totalInFolder = projects.filter(
+        (p) => (p.projectType || "affiliate") === folder.id && (statusFilter === "archive" ? p.isArchived : !p.isArchived),
+      ).length;
       const folderUnread = items.reduce((sum, p) => sum + (unreadMap[p.id] || 0), 0);
       const folderHasAlert = items.some((p) => alerts.some((a) => a.projectId === p.id));
       return {
@@ -255,7 +268,7 @@ export default function Sidebar({
               type="button"
               onClick={onClose}
               aria-label="Tutup menu"
-              className="rounded-md p-1.5 text-[#5E5A53] hover:bg-[#F1EFE9] lg:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-[#5E5A53] hover:bg-[#F1EFE9] lg:hidden"
             >
               <X className="h-4 w-4" />
             </button>
@@ -354,13 +367,13 @@ export default function Sidebar({
             <div className="mt-4 space-y-2 border-t border-[#E4E1DA] pt-3">
               <div className="flex items-center justify-between px-1">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#7A756C]">
-                  Ruang Produksi ({projects.length})
+                  Ruang Produksi ({activeProjectCount})
                 </span>
                 <button
                   type="button"
                   onClick={onOpenNewProject}
                   title="Buat Project Baru"
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]"
+                  className="inline-flex min-h-9 items-center gap-0.5 rounded px-2 py-0.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1] md:min-h-0 md:px-1.5"
                 >
                   <Plus className="h-3 w-3" />
                   <span>Baru</span>
@@ -379,17 +392,18 @@ export default function Sidebar({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-1 rounded-md bg-[#F7F6F2] p-0.5">
+              <div className="grid grid-cols-4 gap-1 rounded-md bg-[#F7F6F2] p-0.5">
                 {[
                   { id: "all", label: "Semua" },
                   { id: "active", label: "Aktif" },
                   { id: "done", label: "Selesai" },
+                  { id: "archive", label: archivedProjectCount > 0 ? `Arsip ${archivedProjectCount}` : "Arsip" },
                 ].map((st) => (
                   <button
                     key={st.id}
                     type="button"
                     onClick={() => setStatusFilter(st.id)}
-                    className={`rounded py-1 text-[11px] font-semibold transition-colors ${
+                    className={`min-h-9 rounded py-1 text-[11px] font-semibold transition-colors md:min-h-7 ${
                       statusFilter === st.id
                         ? "bg-white text-[#1E6B52] shadow-2xs"
                         : "text-[#5E5A53] hover:text-[#1A1917]"
@@ -460,7 +474,7 @@ export default function Sidebar({
                     type="button"
                     onClick={() => toggleFolder(folder.id)}
                     aria-expanded={isExpanded}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold text-[#1A1917] hover:bg-[#F1EFE9]"
+                    className="flex min-h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-bold text-[#1A1917] hover:bg-[#F1EFE9]"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       {isExpanded ? (
@@ -506,12 +520,12 @@ export default function Sidebar({
                           const dotColor = STAGE_DOT_STYLES[p.stageKey] || STAGE_DOT_STYLES.riset;
 
                           return (
+                            <div key={p.id} className="group relative">
                             <button
-                              key={p.id}
                               type="button"
                               onClick={() => onOpenProject(p.id)}
                               aria-current={isAct ? "page" : undefined}
-                              className={`flex min-h-10 w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+                              className={`flex min-h-10 w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 pr-10 text-left transition-colors ${
                                 isAct
                                   ? "bg-[#EDF5F1] font-semibold text-[#1E6B52]"
                                   : "bg-white/80 font-medium text-[#1A1917] hover:bg-[#F1EFE9]"
@@ -556,6 +570,23 @@ export default function Sidebar({
                                 )}
                               </span>
                             </button>
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                if (onArchiveProject) onArchiveProject(p.id, !p.isArchived);
+                              }}
+                              title={p.isArchived ? "Pulihkan proyek ke daftar aktif" : "Arsipkan proyek"}
+                              aria-label={p.isArchived ? `Pulihkan proyek ${p.id}` : `Arsipkan proyek ${p.id}`}
+                              className="absolute bottom-1 right-1 inline-flex h-9 w-9 items-center justify-center rounded-md text-[#7A756C] hover:bg-[#F1EFE9] hover:text-[#1E6B52] md:h-7 md:w-7"
+                            >
+                              {p.isArchived ? (
+                                <ArchiveRestore className="h-3.5 w-3.5" />
+                              ) : (
+                                <Archive className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            </div>
                           );
                         })
                       )}

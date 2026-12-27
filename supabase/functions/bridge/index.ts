@@ -109,7 +109,7 @@ function buildRoleGuidance(
 function detectCategoryFromProductName(text: string): string {
   const low = String(text || "").toLowerCase();
   if (/sepatu|sandal|sneaker|loafer|boots|heels|footwear|selop/.test(low)) return "footwear";
-  if (/baju|kaos|kemeja|celana|dress|gamis|hijab|jaket|hoodie|rok|blouse|cardigan|tas|dompet|fashion/.test(low)) return "fashion";
+  if (/\b(?:tanktop|tank top|daster|outer|celana|rok|blouse|dress|kemeja|kaos|cardigan|hoodie|sweater|kulot|gamis|hijab|baju|atasan|jaket|tas|dompet|fashion)\b/.test(low)) return "fashion";
   if (/serum|sunscreen|skincare|toner|moisturizer|lip|cushion|parfum|sabun|facial|cream/.test(low)) return "skincare";
   if (/tws|earbuds|powerbank|charger|kabel|hp|casing|tripod|mic|smartwatch|gadget|lampu/.test(low)) return "gadget";
   if (/tumbler|botol|panci|wajan|blender|rak|sprei|bantal|dapur|home|vacuum|kipas/.test(low)) return "home_living";
@@ -1091,6 +1091,40 @@ Deno.serve(async (req) => {
         .eq("id", refId);
       if (delErr) return json({ ok: false, error: delErr.message }, 500);
       return json({ ok: true, deleted_id: refId });
+    }
+
+    // Arsipkan / pulihkan proyek (Owner only): status "archived" + last_event OWNER_ARCHIVED, atau kembali "active"
+    if (payload.action === "archive_task" || payload.action === "unarchive_task") {
+      if (!isOwnerCaller) {
+        return json({ ok: false, error: "Hanya Owner yang dapat mengarsipkan proyek." }, 403);
+      }
+      const archTid = sanitizeTaskId(payload.task_id);
+      if (!archTid) return json({ ok: false, error: "task_id tidak valid" }, 400);
+      const isArchive = payload.action === "archive_task";
+      const nowIso = new Date().toISOString();
+      const targetStatus = isArchive ? "archived" : "active";
+      const targetEvent = isArchive ? "OWNER_ARCHIVED" : "OWNER_UNARCHIVED";
+
+      let finalStatus = targetStatus;
+      let { error: archErr } = await supabase
+        .from("tasks")
+        .upsert(
+          { task_id: archTid, status: targetStatus, last_event: targetEvent, updated_at: nowIso },
+          { onConflict: "task_id" },
+        );
+      if (archErr && isArchive) {
+        // Fallback bila kolom status memakai CHECK constraint tanpa nilai 'archived'
+        finalStatus = "cancelled";
+        const retry = await supabase
+          .from("tasks")
+          .upsert(
+            { task_id: archTid, status: "cancelled", last_event: targetEvent, updated_at: nowIso },
+            { onConflict: "task_id" },
+          );
+        archErr = retry.error;
+      }
+      if (archErr) return json({ ok: false, error: archErr.message }, 500);
+      return json({ ok: true, task_id: archTid, status: finalStatus, last_event: targetEvent });
     }
 
     // Endpoint khusus simpan/ubah metadata folder project_type di public.tasks

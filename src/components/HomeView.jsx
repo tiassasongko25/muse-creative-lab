@@ -72,7 +72,10 @@ export default function HomeView({
   }
 
   const heroMuse = HOME_MUSE_POOL[homeMuseIndex % HOME_MUSE_POOL.length] || HOME_MUSE_POOL[0];
-  const approvedProjectsCount = projects.filter((p) => p.isDone).length;
+  const visibleProjects = projects.filter((p) => !p.isArchived);
+  const approvedProjectsCount = visibleProjects.filter(
+    (p) => (p.isDone || p.isRendered) && p.stageKey !== "incomplete"
+  ).length;
   const ugcDraftCount = messages.filter(isUgcDraftMessage).length;
 
   return (
@@ -98,9 +101,9 @@ export default function HomeView({
                 onClick={onCycleHomeMuse}
                 title="Ganti ekspresi Muse"
                 aria-label="Ganti ekspresi karakter Muse"
-                className="absolute -bottom-1.5 -right-1.5 rounded-full border border-[#CFCBC2] bg-white p-1.5 text-[#5E5A53] shadow-xs hover:border-[#1E6B52] hover:text-[#1E6B52]"
+                className="absolute -bottom-2 -right-2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#CFCBC2] bg-white text-[#5E5A53] shadow-xs hover:border-[#1E6B52] hover:text-[#1E6B52] md:h-7 md:w-7"
               >
-                <Shuffle className="h-3 w-3" />
+                <Shuffle className="h-3.5 w-3.5 md:h-3 md:w-3" />
               </button>
             </div>
 
@@ -123,7 +126,7 @@ export default function HomeView({
               <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-medium text-[#5E5A53]">
                 <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F6F2] px-2.5 py-1">
                   <Layers className="h-3.5 w-3.5 text-[#1E6B52]" />
-                  <span>{projects.length} Project UGC</span>
+                  <span>{visibleProjects.length} Project UGC</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F6F2] px-2.5 py-1">
                   <Film className="h-3.5 w-3.5 text-[#1E6B52]" />
@@ -197,7 +200,7 @@ export default function HomeView({
         {/* 3 PILAR PROYEK STUDIO (Affiliate, Video Short, Video Animation) */}
         <section aria-label="Ringkasan 3 Pilar Proyek" className="mb-6 grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {PROJECT_FOLDERS.map((folder) => {
-            const list = projects.filter((p) => (p.projectType || "affiliate") === folder.id);
+            const list = visibleProjects.filter((p) => (p.projectType || "affiliate") === folder.id);
             const doneCount = list.filter((p) => (p.isDone || p.isRendered) && p.stageKey !== "incomplete").length;
             const activeCount = list.length - doneCount;
             const IconComp =

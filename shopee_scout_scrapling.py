@@ -515,22 +515,37 @@ def ensure_chrome_cdp_running(force_visible: bool | None = None) -> str:
 
 
 async def capture_scout_screenshot() -> bytes | None:
+    """Ambil screenshot tab aktif ShopeeScout TANPA navigasi (tidak memutus job yang sedang berjalan)."""
     port = CONFIG["cdp_port"]
     if not is_port_open("127.0.0.1", port):
         return None
     cdp_url = f"http://127.0.0.1:{port}"
     shot: bytes | None = None
+    pw = None
+    browser = None
     try:
-        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-            async def grab(page):
-                nonlocal shot
-                pages = page.context.pages
-                target = pages[-1] if pages else page
-                shot = await target.screenshot(type="png", full_page=False)
-
-            await session.fetch("https://shopee.co.id", page_action=grab, network_idle=False, timeout=15000)
+        try:
+            from patchright.async_api import async_playwright as _shot_pw_factory  # type: ignore
+        except ImportError:
+            from playwright.async_api import async_playwright as _shot_pw_factory  # type: ignore
+        pw = await _shot_pw_factory().start()
+        browser = await pw.chromium.connect_over_cdp(cdp_url)
+        pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+        if pages:
+            shot = await pages[-1].screenshot(type="png", full_page=False, timeout=8000)
     except Exception as exc:
         print(f"[!] Gagal ambil screenshot ShopeeScout: {exc}")
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        if pw is not None:
+            try:
+                await pw.stop()
+            except Exception:
+                pass
     return shot
 
 
@@ -1128,6 +1143,7 @@ async def extract_search_dom(page, limit: int) -> tuple[list[dict[str, Any]], st
             "name": (c.get("name") or "").strip(),
             "price_idr": p_val,
             "historical_sold": parse_sold_text(c.get("sold_text") or ""),
+            "sold_display": _fmt_sold_display(c.get("sold_text")),
             "monthly_sold": 0,
             "rating": rating_num,
             "shop_location": (c.get("shop_location") or "").strip(),
@@ -1205,6 +1221,7 @@ def parse_pdp_network(captured_responses: list[tuple[str, str]], target_item_id:
             "brand": item.get("brand") or specs.get("Merek", ""),
             "price_idr": price_idr,
             "historical_sold": item.get("historical_sold", 0),
+            "rating": round(float((item.get("item_rating") or {}).get("rating_star") or 0), 2),
             "stock_total": item.get("stock", 0),
             "variations": tier_variations,
             "sku_models": sku_models,
@@ -1363,9 +1380,25 @@ async def run_stage1_discover(
         async def setup_capture(page):
             page.on("response", lambda r: asyncio.create_task(on_response(r)))
 
-        async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
-            await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
-            api_products = parse_search_network(captured_responses, limit=max_products + 8)
+        api_products = []
+        for _attempt in range(2):
+            try:
+                async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+                    await session.fetch(target_url, page_setup=setup_capture, page_action=search_action, network_idle=True)
+                    api_products = parse_search_network(captured_responses, limit=max_products + 8)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc_try:
+                if _attempt == 0 and is_target_closed_error(exc_try):
+                    print(f"[!] [Auto-Relaunch 1x] Chrome ShopeeScout tertutup di tengah job ({exc_try}). Menyalakan ulang & mengulang sekali...")
+                    dom_products = []
+                    first_card_sample = ""
+                    captured_responses.clear()
+                    await asyncio.sleep(2.0)
+                    cdp_url = ensure_chrome_cdp_running()
+                    continue
+                raise
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1396,6 +1429,8 @@ async def run_stage1_discover(
                     p["historical_sold"] = d["historical_sold"]
                 if not p["rating"]:
                     p["rating"] = d["rating"]
+                if not p.get("sold_display") and d.get("sold_display"):
+                    p["sold_display"] = d["sold_display"]
                 if not p["shop_location"]:
                     p["shop_location"] = d["shop_location"]
                 if not p["thumbnail_url"]:
@@ -1488,6 +1523,62 @@ async def run_stage1_discover(
     return result_payload
 
 
+def is_target_closed_error(exc: BaseException) -> bool:
+    """Deteksi error sesi Chrome/CDP tertutup (TargetClosedError) agar job bisa di-retry 1x."""
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "targetclosed" in name
+        or "target page, context or browser has been closed" in msg
+        or "browser has been closed" in msg
+        or "target closed" in msg
+    )
+
+
+def _fmt_sold_display(raw_sold: Any) -> str:
+    """Teks terjual mentah UI Shopee (mis. '10RB+ terjual') agar agen tahu angka itu pembulatan bucket."""
+    txt = re.sub(r"\s+", " ", str(raw_sold or "")).strip()
+    if not txt:
+        return ""
+    if not re.search(r"terjual|sold", txt, re.IGNORECASE):
+        txt = f"{txt} terjual"
+    return txt
+
+
+def load_candidates_meta(path: str = "shopee_candidates.json") -> dict[int, dict[str, Any]]:
+    out: dict[int, dict[str, Any]] = {}
+    try:
+        fp = Path(path)
+        if fp.exists():
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            for c in data.get("candidates") or []:
+                if c.get("item_id"):
+                    out[int(c["item_id"])] = c
+    except Exception as exc:
+        print(f"[*] Gagal baca metadata kandidat untuk fallback rating/terjual: {exc}")
+    return out
+
+
+def apply_candidate_fallbacks(detail: dict[str, Any], cand_meta: dict[int, dict[str, Any]], item_id: Any) -> dict[str, Any]:
+    """Isi rating / sold_display / historical_sold dari kandidat /discover bila PDP gagal membacanya."""
+    try:
+        iid = int(detail.get("item_id") or item_id or 0)
+    except (TypeError, ValueError):
+        iid = 0
+    cand = cand_meta.get(iid) or {}
+    if cand:
+        if not float(detail.get("rating") or 0) and cand.get("rating"):
+            detail["rating"] = cand.get("rating")
+            detail["rating_source"] = "discover_fallback"
+        if not detail.get("sold_display") and cand.get("sold_display"):
+            detail["sold_display"] = cand.get("sold_display")
+        if not detail.get("historical_sold") and cand.get("historical_sold"):
+            detail["historical_sold"] = cand.get("historical_sold")
+    sold_disp = str(detail.get("sold_display") or "")
+    detail["sold_is_rounded_bucket"] = bool(re.search(r"rb|\bk\b|jt|\+", sold_disp, re.IGNORECASE))
+    return detail
+
+
 async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dict[str, Any] | None:
     """Fallback ekstraktor detail produk langsung dari DOM halaman PDP Shopee."""
     raw = await page.evaluate(
@@ -1503,6 +1594,22 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
 
             const soldMatch = bodyText.match(/([\\d.,]+\\s*(?:rb|k|jt)?\\+?)\\s*terjual/i);
             const soldText = soldMatch ? soldMatch[1] : '';
+            const soldDisplay = soldMatch ? soldMatch[0].replace(/\\s+/g, ' ').trim() : '';
+
+            const ratingMatch =
+                bodyText.match(/(\\d(?:[.,]\\d{1,2})?)\\s*(?:\\/\\s*5)?\\s*[\\r\\n ]+\\s*[\\d.,]+\\s*(?:rb|k|jt)?\\+?\\s*Penilaian/i) ||
+                bodyText.match(/Penilaian[\\s\\S]{0,40}?(\\d\\.\\d{1,2})/i);
+            let ratingVal = 0;
+            if (ratingMatch) {
+                const rv = parseFloat(String(ratingMatch[1]).replace(',', '.'));
+                if (rv >= 1 && rv <= 5) ratingVal = rv;
+            }
+
+            const stockMatch =
+                bodyText.match(/tersisa\\s*(\\d[\\d.,]*)\\s*(?:buah|pcs|pc)?/i) ||
+                bodyText.match(/(\\d[\\d.,]*)\\s*(?:buah|pcs)?\\s*tersisa/i) ||
+                bodyText.match(/Stok\\s*[:\\n ]\\s*(\\d[\\d.,]*)\\b/i);
+            const stockNum = stockMatch ? (parseInt(String(stockMatch[1]).replace(/[.,]/g, ''), 10) || 0) : 0;
 
             const varGroups = [];
             const sections = Array.from(document.querySelectorAll('section, div')).filter(el => {
@@ -1511,12 +1618,30 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
             });
             const seenVarOpts = new Set();
             for (const sec of sections) {
-                const labelEl = sec.querySelector('h3, label, span');
-                const label = labelEl ? (labelEl.innerText || '').trim() : '';
-                if (!label || label.length > 35 || /pengiriman|kuantitas|jumlah|bagikan|favorit|beli|keranjang/i.test(label)) continue;
-                const opts = Array.from(sec.querySelectorAll('button'))
+                const optBtns = Array.from(sec.querySelectorAll('button'))
                     .map(b => (b.innerText || '').trim())
                     .filter(t => t && t.length <= 45 && !/^(beli|masukkan|chat|laporkan|kunjungi)$/i.test(t));
+                let label = '';
+                for (const kid of Array.from(sec.children)) {
+                    if (kid.tagName === 'BUTTON' || kid.querySelector('button')) continue;
+                    const t = (kid.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (t && t.length <= 35) { label = t; break; }
+                }
+                if (!label) {
+                    const prev = sec.previousElementSibling;
+                    if (prev && prev.tagName !== 'BUTTON' && !prev.querySelector('button')) {
+                        const t = (prev.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (t && t.length <= 35) label = t;
+                    }
+                }
+                if (!label) {
+                    const hEl = sec.querySelector('h3, label');
+                    if (hEl && !hEl.closest('button')) label = (hEl.innerText || '').trim();
+                }
+                label = label.split(':')[0].trim();
+                if (!label) label = 'Varian';
+                if (label.length > 35 || optBtns.includes(label) || /pengiriman|kuantitas|jumlah|bagikan|favorit|beli|keranjang/i.test(label)) continue;
+                const opts = optBtns;
                 const uniq = [...new Set(opts)].filter(o => !seenVarOpts.has(label + ':' + o));
                 if (uniq.length >= 2) {
                     uniq.forEach(o => seenVarOpts.add(label + ':' + o));
@@ -1591,21 +1716,22 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
                 if (!src.startsWith('http')) continue;
                 const cleanUrl = src.split('?')[0];
                 if (/11134233-|avatar|icon|badge|flag|logo/i.test(cleanUrl)) continue;
-                if (/_tn(?:@|\\.[a-z0-9]+)?$/i.test(cleanUrl) || cleanUrl.toLowerCase().endsWith('_tn')) continue;
-                if (seenSrc.has(src)) continue;
+                const isTnThumb = /_tn(?:@|\\.[a-z0-9]+)?$/i.test(cleanUrl) || cleanUrl.toLowerCase().endsWith('_tn');
+                const finalSrc = isTnThumb ? src.replace(/_tn(?=@|\\.[a-z0-9]+|\\?|$)/i, '') : src;
+                if (seenSrc.has(finalSrc)) continue;
 
                 const nw = img.naturalWidth || 0;
                 const nh = img.naturalHeight || 0;
                 const r = img.getBoundingClientRect();
                 const cw = r.width || 0;
                 const ch = r.height || 0;
-                if (nw < 250 && cw < 250) continue;
+                const inHeroZone = r.top >= 80 && r.top <= 950 ? 1 : 0;
+                if (nw < 250 && cw < 250 && !(isTnThumb && inHeroZone)) continue;
                 if (r.top < 110 && ch < 120) continue;
 
-                seenSrc.add(src);
-                const inHeroZone = r.top >= 80 && r.top <= 950 ? 1 : 0;
+                seenSrc.add(finalSrc);
                 const area = Math.max(nw * nh, cw * ch);
-                scored.push({ src, inHeroZone, area });
+                scored.push({ src: finalSrc, inHeroZone, area });
             }
             scored.sort((a, b) => (b.inHeroZone - a.inHeroZone) || (b.area - a.area));
             const gallery = scored.map(x => x.src).slice(0, 8);
@@ -1614,6 +1740,9 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
                 title,
                 price_text: priceText,
                 sold_text: soldText,
+                sold_display: soldDisplay,
+                rating: ratingVal,
+                stock_text: stockNum,
                 variations: varGroups,
                 specifications: specs,
                 description,
@@ -1631,7 +1760,9 @@ async def extract_pdp_dom(page, shop_id: int | None, item_id: int | None) -> dic
         "brand": (raw.get("specifications") or {}).get("Merek", ""),
         "price_idr": parse_price_text(first_price),
         "historical_sold": parse_sold_text(raw.get("sold_text") or ""),
-        "stock_total": 0,
+        "sold_display": str(raw.get("sold_display") or ""),
+        "rating": round(float(raw.get("rating") or 0), 2),
+        "stock_total": int(raw.get("stock_text") or 0),
         "variations": raw.get("variations") or [],
         "sku_models": [],
         "specifications": raw.get("specifications") or {},
@@ -1665,11 +1796,24 @@ def clean_pdp_detail(detail: dict[str, Any]) -> dict[str, Any]:
     detail["variations"] = cleaned_vars
 
     stock_val = int(detail.get("stock_total") or 0)
-    if stock_val <= 0:
+    if stock_val > 0:
+        detail["stock_source"] = "numeric"
+    else:
         specs = detail.get("specifications") or {}
-        specs_blob = " ".join(f"{k} {v}" for k, v in specs.items())
-        if "tersedia" in specs_blob.lower():
-            detail["stock_total"] = 99
+        for sk, sv in specs.items():
+            if re.search(r"stok|stock", str(sk), re.IGNORECASE):
+                m_num = re.search(r"\d[\d.,]*", str(sv))
+                if m_num:
+                    n_stock = int(re.sub(r"[^\d]", "", m_num.group(0)) or 0)
+                    if n_stock > 0:
+                        detail["stock_total"] = n_stock
+                        detail["stock_source"] = "spec_numeric"
+                        break
+        if int(detail.get("stock_total") or 0) <= 0:
+            specs_blob = " ".join(f"{k} {v}" for k, v in specs.items())
+            if "tersedia" in specs_blob.lower():
+                detail["stock_total"] = 99
+                detail["stock_source"] = "available_flag"
     return detail
 
 
@@ -1689,6 +1833,7 @@ async def run_stage2_enrich_for_eksekusi(
 
     cdp_url = ensure_chrome_cdp_running()
     enriched_products: list[dict[str, Any]] = []
+    cand_meta = load_candidates_meta()
 
     async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
         for idx, entry in enumerate(approved_items, start=1):
@@ -1728,6 +1873,7 @@ async def run_stage2_enrich_for_eksekusi(
             detail = parse_pdp_network(captured_pdp, target_item_id=item_id) or dom_detail
             if detail:
                 detail = clean_pdp_detail(detail)
+                detail = apply_candidate_fallbacks(detail, cand_meta, item_id)
                 detail["product_url"] = product_url
                 detail["qa_notes"] = qa_notes
                 enriched_products.append(detail)
