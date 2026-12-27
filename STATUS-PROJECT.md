@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-27 17:16 WIB
+- **Terakhir diperbarui:** 2026-12-27 17:28 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -91,7 +91,7 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
     2) **Pembungkus Optik HP Mentah V2 & Layout Storyboard 3-Frame Vertikal (`flow_studio_scrapling.py`):** Menghapus total seluruh kata pemicu tampilan AI/DSLR (`hyper-realistic`, `photorealistic`, `8k`, `iPhone 18 Pro`, `ProRes`, `Rec.709`, `shallow depth of field`, `bokeh`, `filmic warmth`, `cinematic lighting`, `studio glow`, `clean white background`), menggantinya dengan optik HP `~26mm phone camera deep focus (background remains legible, NO DSLR bokeh)` + lampu nyata Indonesia, serta mengubah layout `02_storyboard.png` affiliate menjadi 3 frame vertikal 9:16 berjejer 1 baris.
     3) **Lean Attachment Pipeline `03_first_frame.png` & Hard Audio-Lock Guard (`flow_studio_scrapling.py`):** Pada kategori `affiliate`, `03_first_frame.png` memprioritaskan `00_product_raw.jpg` asli Shopee tanpa memaksa menempel 3 lembar 11-panel sekaligus, dijalankan di sesi bersih dengan prefiks foto tunggal 9:16, serta mengunci `fl_prompt` (baik ONE-SHOT maupun EXTEND 2 tahap) dengan blok keras `Audio:` (silent ambient tanpa dialog/musik/tawa untuk `SILENT_ACTION_BROLL`/`HANDS_ONLY_POV`, atau raw phone mic hanya kata berkutip untuk `CASUAL_NATIVE_TALK`).
     4) **Upgrade Vision Trend Analyzer V2 (`flow_studio_scrapling.py` & `tiktok_scout_scrapling.py`):** Menambahkan ekstraksi `audio_format_recommendation`, `physical_product_action`, `required_framing_for_product`, dan `phone_optics_and_imperfections` (bebas istilah DSLR/bokeh) ke JSON `visual_dna` & `prompt_blueprint` serta ringkasan `[TIKTOK_TREND_READY]`.
-    5) **Arahan Konteks V2 & 4 Guard Ketat di `supabase/functions/bridge/index.ts`:** Memperbarui `role_guidance` `GET /bridge/context` ke standar V2 dan memasang 4 Guard HTTP 400 pada `POST /bridge` untuk draf akhir `Eksekusi` affiliate (wajib `FORMAT_AUDIO:`, wajib `BAGIAN 2B` + blok `Audio:` eksplisit di `BAGIAN 3`, tolak kata terlarang AI/DSLR, dan wajib interaksi fisik nyata pada produk tanpa tangan mengambang).
+    5) **Arahan Konteks V2 & 4 Guard Ketat di `supabase/functions/bridge/index.ts` (SUDAH DEPLOY PRODUKSI):** Memperbarui `role_guidance` `GET /bridge/context` ke standar V2 dan memasang 4 Guard HTTP 400 pada `POST /bridge` untuk draf akhir `Eksekusi` affiliate (wajib `FORMAT_AUDIO:`, wajib `BAGIAN 2B` + blok `Audio:` eksplisit di `BAGIAN 3`, tolak kata terlarang AI/DSLR, dan wajib interaksi fisik nyata pada produk tanpa tangan mengambang). CLI `supabase` (`v3.8.0`) telah dipasang di `devDependencies` (`npm run deploy:bridge`) dan Edge Function `bridge` sudah aktif di produksi (`ixirwysinvevhhrgcida`).
 
 ### Perubahan Sebelumnya (2026-12-25)
 - **Diubah/Dibuat:**
