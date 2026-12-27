@@ -18,6 +18,14 @@ import {
   FolderKanban,
   ArrowRight,
   ZoomIn,
+  ShieldCheck,
+  CheckCircle2,
+  Volume2,
+  Heart,
+  MessageCircle,
+  Bookmark,
+  Share2,
+  ShoppingBag,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -39,6 +47,8 @@ import {
   parseProposalMetadata,
   isFlowRenderTriggeredForTask,
   markFlowRenderTriggered,
+  findLatestEksekusiDraft,
+  markProjectPublished,
 } from "../lib/bridge";
 import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
@@ -638,10 +648,21 @@ function AttachmentList({ items }) {
   );
 }
 
-function ApprovalActions({ m, decision, onDecide, stage = "pre_render", autoLockedLabel = "" }) {
+function ApprovalActions({
+  m,
+  decision,
+  onDecide,
+  stage = "pre_render",
+  autoLockedLabel = "",
+  allMessages = [],
+  taskId = "",
+  projectType = "affiliate",
+}) {
   const [choice, setChoice] = useState(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [renderNowBusy, setRenderNowBusy] = useState(false);
+  const [statusNote, setStatusNote] = useState("");
   const [err, setErr] = useState("");
 
   const stageTitle =
@@ -682,10 +703,69 @@ function ApprovalActions({ m, decision, onDecide, stage = "pre_render", autoLock
   }
 
   const options = [
-    { id: "SETUJU", label: "Setuju", active: "border-[#1E6B52] bg-[#1E6B52] text-white", idle: "border-[#1E6B52] text-[#1E6B52] hover:bg-[#EDF5F1]" },
-    { id: "TIDAK SETUJU", label: "Tidak Setuju", active: "border-[#991B1B] bg-[#991B1B] text-white", idle: "border-[#991B1B] text-[#991B1B] hover:bg-[#FEE2E2]" },
+    {
+      id: "SETUJU",
+      label: stage === "pre_render" ? "Setuju Saja" : "Setuju",
+      active: "border-[#1E6B52] bg-[#1E6B52] text-white",
+      idle: "border-[#1E6B52] text-[#1E6B52] hover:bg-[#EDF5F1]",
+    },
     { id: "PERLU PENYESUAIAN", label: "Perlu Penyesuaian", active: "border-[#92400E] bg-[#92400E] text-white", idle: "border-[#92400E] text-[#92400E] hover:bg-[#FEF3C7]" },
+    { id: "TIDAK SETUJU", label: "Tidak Setuju", active: "border-[#991B1B] bg-[#991B1B] text-white", idle: "border-[#991B1B] text-[#991B1B] hover:bg-[#FEE2E2]" },
   ];
+
+  async function handleApproveAndRenderNow() {
+    if (renderNowBusy || busy) return;
+    setRenderNowBusy(true);
+    setErr("");
+    setStatusNote("Mengirim persetujuan SETUJU ke bridge...");
+    try {
+      const decRes = await onDecide(m, "SETUJU", "Disetujui & langsung render via Flow Studio");
+      if (!decRes?.ok) {
+        setErr(decRes?.error || "Gagal mengirim keputusan SETUJU.");
+        setStatusNote("");
+        return;
+      }
+
+      const targetTid = taskId || resolveTaskIdFromMessage(m.task_id, m.body);
+      markFlowRenderTriggered(targetTid);
+
+      const draftMsg = findLatestEksekusiDraft(allMessages, targetTid);
+      if (!draftMsg) {
+        const warnMsg = "Persetujuan SETUJU tersimpan, namun draf Eksekusi belum ditemukan di ruang ini untuk langsung dirender.";
+        setStatusNote(warnMsg);
+        window.dispatchEvent(
+          new CustomEvent("mcl:toast", {
+            detail: { title: `SETUJU Tersimpan (#${targetTid})`, desc: warnMsg, projectId: targetTid },
+          })
+        );
+        return;
+      }
+
+      setStatusNote("Memicu Flow Studio (:8766/render-pipeline)...");
+      const flRes = await triggerFlowStudioPipeline({
+        taskId: targetTid,
+        rawDraft: draftMsg.body,
+        projectType,
+      });
+      if (flRes.ok) {
+        setStatusNote("Disetujui & Render Flow Studio sedang berjalan.");
+        window.dispatchEvent(
+          new CustomEvent("mcl:toast", {
+            detail: {
+              title: `Setuju & Render Jalan (#${targetTid})`,
+              desc: flRes.message || "Pipeline Drive & Flow Studio (:8766) mulai merender.",
+              projectId: targetTid,
+            },
+          })
+        );
+      } else {
+        setErr(flRes.error || "SETUJU tersimpan, tetapi Flow Studio (:8766) gagal dihubungi.");
+        setStatusNote("");
+      }
+    } finally {
+      setRenderNowBusy(false);
+    }
+  }
 
   async function submit() {
     if (!choice) return;
@@ -709,16 +789,28 @@ function ApprovalActions({ m, decision, onDecide, stage = "pre_render", autoLock
         </span>
       </div>
       <div className="flex flex-wrap gap-2">
+        {stage === "pre_render" && (
+          <button
+            type="button"
+            disabled={renderNowBusy || busy}
+            onClick={handleApproveAndRenderNow}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#1E6B52] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#16533F] disabled:opacity-60"
+          >
+            <Clapperboard className="h-3.5 w-3.5" />
+            <span>{renderNowBusy ? "Menyetujui & Memicu Render..." : "Setuju & Render Sekarang"}</span>
+          </button>
+        )}
         {options.map((o) => (
           <button
             key={o.id}
             type="button"
+            disabled={renderNowBusy}
             aria-pressed={choice === o.id}
             onClick={() => {
               setChoice(o.id);
               setErr("");
             }}
-            className={`min-h-9 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`min-h-9 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
               choice === o.id ? o.active : `bg-white ${o.idle}`
             }`}
           >
@@ -726,6 +818,12 @@ function ApprovalActions({ m, decision, onDecide, stage = "pre_render", autoLock
           </button>
         ))}
       </div>
+      {statusNote && (
+        <p className="mt-2 text-xs font-medium text-[#16533F]">{statusNote}</p>
+      )}
+      {!choice && err && (
+        <p role="alert" className="mt-2 text-xs font-medium text-[#991B1B]">{err}</p>
+      )}
 
       {choice && (
         <div className="mt-2.5">
@@ -1186,6 +1284,9 @@ export default function MessageBubble({
           onDecide={onDecideApproval}
           stage={approvalStage}
           autoLockedLabel={autoLockedLabel}
+          allMessages={allMessages}
+          taskId={resolvedTaskId}
+          projectType={projectType}
         />
       )}
       {showProposal && (
@@ -1348,5 +1449,286 @@ export default function MessageBubble({
         )}
       </div>
     </div>
+  );
+}
+
+export function PublishKitCard({ kit, onRefresh }) {
+  const [showSafeZone, setShowSafeZone] = useState(false);
+  const [copiedKey, setCopiedKey] = useState("");
+  const [dlBusy, setDlBusy] = useState(false);
+  const [pubBusy, setPubBusy] = useState(false);
+  const [published, setPublished] = useState(Boolean(kit?.isPublished));
+  const [videoErr, setVideoErr] = useState(false);
+
+  if (!kit || !kit.videoUrl) return null;
+
+  async function copyText(key, text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? "" : cur)), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  async function handleDownloadMp4() {
+    setDlBusy(true);
+    await downloadFileViaBlob(kit.videoUrl, `${kit.taskId}_04_video.mp4`);
+    setDlBusy(false);
+  }
+
+  async function handleTogglePublished() {
+    if (pubBusy) return;
+    setPubBusy(true);
+    const nextVal = !published;
+    try {
+      const res = await markProjectPublished(kit.taskId, nextVal);
+      if (res.ok) {
+        setPublished(nextVal);
+        window.dispatchEvent(
+          new CustomEvent("mcl:toast", {
+            detail: {
+              title: nextVal ? `Ditandai Sudah Publish (#${kit.taskId})` : `Status Publish Dibatalkan (#${kit.taskId})`,
+              desc: nextVal
+                ? "Status tayang tersimpan untuk proyek ini."
+                : "Proyek kembali ke status siap posting.",
+              projectId: kit.taskId,
+            },
+          })
+        );
+        if (onRefresh) onRefresh();
+      }
+    } finally {
+      setPubBusy(false);
+    }
+  }
+
+  return (
+    <section
+      aria-label="Kartu Siap Posting Publish Kit"
+      className="mx-auto mt-4 w-full max-w-4xl overflow-hidden rounded-2xl border-2 border-[#1E6B52]/40 bg-white shadow-sm"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCECE3] bg-[#EDF5F1] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#1E6B52]" />
+          <div className="min-w-0">
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#16533F]">
+              {published ? "Sudah Publish ✓ • Publish Kit" : "Siap Posting • Publish Kit"}
+            </p>
+            <h3 className="truncate text-sm font-bold text-[#1A1917]">{kit.productName}</h3>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {kit.formatAudio && kit.formatAudio !== "-" && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#16533F] ring-1 ring-[#C3DFD2]">
+              <Volume2 className="h-3 w-3" />
+              <span>{kit.formatAudio}</span>
+            </span>
+          )}
+          <span className="rounded-full bg-[#1E6B52] px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
+            {kit.priceText}
+          </span>
+        </div>
+      </div>
+
+      {/* Body: Left Video 9:16 + Safe-Zone, Right Copy & Publish Controls */}
+      <div className="grid grid-cols-1 gap-5 p-4 md:grid-cols-[260px_1fr] md:p-5">
+        {/* Left: 9:16 Video Player + Safe-Zone Overlay */}
+        <div className="flex flex-col items-center">
+          <div className="relative w-full max-w-[260px] overflow-hidden rounded-xl border border-[#E4E1DA] bg-black shadow-xs">
+            {videoErr ? (
+              <div className="flex aspect-[9/16] items-center justify-center p-4 text-center text-xs text-[#CFCBC2]">
+                Video belum tersedia di cloud (cek folder Drive lokal).
+              </div>
+            ) : (
+              <video
+                src={kit.videoUrl}
+                controls
+                playsInline
+                preload="metadata"
+                onError={() => setVideoErr(true)}
+                className="aspect-[9/16] max-h-[450px] w-full bg-black object-contain"
+              />
+            )}
+
+            {/* Semi-transparent TikTok / Reels Safe-Zone Overlay */}
+            {showSafeZone && !videoErr && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex flex-col justify-between"
+              >
+                {/* Top Navigation Zone */}
+                <div className="border-b border-dashed border-amber-400/90 bg-amber-500/20 px-2 py-2 text-center text-[9px] font-bold uppercase tracking-wider text-amber-100">
+                  Top UI (Following / For You)
+                </div>
+
+                {/* Middle Right Action Icons Zone */}
+                <div className="relative flex flex-1 justify-end px-1.5 py-3">
+                  <div className="flex w-11 flex-col items-center justify-end gap-2.5 rounded-lg border border-dashed border-rose-400/90 bg-rose-500/25 py-3 text-white">
+                    <Heart className="h-4 w-4 opacity-90" />
+                    <MessageCircle className="h-4 w-4 opacity-90" />
+                    <Bookmark className="h-4 w-4 opacity-90" />
+                    <Share2 className="h-4 w-4 opacity-90" />
+                    <span className="text-[8px] font-bold">UI</span>
+                  </div>
+                </div>
+
+                {/* Bottom Caption + Keranjang Kuning Zone */}
+                <div className="border-t border-dashed border-rose-400/90 bg-rose-600/30 px-2.5 py-3 text-left text-[9px] font-bold leading-snug text-white">
+                  <div className="mb-1 inline-flex items-center gap-1 rounded bg-amber-400/90 px-1.5 py-0.5 text-[8px] font-extrabold text-[#1A1917]">
+                    <ShoppingBag className="h-2.5 w-2.5" />
+                    <span>Keranjang Kuning</span>
+                  </div>
+                  <p className="opacity-95">Area Caption &amp; Hashtag — jaga teks/produk di atas garis ini</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2.5 flex w-full max-w-[260px] flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSafeZone((v) => !v)}
+              aria-pressed={showSafeZone}
+              className={`inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                showSafeZone
+                  ? "border-[#D97706] bg-[#FEF3C7] text-[#78350F]"
+                  : "border-[#CFCBC2] bg-[#FAF9F6] text-[#1A1917] hover:bg-[#F1EFE9]"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{showSafeZone ? "Safe-Zone: ON" : "Cek Safe-Zone"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={dlBusy || videoErr}
+              onClick={handleDownloadMp4}
+              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1E6B52] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#16533F] disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{dlBusy ? "Unduh..." : "Download MP4"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Quick Summary + 1-Click Copy + Shopee & Published Toggle */}
+        <div className="flex min-w-0 flex-col justify-between gap-4">
+          <div className="space-y-3">
+            {/* Ringkasan Cepat */}
+            <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-3 text-xs sm:grid-cols-2">
+              <div>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[#7A756C]">
+                  Harga Enrichment
+                </span>
+                <span className="font-mono text-sm font-extrabold text-[#1E6B52]">{kit.priceText}</span>
+                <span className="ml-1.5 text-[10px] italic text-[#92400E]">(cek ulang sebelum post)</span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[#7A756C]">
+                  Mode Audio
+                </span>
+                <span className="font-mono text-xs font-bold text-[#1A1917]">{kit.formatAudio}</span>
+              </div>
+            </div>
+
+            {/* 1-Click Copy Blocks */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#5E5A53]">
+                Salin 1-Klik dari Draf Eksekusi Terakhir
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!kit.captionTiktok}
+                  onClick={() => copyText("tiktok", kit.captionTiktok)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#1E6B52] bg-[#EDF5F1] px-3 py-1.5 text-xs font-bold text-[#16533F] hover:bg-[#DCEEE4] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {copiedKey === "tiktok" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedKey === "tiktok" ? "Caption TikTok Tersalin ✓" : "Salin Caption TikTok/Shopee"}</span>
+                </button>
+
+                {kit.captionReels && (
+                  <button
+                    type="button"
+                    onClick={() => copyText("reels", kit.captionReels)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#CFCBC2] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1917] hover:bg-[#F1EFE9]"
+                  >
+                    {copiedKey === "reels" ? <Check className="h-3.5 w-3.5 text-[#1E6B52]" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKey === "reels" ? "Caption Reels Tersalin ✓" : "Salin Caption Reels"}</span>
+                  </button>
+                )}
+
+                {kit.onScreenText && (
+                  <button
+                    type="button"
+                    onClick={() => copyText("screen", kit.onScreenText)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#CFCBC2] bg-white px-3 py-1.5 text-xs font-semibold text-[#1A1917] hover:bg-[#F1EFE9]"
+                  >
+                    {copiedKey === "screen" ? <Check className="h-3.5 w-3.5 text-[#1E6B52]" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKey === "screen" ? "Teks Layar Tersalin ✓" : "Salin Teks Layar"}</span>
+                  </button>
+                )}
+              </div>
+
+              {kit.captionTiktok && (
+                <div className="rounded-lg border border-[#E4E1DA] bg-[#FAF9F6] p-2.5 text-xs leading-relaxed text-[#33312D]">
+                  <span className="mb-1 block text-[10px] font-bold uppercase text-[#7A756C]">
+                    Pratinjau Caption TikTok/Shopee
+                  </span>
+                  <p className="whitespace-pre-wrap break-words">{kit.captionTiktok}</p>
+                </div>
+              )}
+
+              {kit.onScreenText && (
+                <div className="rounded-lg border border-[#E4E1DA] bg-[#FAF9F6] p-2.5 text-xs leading-relaxed text-[#33312D]">
+                  <span className="mb-1 block text-[10px] font-bold uppercase text-[#7A756C]">
+                    Teks Layar
+                  </span>
+                  <p className="whitespace-pre-wrap break-words">{kit.onScreenText}</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom Actions: Shopee Link + Tandai Sudah Publish */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#E4E1DA] pt-3">
+            {kit.productUrl && (
+              <a
+                href={kit.productUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C3DFD2] bg-white px-3.5 py-2 text-xs font-bold text-[#1E6B52] hover:bg-[#EDF5F1]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Buka Produk Shopee</span>
+              </a>
+            )}
+            <button
+              type="button"
+              disabled={pubBusy}
+              onClick={handleTogglePublished}
+              className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors disabled:opacity-60 ${
+                published
+                  ? "border border-[#1E6B52] bg-[#EDF5F1] text-[#16533F] hover:bg-[#DCEEE4]"
+                  : "bg-[#1A1917] text-white hover:bg-[#33312D]"
+              }`}
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>
+                {pubBusy
+                  ? "Menyimpan..."
+                  : published
+                    ? "Sudah Publish ✓ (Klik untuk batal)"
+                    : "Tandai Sudah Publish"}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

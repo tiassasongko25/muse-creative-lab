@@ -39,6 +39,7 @@ import {
   triggerGenerateAsset,
   triggerFlowStudioPipeline,
   triggerTikTokScout,
+  extractPublishKitData,
 } from "../lib/bridge";
 import {
   ACCEPT_ATTR,
@@ -48,7 +49,7 @@ import {
   buildAttachmentBlock,
 } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
-import MessageBubble from "./MessageBubble";
+import MessageBubble, { PublishKitCard } from "./MessageBubble";
 
 function extractProjectTopicLabel(messages = []) {
   let keyword = "";
@@ -142,6 +143,10 @@ export default function ChatView({
   );
 
   const reactionsMap = useMemo(() => computeReactions(allMessages), [allMessages]);
+  const publishKit = useMemo(
+    () => (!isGeneral && projectObj ? extractPublishKitData(projectObj.id, allMessages, projectObj) : null),
+    [isGeneral, projectObj, allMessages]
+  );
 
   const filteredMentions = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -677,6 +682,10 @@ export default function ChatView({
               onPreviewImage={onPreviewImage}
             />
           ))
+        )}
+
+        {publishKit && (
+          <PublishKitCard kit={publishKit} onRefresh={onRefresh} />
         )}
 
         {typingAgents.length > 0 && (

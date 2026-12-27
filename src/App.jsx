@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play, Monitor, EyeOff, Bell } from "lucide-react";
 import {
   supabase,
@@ -38,11 +38,24 @@ import { pickNextHomeMuse } from "./lib/avatars";
 import { unlockAudioOnce, playChatSound, playAlertSound } from "./lib/sound";
 import Sidebar from "./components/Sidebar";
 import HomeView from "./components/HomeView";
-import ChatView from "./components/ChatView";
-import MonitorView from "./components/MonitorView";
-import AutopilotView from "./components/AutopilotView";
-import TrendLabView from "./components/TrendLabView";
 import { SessionModal, NewProjectModal, ImageLightboxModal } from "./components/Modals";
+
+const ChatView = lazy(() => import("./components/ChatView"));
+const MonitorView = lazy(() => import("./components/MonitorView"));
+const AutopilotView = lazy(() => import("./components/AutopilotView"));
+const TrendLabView = lazy(() => import("./components/TrendLabView"));
+
+function LazyViewFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center bg-[#141413] p-6 text-center">
+      <div className="rounded-2xl border border-[#2C2A27] bg-[#1C1B19] px-6 py-5 shadow-lg">
+        <div className="mx-auto mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#1E6B52] border-t-transparent" />
+        <p className="text-xs font-bold tracking-wide text-[#F7F6F2]">Memuat modul Muse Creative Lab...</p>
+        <p className="mt-1 text-[11px] text-[#9E9A92]">Menyiapkan tampilan studio secara efisien</p>
+      </div>
+    </div>
+  );
+}
 
 const SIDEBAR_COLLAPSED_KEY = "mcl_sidebar_collapsed_v1";
 
@@ -353,11 +366,30 @@ export default function App() {
     return () => window.removeEventListener("mcl:flow-triggered", onFlowTriggered);
   }, [messages, loadAll]);
 
-  // Auto-dismiss 1 toast aktif setelah 6 detik & bersihkan toast yang sudah tidak aktif di alerts
+  // Dengarkan notifikasi status toast ringan dari aksi 1-klik (Setuju & Render / Tandai Publish)
+  useEffect(() => {
+    const onCustomToast = (ev) => {
+      const det = ev?.detail;
+      if (!det?.title) return;
+      setToasts([
+        {
+          key: `custom-${Date.now()}`,
+          title: det.title,
+          desc: det.desc || "",
+          projectId: det.projectId || null,
+          isCustom: true,
+        },
+      ]);
+    };
+    window.addEventListener("mcl:toast", onCustomToast);
+    return () => window.removeEventListener("mcl:toast", onCustomToast);
+  }, []);
+
+  // Auto-dismiss 1 toast aktif setelah 6 detik & bersihkan toast alert yang sudah tidak aktif
   useEffect(() => {
     const activeKeys = new Set(alerts.map((a) => a.key));
     setToasts((prev) => {
-      const valid = prev.filter((t) => activeKeys.has(t.key));
+      const valid = prev.filter((t) => t.isCustom || activeKeys.has(t.key));
       return valid.length === prev.length ? prev : valid.slice(-1);
     });
   }, [alerts]);
@@ -1013,85 +1045,89 @@ export default function App() {
             />
           )}
 
-          {activeView === "general" && (
-            <ChatView
-              isGeneral={true}
-              projectObj={null}
-              allMessages={messages}
-              loading={loading}
-              draftText={currentDraftText}
-              soundEnabled={soundEnabled}
-              onToggleSound={handleToggleSound}
-              onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
-              onSendMessage={handleSendBridge}
-              onRefresh={loadAll}
-              onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
-              onOpenProject={handleOpenProject}
-              onPreviewImage={setLightboxItem}
-              onReact={handleReact}
-              onDecideApproval={handleDecideApproval}
-              onProposalDecision={handleProposalDecision}
-            />
-          )}
+          {activeView !== "home" && (
+            <Suspense fallback={<LazyViewFallback />}>
+              {activeView === "general" && (
+                <ChatView
+                  isGeneral={true}
+                  projectObj={null}
+                  allMessages={messages}
+                  loading={loading}
+                  draftText={currentDraftText}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={handleToggleSound}
+                  onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
+                  onSendMessage={handleSendBridge}
+                  onRefresh={loadAll}
+                  onOpenNewProject={() => handleOpenNewProjectModal("affiliate")}
+                  onOpenProject={handleOpenProject}
+                  onPreviewImage={setLightboxItem}
+                  onReact={handleReact}
+                  onDecideApproval={handleDecideApproval}
+                  onProposalDecision={handleProposalDecision}
+                />
+              )}
 
-          {activeView === "project" && currentProjectObj && (
-            <ChatView
-              isGeneral={false}
-              projectObj={currentProjectObj}
-              allMessages={messages}
-              loading={loading}
-              draftText={currentDraftText}
-              soundEnabled={soundEnabled}
-              onToggleSound={handleToggleSound}
-              onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
-              onSendMessage={handleSendBridge}
-              onRefresh={loadAll}
-              onOpenNewProject={() => handleOpenNewProjectModal(currentProjectObj.projectType)}
-              onOpenProject={handleOpenProject}
-              onMoveProjectFolder={handleMoveProjectFolder}
-              onPreviewImage={setLightboxItem}
-              onReact={handleReact}
-              onDecideApproval={handleDecideApproval}
-              onProposalDecision={handleProposalDecision}
-            />
-          )}
+              {activeView === "project" && currentProjectObj && (
+                <ChatView
+                  isGeneral={false}
+                  projectObj={currentProjectObj}
+                  allMessages={messages}
+                  loading={loading}
+                  draftText={currentDraftText}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={handleToggleSound}
+                  onChangeDraft={(text) => setDrafts((prev) => ({ ...prev, [viewKey]: text }))}
+                  onSendMessage={handleSendBridge}
+                  onRefresh={loadAll}
+                  onOpenNewProject={() => handleOpenNewProjectModal(currentProjectObj.projectType)}
+                  onOpenProject={handleOpenProject}
+                  onMoveProjectFolder={handleMoveProjectFolder}
+                  onPreviewImage={setLightboxItem}
+                  onReact={handleReact}
+                  onDecideApproval={handleDecideApproval}
+                  onProposalDecision={handleProposalDecision}
+                />
+              )}
 
-          {(activeView === "monitor" || activeView === "approvals") && (
-            <MonitorView
-              onlyApprovals={activeView === "approvals"}
-              messages={messages}
-              projects={projects}
-              alerts={alerts}
-              pushEnabled={pushEnabled}
-              onTogglePush={handleTogglePush}
-              soundEnabled={soundEnabled}
-              onToggleSound={handleToggleSound}
-              onOpenProject={handleOpenProject}
-              onDismissAlert={handleDismissAlert}
-              workersHealth={workersHealth}
-              onRefreshWorkersHealth={refreshWorkersHealth}
-            />
-          )}
-          {activeView === "trendlab" && (
-            <TrendLabView
-              workersHealth={workersHealth}
-              onRefreshWorkersHealth={refreshWorkersHealth}
-              onPreviewImage={setLightboxItem}
-              onReferencesCountChange={setTrendRefCount}
-              onNeedToken={() => setSessionModalOpen(true)}
-            />
-          )}
-          {activeView === "autopilot" && (
-            <AutopilotView
-              config={studioConfig}
-              onSaveConfig={(next) => {
-                setStudioConfig(next);
-                saveStudioConfig(next);
-              }}
-              projects={projects}
-              onSendMessage={handleSendBridge}
-              onOpenProject={handleOpenProject}
-            />
+              {(activeView === "monitor" || activeView === "approvals") && (
+                <MonitorView
+                  onlyApprovals={activeView === "approvals"}
+                  messages={messages}
+                  projects={projects}
+                  alerts={alerts}
+                  pushEnabled={pushEnabled}
+                  onTogglePush={handleTogglePush}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={handleToggleSound}
+                  onOpenProject={handleOpenProject}
+                  onDismissAlert={handleDismissAlert}
+                  workersHealth={workersHealth}
+                  onRefreshWorkersHealth={refreshWorkersHealth}
+                />
+              )}
+              {activeView === "trendlab" && (
+                <TrendLabView
+                  workersHealth={workersHealth}
+                  onRefreshWorkersHealth={refreshWorkersHealth}
+                  onPreviewImage={setLightboxItem}
+                  onReferencesCountChange={setTrendRefCount}
+                  onNeedToken={() => setSessionModalOpen(true)}
+                />
+              )}
+              {activeView === "autopilot" && (
+                <AutopilotView
+                  config={studioConfig}
+                  onSaveConfig={(next) => {
+                    setStudioConfig(next);
+                    saveStudioConfig(next);
+                  }}
+                  projects={projects}
+                  onSendMessage={handleSendBridge}
+                  onOpenProject={handleOpenProject}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>

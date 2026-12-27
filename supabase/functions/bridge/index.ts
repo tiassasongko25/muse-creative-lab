@@ -1127,6 +1127,38 @@ Deno.serve(async (req) => {
       return json({ ok: true, task_id: archTid, status: finalStatus, last_event: targetEvent });
     }
 
+    // Tandai proyek sudah tayang / publish oleh Owner (Owner only): last_event OWNER_PUBLISHED
+    if (payload.action === "mark_published" || payload.action === "unmark_published") {
+      if (!isOwnerCaller) {
+        return json({ ok: false, error: "Hanya Owner yang dapat mengubah status publish." }, 403);
+      }
+      const pubTid = sanitizeTaskId(payload.task_id);
+      if (!pubTid) return json({ ok: false, error: "task_id tidak valid" }, 400);
+      const isPub = payload.action === "mark_published";
+      const nowIso = new Date().toISOString();
+      const targetEvent = isPub ? "OWNER_PUBLISHED" : "FLOW_RENDER_READY";
+      let finalStatus = isPub ? "published" : "completed";
+
+      let { error: pubErr } = await supabase
+        .from("tasks")
+        .upsert(
+          { task_id: pubTid, status: finalStatus, last_event: targetEvent, updated_at: nowIso },
+          { onConflict: "task_id" },
+        );
+      if (pubErr && isPub) {
+        finalStatus = "completed";
+        const retry = await supabase
+          .from("tasks")
+          .upsert(
+            { task_id: pubTid, status: "completed", last_event: targetEvent, updated_at: nowIso },
+            { onConflict: "task_id" },
+          );
+        pubErr = retry.error;
+      }
+      if (pubErr) return json({ ok: false, error: pubErr.message }, 500);
+      return json({ ok: true, task_id: pubTid, status: finalStatus, last_event: targetEvent });
+    }
+
     // Endpoint khusus simpan/ubah metadata folder project_type di public.tasks
     if (payload.action === "upsert_task") {
       const tid = sanitizeTaskId(payload.task_id);

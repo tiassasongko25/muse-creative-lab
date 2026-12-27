@@ -19,6 +19,34 @@ export const UI_PREFS_KEY = "bridge_ui_prefs_v3";
 export const STUDIO_CONFIG_KEY = "mcl_studio_config_v4";
 export const FOLDER_OVERRIDES_KEY = "mcl_folder_overrides_v1";
 export const RENDER_TRIGGERED_TASKS_KEY = "mcl_render_triggered_tasks_v1";
+export const PUBLISHED_TASKS_KEY = "mcl_published_tasks_v1";
+
+export function getPublishedTasksSet() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(PUBLISHED_TASKS_KEY) || "[]");
+    return new Set(Array.isArray(arr) ? arr.map((x) => String(x || "").trim()).filter(Boolean) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function isTaskPublishedLocal(taskId) {
+  if (!taskId) return false;
+  return getPublishedTasksSet().has(String(taskId).trim());
+}
+
+export function setTaskPublishedLocal(taskId, published = true) {
+  const clean = String(taskId || "").trim();
+  if (!clean) return;
+  try {
+    const set = getPublishedTasksSet();
+    if (published) set.add(clean);
+    else set.delete(clean);
+    localStorage.setItem(PUBLISHED_TASKS_KEY, JSON.stringify(Array.from(set).slice(-200)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getFlowRenderTriggeredSet() {
   try {
@@ -939,12 +967,19 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       } else if (
         p.isRendered ||
         dbStatus === "completed" ||
+        dbStatus === "published" ||
         dbStatus === "flow_render_ready" ||
         dbStatus === "ready_to_publish" ||
-        dbLastEvent === "OWNER_PUBLISH_APPROVED"
+        dbLastEvent === "OWNER_PUBLISH_APPROVED" ||
+        dbLastEvent === "OWNER_PUBLISHED"
       ) {
         stageKey = "rendered";
-        stageLabel = dbLastEvent === "OWNER_PUBLISH_APPROVED" ? "Siap Publish ✓" : "Rendered";
+        stageLabel =
+          dbStatus === "published" || dbLastEvent === "OWNER_PUBLISHED"
+            ? "Sudah Publish ✓"
+            : dbLastEvent === "OWNER_PUBLISH_APPROVED"
+              ? "Siap Publish ✓"
+              : "Rendered";
       } else if (p.hasVisualBoard || dbLastEvent === "FLOW_VISUAL_ASSETS_READY") {
         stageKey = "rendering";
         stageLabel = "Visual Board Siap • Rendering";
@@ -1016,6 +1051,10 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         dbStatus,
         dbLastEvent,
         isArchived: dbStatus === "archived" || dbStatus === "cancelled",
+        isPublished:
+          dbStatus === "published" ||
+          dbLastEvent === "OWNER_PUBLISHED" ||
+          isTaskPublishedLocal(p.id),
         projectType,
         folderLabel: folderMeta.label,
         monetizationModel,
@@ -1153,8 +1192,10 @@ export function computeAlerts(messages, projects, dismissedSet, options = {}) {
       if (
         dbSt === "cancelled" ||
         dbSt === "archived" ||
+        dbSt === "published" ||
         dbSt === "ready_to_publish" ||
         dbLe === "OWNER_PUBLISH_APPROVED" ||
+        dbLe === "OWNER_PUBLISHED" ||
         dbLe === "OWNER_REJECTED" ||
         st.hasPostRenderSetuju
       ) {
@@ -1345,6 +1386,229 @@ export async function archiveProjectTask(taskId, archived = true) {
   } catch {
     return { ok: false, error: "Gagal menghubungi Edge Function bridge untuk arsip proyek." };
   }
+}
+
+export async function markProjectPublished(taskId, published = true) {
+  const clean = String(taskId || "").trim();
+  if (!isProjectTaskId(clean)) return { ok: false, error: "task_id proyek tidak valid." };
+  setTaskPublishedLocal(clean, published);
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (!token) {
+    return { ok: true, localOnly: true, task_id: clean, published };
+  }
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: published ? "mark_published" : "unmark_published",
+        task_id: clean,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && data.ok !== false, ...data };
+  } catch {
+    return { ok: true, localOnly: true, task_id: clean, published };
+  }
+}
+
+export function findLatestEksekusiDraft(messages = [], taskId = "") {
+  const cleanTid = String(taskId || "").trim().toLowerCase();
+  if (!cleanTid) return null;
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i];
+    if (!m || String(m.sender || "").trim() !== "Eksekusi") continue;
+    const mtid = String(m.task_id || "").trim().toLowerCase();
+    const b = String(m.body || "");
+    if (mtid !== cleanTid && !b.toLowerCase().includes(cleanTid)) continue;
+    if (/PROMPT\s+(?:GEMINI|FIRST\s+FRAME|GOOGLE\s+FLOW)|FLOW\s+MODE:|BAGIAN\s*(?:2|2A|2B|3)\b/i.test(b)) {
+      return m;
+    }
+  }
+  return null;
+}
+
+export function extractPublishKitData(taskId, messages = [], projectObj = null) {
+  const cleanTid = String(taskId || "").trim();
+  if (!cleanTid || cleanTid.toLowerCase() === "general") return null;
+
+  const storageBase = (import.meta.env.VITE_SUPABASE_URL || SUPABASE_URL || "").replace(/\/$/, "");
+  const roomMsgs = (Array.isArray(messages) ? messages : []).filter(
+    (m) => m && String(m.task_id || "").trim() === cleanTid
+  );
+  if (roomMsgs.length === 0) return null;
+
+  let videoUrl = "";
+  let hasVideo = false;
+  let productName = "";
+  let priceText = "";
+  let productUrl = "";
+  let formatAudio = "";
+  let captionTiktok = "";
+  let captionReels = "";
+  let onScreenText = "";
+  let managerHint = "";
+  const enrichedProducts = [];
+
+  for (const m of roomMsgs) {
+    const b = String(m.body || "");
+    const meta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+
+    if (m.sender === "Manager") {
+      const mSel = b.match(/(?:Produk|PRODUK TERPILIH|Konsep terpilih)\s*:\s*([^\n|]+)/i);
+      if (mSel) managerHint = mSel[1].replace(/[*`]/g, "").trim();
+    }
+
+    if (/FLOW_RENDER_READY/i.test(b) && (!meta || meta.video_saved !== false)) {
+      hasVideo = true;
+      const u = meta?.public_urls?.video;
+      if (typeof u === "string" && u.startsWith("http")) videoUrl = u;
+    }
+    if (/FLOW_VIDEO_QA_CHECK/i.test(b)) {
+      hasVideo = true;
+      const u = meta?.public_urls?.video || b.match(/Video:\s*(https?:\/\/\S+\.mp4\S*)/i)?.[1];
+      if (typeof u === "string" && u.startsWith("http")) videoUrl = u;
+    }
+
+    if (/SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(b)) {
+      let prods = Array.isArray(meta?.products) ? meta.products : null;
+      if (!prods) {
+        const jm = b.match(/```json\s*([\s\S]*?)```/i);
+        if (jm) {
+          try {
+            const parsed = JSON.parse(jm[1]);
+            if (Array.isArray(parsed?.products)) prods = parsed.products;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (Array.isArray(prods)) {
+        prods.forEach((pr) => enrichedProducts.push(pr));
+      }
+    }
+  }
+
+  if (!hasVideo) return null;
+  if (!videoUrl && storageBase) {
+    videoUrl = `${storageBase}/storage/v1/object/public/project-assets/${encodeURIComponent(cleanTid)}/04_video.mp4`;
+  }
+
+  // Cocokkan produk terpilih Manager dengan hasil enrichment Shopee
+  if (enrichedProducts.length > 0) {
+    const hintLow = managerHint.toLowerCase();
+    const chosen =
+      (hintLow &&
+        enrichedProducts.find((pr) => {
+          const t = String(pr.title || pr.name || "").toLowerCase();
+          return t && (hintLow.includes(t.slice(0, 18)) || t.includes(hintLow.slice(0, 18)));
+        })) ||
+      enrichedProducts[0];
+    if (chosen) {
+      productName = String(chosen.title || chosen.name || "").trim();
+      const numP = Number(chosen.price_idr || 0);
+      if (numP > 0) priceText = `Rp${numP.toLocaleString("id-ID")}`;
+      if (chosen.product_url) productUrl = String(chosen.product_url).trim();
+    }
+  }
+
+  // Ambil draf Eksekusi terakhir untuk Caption TikTok/Shopee, Caption Reels, Teks Layar, dan FORMAT_AUDIO
+  const draftMsg = findLatestEksekusiDraft(roomMsgs, cleanTid);
+  const draftBody = String(draftMsg?.body || "");
+
+  if (draftBody) {
+    const mFmt = draftBody.match(/(?:^|\n)\s*[-*]?\s*(?:\*\*)?FORMAT_AUDIO(?:\*\*)?\s*:\s*`?\*?([A-Z_]+)\*?`?/i);
+    if (mFmt) formatAudio = mFmt[1].trim().toUpperCase();
+
+    if (!productName) {
+      const mPr = draftBody.match(/(?:^|\n)\s*[-*]?\s*(?:\*\*)?(?:PRODUCT|Produk)(?:\*\*)?\s*:\s*([^\n,]+)/i);
+      if (mPr) productName = mPr[1].replace(/[*`]/g, "").trim();
+    }
+    if (!priceText) {
+      const mRp = draftBody.match(/Rp\s?[\d.,]+/i);
+      if (mRp) priceText = mRp[0].replace(/\s+/g, "");
+    }
+    if (!productUrl) {
+      const mUrl = draftBody.match(/https?:\/\/(?:www\.)?shopee\.co\.id\/[^\s)>\]"']+/i);
+      if (mUrl) productUrl = mUrl[0].trim();
+    }
+
+    // Ekstrak Caption TikTok / Shopee (prioritas label eksplisit, lalu paragraf pertama ber-#affiliate)
+    const cleanBlock = (s) =>
+      String(s || "")
+        .replace(/^```[a-z]*\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .replace(/^\s*[-*]\s*/, "")
+        .trim();
+
+    const mCapTik = draftBody.match(
+      /(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Caption\s*(?:singkat|TikTok(?:\s*\/\s*Shopee)?|Shopee(?:\s*\/\s*TikTok)?|Utama)[^\n:]*)\s*:\s*([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Caption\s*(?:Reels|IG|Instagram)|Teks\s*layar|On-?screen|BAGIAN\s*\d|PROMPT\s+|CTA\b|Hashtag\s*cadangan|Catatan\b))|\n\n|$)/i
+    );
+    if (mCapTik) {
+      captionTiktok = cleanBlock(mCapTik[1]);
+    } else {
+      const paras = draftBody.split(/\n{2,}/).map((p) => p.trim());
+      const affPara = paras.find((p) => /#affiliate\b/i.test(p) && !/^\[KATEGORI:/i.test(p) && p.length < 700);
+      if (affPara) captionTiktok = cleanBlock(affPara.replace(/^(?:Caption[^:\n]*:\s*)/i, ""));
+    }
+
+    // Jika hashtag ada di baris terpisah tepat setelah captionTiktok, ikutkan bila captionTiktok belum punya #affiliate
+    if (captionTiktok && !/#affiliate\b/i.test(captionTiktok)) {
+      const mHash = draftBody.match(/(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?Hashtag[^\n:]*:\s*([^\n]+)/i);
+      if (mHash) captionTiktok = `${captionTiktok}\n\n${mHash[1].trim()}`;
+    }
+
+    const mCapReels = draftBody.match(
+      /(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Caption\s*(?:IG\s*)?Reels[^\n:]*|Caption\s*Instagram[^\n:]*)\s*:\s*([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Caption\s+|Teks\s*layar|On-?screen|BAGIAN\s*\d|PROMPT\s+|Catatan\b))|\n\n|$)/i
+    );
+    if (mCapReels) {
+      captionReels = cleanBlock(mCapReels[1]);
+    }
+
+    const mTeks = draftBody.match(
+      /(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Teks\s*layar|On-?screen\s*text|Overlay\s*teks)[^\n:]*:\s*([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:Caption\b|Hashtag\b|BAGIAN\s*\d|PROMPT\s+|VO\b|Catatan\b))|\n\n|$)/i
+    );
+    if (mTeks) {
+      onScreenText = cleanBlock(mTeks[1]);
+    }
+  }
+
+  if (!productUrl) {
+    for (const m of roomMsgs) {
+      const mu = String(m.body || "").match(/https?:\/\/(?:www\.)?shopee\.co\.id\/[^\s)>\]"']+/i);
+      if (mu) {
+        productUrl = mu[0].trim();
+        break;
+      }
+    }
+  }
+  if (!priceText) {
+    for (const m of roomMsgs) {
+      const mr = String(m.body || "").match(/Rp\s?[\d.,]+/i);
+      if (mr) {
+        priceText = mr[0].replace(/\s+/g, "");
+        break;
+      }
+    }
+  }
+
+  return {
+    taskId: cleanTid,
+    videoUrl,
+    productName: productName || managerHint || projectObj?.topicLabel || cleanTid,
+    priceText: priceText || "Cek di Shopee",
+    productUrl,
+    formatAudio: formatAudio || (projectObj?.projectType === "affiliate" ? "SILENT_ACTION_BROLL" : "-"),
+    captionTiktok,
+    captionReels,
+    onScreenText,
+    isPublished: Boolean(projectObj?.isPublished || isTaskPublishedLocal(cleanTid)),
+  };
 }
 
 export async function postBridgeMessage(recipient, body, taskId) {
