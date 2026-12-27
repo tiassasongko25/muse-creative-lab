@@ -685,7 +685,12 @@ export default function ChatView({
         )}
 
         {publishKit && (
-          <PublishKitCard kit={publishKit} onRefresh={onRefresh} />
+          <PublishKitCard
+            kit={publishKit}
+            allMessages={allMessages}
+            projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
+            onRefresh={onRefresh}
+          />
         )}
 
         {typingAgents.length > 0 && (

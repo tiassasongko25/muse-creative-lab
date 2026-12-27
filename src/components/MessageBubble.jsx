@@ -26,6 +26,10 @@ import {
   Bookmark,
   Share2,
   ShoppingBag,
+  RefreshCw,
+  Upload,
+  AlertTriangle,
+  Pencil,
 } from "lucide-react";
 import {
   OWNER_DISPLAY_NAME,
@@ -43,6 +47,8 @@ import {
   findDecision,
   decisionLabel,
   triggerFlowStudioPipeline,
+  retryFlowStage,
+  selectProjectProductImage,
   resolveTaskIdFromMessage,
   parseProposalMetadata,
   isFlowRenderTriggeredForTask,
@@ -648,6 +654,348 @@ function AttachmentList({ items }) {
   );
 }
 
+function extractEnrichedGalleryImages(messages = [], taskId = "", fallbackProducts = []) {
+  const urls = [];
+  const seen = new Set();
+  const pushUrl = (u) => {
+    const s = String(u || "").trim();
+    if (!s || !s.startsWith("http") || seen.has(s)) return;
+    seen.add(s);
+    urls.push(s);
+  };
+  if (Array.isArray(fallbackProducts) && fallbackProducts.length > 0) {
+    fallbackProducts.forEach((p) => {
+      if (Array.isArray(p?.gallery_images)) p.gallery_images.forEach(pushUrl);
+      if (p?.thumbnail_url) pushUrl(p.thumbnail_url);
+    });
+  }
+  if (urls.length === 0 && taskId && Array.isArray(messages)) {
+    const cleanTid = String(taskId).trim();
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || String(msg.task_id || "").trim() !== cleanTid) continue;
+      const meta = msg.metadata && typeof msg.metadata === "object" ? msg.metadata : null;
+      const prods = Array.isArray(meta?.products) ? meta.products : [];
+      if (prods.length > 0) {
+        prods.forEach((p) => {
+          if (Array.isArray(p?.gallery_images)) p.gallery_images.forEach(pushUrl);
+          if (p?.thumbnail_url) pushUrl(p.thumbnail_url);
+        });
+        if (urls.length > 0) break;
+      }
+    }
+  }
+  return urls.slice(0, 6);
+}
+
+function extractFlowPromptFromDraft(draftText = "") {
+  const txt = String(draftText || "");
+  if (!txt) return "";
+  const m = txt.match(/(?:BAGIAN\s*3[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n+([\s\S]+?)(?:\n+#{1,3}\s+BAGIAN\s*4|\n+\*{0,2}BAGIAN\s*4|$)/i);
+  if (m && m[1]) {
+    return m[1].replace(/^```[a-z]*\n?/i, "").replace(/\n?```$/i, "").trim().slice(0, 2000);
+  }
+  return "";
+}
+
+function ProductPhotoPicker({ taskId, galleryImages = [] }) {
+  const [activeUrl, setActiveUrl] = useState(galleryImages[0] || "");
+  const [customThumb, setCustomThumb] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  if (!taskId || (galleryImages.length === 0 && !customThumb)) return null;
+
+  async function handlePickUrl(url) {
+    if (busy || !url) return;
+    setBusy(true);
+    setErr("");
+    const res = await selectProjectProductImage({ taskId, imageUrl: url });
+    setBusy(false);
+    if (res.ok) {
+      setActiveUrl(url);
+      setCustomThumb("");
+      window.dispatchEvent(
+        new CustomEvent("mcl:toast", {
+          detail: {
+            title: `Foto Produk Diperbarui (#${taskId})`,
+            desc: "Foto produk 00_product_raw.jpg diperbarui — siap render bersih!",
+            projectId: taskId,
+          },
+        })
+      );
+    } else {
+      setErr(res.error || "Gagal mengganti foto produk.");
+    }
+  }
+
+  function handleUploadFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || busy) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || "");
+      if (!dataUrl) return;
+      setBusy(true);
+      setErr("");
+      const res = await selectProjectProductImage({ taskId, imageBase64: dataUrl });
+      setBusy(false);
+      if (res.ok) {
+        setCustomThumb(dataUrl);
+        setActiveUrl("__custom__");
+        window.dispatchEvent(
+          new CustomEvent("mcl:toast", {
+            detail: {
+              title: `Foto Produk Diunggah (#${taskId})`,
+              desc: "Foto produk 00_product_raw.jpg diperbarui — siap render bersih!",
+              projectId: taskId,
+            },
+          })
+        );
+      } else {
+        setErr(res.error || "Gagal mengunggah foto produk.");
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  return (
+    <div className="mt-2.5 rounded-lg border border-[#DCECE3] bg-[#FAF9F6] px-3 py-2.5">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-bold text-[#1A1917]">
+          Foto Produk untuk Render (Klik untuk ganti)
+        </span>
+        {busy && <span className="text-[10px] font-semibold text-[#1E6B52]">Menyimpan...</span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {galleryImages.slice(0, 6).map((url, idx) => {
+          const isActive = activeUrl ? activeUrl === url : idx === 0;
+          return (
+            <button
+              key={`${url}-${idx}`}
+              type="button"
+              disabled={busy}
+              onClick={() => handlePickUrl(url)}
+              title={`Pilih foto produk #${idx + 1}`}
+              className={`relative h-12 w-12 min-h-[44px] min-w-[44px] shrink-0 overflow-hidden rounded-lg bg-white transition-all disabled:opacity-60 ${
+                isActive
+                  ? "border-2 border-[#1E6B52] ring-2 ring-[#1E6B52]/25"
+                  : "border border-[#CFCBC2] hover:border-[#1E6B52]"
+              }`}
+            >
+              <img src={url} alt={`Foto produk ${idx + 1}`} className="h-full w-full object-cover" />
+              {isActive && (
+                <span className="absolute inset-x-0 bottom-0 bg-[#1E6B52]/90 py-0.5 text-center text-[8px] font-bold text-white">
+                  Aktif
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {customThumb && (
+          <div className="relative h-12 w-12 min-h-[44px] min-w-[44px] shrink-0 overflow-hidden rounded-lg border-2 border-[#1E6B52] bg-white ring-2 ring-[#1E6B52]/25">
+            <img src={customThumb} alt="Foto produk pilihan sendiri" className="h-full w-full object-cover" />
+            <span className="absolute inset-x-0 bottom-0 bg-[#1E6B52]/90 py-0.5 text-center text-[8px] font-bold text-white">
+              Aktif
+            </span>
+          </div>
+        )}
+        <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-[#1E6B52] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1E6B52] hover:bg-[#EDF5F1]">
+          <Upload className="h-3.5 w-3.5" />
+          <span>Upload Foto Sendiri</span>
+          <input
+            type="file"
+            accept="image/*"
+            disabled={busy}
+            onChange={handleUploadFile}
+            className="hidden"
+          />
+        </label>
+      </div>
+      {err && <p className="mt-1.5 text-[11px] font-medium text-[#991B1B]">{err}</p>}
+    </div>
+  );
+}
+
+function PartialRegenerateBar({ taskId, allMessages = [], projectType = "affiliate" }) {
+  const [busyStage, setBusyStage] = useState("");
+  const [showVideoEdit, setShowVideoEdit] = useState(false);
+  const [videoPrompt, setVideoPrompt] = useState("");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+
+  if (!taskId) return null;
+
+  const latestDraft = findLatestEksekusiDraft(allMessages, taskId);
+
+  async function runRetry(stage, customPrompt = "") {
+    if (busyStage) return;
+    setBusyStage(stage);
+    setErrMsg("");
+    setStatusMsg("");
+    const res = await retryFlowStage({
+      taskId,
+      stage,
+      customPrompt,
+      draftText: latestDraft?.body || "",
+      projectType,
+    });
+    setBusyStage("");
+    if (res.ok) {
+      setShowVideoEdit(false);
+      setStatusMsg(res.message);
+      window.dispatchEvent(
+        new CustomEvent("mcl:toast", {
+          detail: {
+            title: `Retry ${stage} (#${taskId})`,
+            desc: res.message,
+            projectId: taskId,
+          },
+        })
+      );
+    } else {
+      setErrMsg(res.error || `Gagal mengulang tahap ${stage}.`);
+    }
+  }
+
+  function handleOpenVideoEdit() {
+    if (!showVideoEdit && !videoPrompt) {
+      setVideoPrompt(extractFlowPromptFromDraft(latestDraft?.body || ""));
+    }
+    setShowVideoEdit((v) => !v);
+  }
+
+  return (
+    <div className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-[#FAF9F6] p-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={Boolean(busyStage)}
+          onClick={() => runRetry("storyboard")}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#CFCBC2] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-55"
+        >
+          <RefreshCw className={`h-3 w-3 ${busyStage === "storyboard" ? "animate-spin" : ""}`} />
+          <span>{busyStage === "storyboard" ? "Mengulang..." : "Ulang Storyboard"}</span>
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(busyStage)}
+          onClick={() => runRetry("first_frame")}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#CFCBC2] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-55"
+        >
+          <RefreshCw className={`h-3 w-3 ${busyStage === "first_frame" ? "animate-spin" : ""}`} />
+          <span>{busyStage === "first_frame" ? "Mengulang..." : "Ulang First Frame"}</span>
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(busyStage)}
+          onClick={handleOpenVideoEdit}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#1E6B52] bg-[#EDF5F1] px-2.5 py-1.5 text-[11px] font-semibold text-[#16533F] hover:bg-[#DCEEE4] disabled:opacity-55"
+        >
+          <Pencil className="h-3 w-3" />
+          <span>Ulang Video Flow (Edit Prompt)</span>
+        </button>
+      </div>
+
+      {showVideoEdit && (
+        <div className="mt-2.5 space-y-2 border-t border-[#E4E1DA] pt-2.5">
+          <label className="block text-[11px] font-semibold text-[#33312D]">
+            Edit Prompt Google Flow (opsional — kosongkan untuk pakai draf asli):
+          </label>
+          <textarea
+            rows={4}
+            value={videoPrompt}
+            onChange={(e) => setVideoPrompt(e.target.value)}
+            placeholder="Tempel atau edit 1-2 kalimat gerakan kamera / aksi produk..."
+            className="w-full rounded-lg border border-[#CFCBC2] bg-white p-2 font-mono text-[11px] text-[#1A1917] focus:border-[#1E6B52] focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={Boolean(busyStage)}
+              onClick={() => runRetry("video", videoPrompt)}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#1E6B52] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#16533F] disabled:opacity-60"
+            >
+              <Clapperboard className="h-3.5 w-3.5" />
+              <span>{busyStage === "video" ? "Mengirim..." : "Render Ulang Video Saja"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVideoEdit(false)}
+              className="inline-flex min-h-9 items-center rounded-lg border border-[#CFCBC2] bg-white px-3 py-1.5 text-xs font-medium text-[#5E5A53] hover:bg-[#F1EFE9]"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
+
+      {statusMsg && <p className="mt-1.5 text-[11px] font-medium text-[#16533F]">{statusMsg}</p>}
+      {errMsg && <p className="mt-1.5 text-[11px] font-medium text-[#991B1B]">{errMsg}</p>}
+    </div>
+  );
+}
+
+function RetryFailedStageBar({ taskId, failedStage, allMessages = [], projectType = "affiliate" }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+
+  if (!taskId || !failedStage) return null;
+
+  async function handleRetryFailed() {
+    if (busy) return;
+    setBusy(true);
+    setMsg("");
+    setErr("");
+    const latestDraft = findLatestEksekusiDraft(allMessages, taskId);
+    const res = await retryFlowStage({
+      taskId,
+      stage: failedStage,
+      draftText: latestDraft?.body || "",
+      projectType,
+    });
+    setBusy(false);
+    if (res.ok) {
+      setMsg(res.message);
+      window.dispatchEvent(
+        new CustomEvent("mcl:toast", {
+          detail: {
+            title: `Ulang Tahap ${failedStage} (#${taskId})`,
+            desc: res.message,
+            projectId: taskId,
+          },
+        })
+      );
+    } else {
+      setErr(res.error || "Gagal memicu ulang tahap gagal.");
+    }
+  }
+
+  return (
+    <div className="mt-2.5 rounded-lg border border-[#F59E0B]/60 bg-[#FFFBEB] p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          <span>Tahap gagal: {failedStage}</span>
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={handleRetryFailed}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#D97706] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#B45309] disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+          <span>{busy ? "Mengulang..." : `Ulang Tahap Gagal (${failedStage})`}</span>
+        </button>
+      </div>
+      {msg && <p className="mt-1.5 text-[11px] font-medium text-[#16533F]">{msg}</p>}
+      {err && <p className="mt-1.5 text-[11px] font-medium text-[#991B1B]">{err}</p>}
+    </div>
+  );
+}
+
 function ApprovalActions({
   m,
   decision,
@@ -780,6 +1128,12 @@ function ApprovalActions({
     if (!res.ok) setErr(res.error);
   }
 
+  const targetTidForPicker = taskId || resolveTaskIdFromMessage(m.task_id, m.body);
+  const pickerGallery =
+    stage === "pre_render" && projectType === "affiliate"
+      ? extractEnrichedGalleryImages(allMessages, targetTidForPicker)
+      : [];
+
   return (
     <div className="mt-3 rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -788,6 +1142,11 @@ function ApprovalActions({
           Keputusan {OWNER_DISPLAY_NAME}
         </span>
       </div>
+      {pickerGallery.length > 0 && (
+        <div className="mb-2.5">
+          <ProductPhotoPicker taskId={targetTidForPicker} galleryImages={pickerGallery} />
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {stage === "pre_render" && (
           <button
@@ -1085,8 +1444,25 @@ export default function MessageBubble({
     /SHOPEE_ENRICHED_FOR_EKSEKUSI|SHOPEE_PRODUCT_ENRICHED/i.test(rawTrimmed) ||
     Array.isArray(structured.meta?.products);
   const isFlowRenderReady = /FLOW_RENDER_READY/i.test(rawTrimmed);
+  const isFlowRenderIncomplete =
+    /FLOW_RENDER_INCOMPLETE/i.test(rawTrimmed) || structured.meta?.stage === "incomplete";
   const isFlowVisualReady = /FLOW_VISUAL_ASSETS_READY/i.test(rawTrimmed) || structured.meta?.stage === "visual_board_ready";
   const isFlowVideoQa = /FLOW_VIDEO_QA_CHECK/i.test(rawTrimmed);
+  let failedStageName = String(structured.meta?.failed_stage || "").trim().toLowerCase();
+  if (isFlowRenderIncomplete && !failedStageName) {
+    const fsMatch = rawTrimmed.match(/Failed stage:\s*(product_set|storyboard|first_frame|video)/i);
+    if (fsMatch) {
+      failedStageName = fsMatch[1].toLowerCase();
+    } else if (/02_storyboard/i.test(rawTrimmed)) {
+      failedStageName = "storyboard";
+    } else if (/03_first_frame/i.test(rawTrimmed)) {
+      failedStageName = "first_frame";
+    } else if (/04_video/i.test(rawTrimmed)) {
+      failedStageName = "video";
+    } else if (/01_product_set/i.test(rawTrimmed)) {
+      failedStageName = "product_set";
+    }
+  }
   const hasFlowPrompts = /PROMPT GEMINI|PROMPT GOOGLE FLOW|FLOW MODE:|BAGIAN\s*2|BAGIAN\s*3/i.test(rawTrimmed);
   const showUgcBar = isUgc || (m.sender === "Eksekusi" && hasFlowPrompts);
   const resolvedTaskId = resolveTaskIdFromMessage(m.task_id, m.body);
@@ -1196,12 +1572,33 @@ export default function MessageBubble({
           isGeneralRoom={isGeneralTask}
         />
       )}
+      {isEnrichedReady && resolvedTaskId && projectType === "affiliate" && (
+        <ProductPhotoPicker
+          taskId={resolvedTaskId}
+          galleryImages={extractEnrichedGalleryImages(allMessages, resolvedTaskId, productItems)}
+        />
+      )}
       {showRenderAssets && (
         <RenderAssetsGrid
           meta={structured.meta}
           taskId={resolvedTaskId}
           rawBody={m.body}
           onPreviewImage={onPreviewImage}
+        />
+      )}
+      {isFlowVisualReady && resolvedTaskId && (
+        <PartialRegenerateBar
+          taskId={resolvedTaskId}
+          allMessages={allMessages}
+          projectType={projectType}
+        />
+      )}
+      {isFlowRenderIncomplete && resolvedTaskId && failedStageName && (
+        <RetryFailedStageBar
+          taskId={resolvedTaskId}
+          failedStage={failedStageName}
+          allMessages={allMessages}
+          projectType={projectType}
         />
       )}
       {tiktokTrendRefs.length > 0 && (
@@ -1419,6 +1816,11 @@ export default function MessageBubble({
                 Render Flow Selesai
               </span>
             )}
+            {isFlowRenderIncomplete && (
+              <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                Render Belum Lengkap
+              </span>
+            )}
             {isFlowVideoQa && (
               <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#78350F]">
                 Audit Visual Video
@@ -1452,7 +1854,7 @@ export default function MessageBubble({
   );
 }
 
-export function PublishKitCard({ kit, onRefresh }) {
+export function PublishKitCard({ kit, allMessages = [], projectType = "affiliate", onRefresh }) {
   const [showSafeZone, setShowSafeZone] = useState(false);
   const [copiedKey, setCopiedKey] = useState("");
   const [dlBusy, setDlBusy] = useState(false);
@@ -1693,6 +2095,13 @@ export function PublishKitCard({ kit, onRefresh }) {
               )}
             </div>
           </div>
+
+          {/* Partial Regenerate 1-Klik */}
+          <PartialRegenerateBar
+            taskId={kit.taskId}
+            allMessages={allMessages}
+            projectType={projectType}
+          />
 
           {/* Bottom Actions: Shopee Link + Tandai Sudah Publish */}
           <div className="flex flex-wrap items-center gap-2 border-t border-[#E4E1DA] pt-3">

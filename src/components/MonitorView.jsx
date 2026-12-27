@@ -593,6 +593,18 @@ export default function MonitorView({
                               </span>
                             )
                           )}
+                          {online && w?.data?.self_heal_stats && (
+                            <span
+                              title={
+                                w.data.self_heal_stats.last_healed_at
+                                  ? `Terakhir sembuh: ${w.data.self_heal_stats.last_healed_at}`
+                                  : "Mesin Self-Heal DOM aktif (menunggu pemakaian)"
+                              }
+                              className="rounded bg-[#EEF2FF] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#3730A3]"
+                            >
+                              Self-Heal: {Number(w.data.self_heal_stats.cached_selectors_count || 0)} selector
+                            </span>
+                          )}
                         </div>
                         {job && (
                           <div className="mt-2.5">

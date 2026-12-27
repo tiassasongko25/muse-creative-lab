@@ -1778,6 +1778,88 @@ export async function triggerFlowStudioPipeline({
   }
 }
 
+export async function retryFlowStage({
+  taskId,
+  stage,
+  customPrompt = "",
+  draftText = "",
+  cascade = false,
+  projectType = "",
+}) {
+  const cleanTid = resolveTaskIdFromMessage(taskId, draftText) || String(taskId || "").trim();
+  const cleanStage = String(stage || "").trim().toLowerCase();
+  if (!cleanTid || !["product_set", "storyboard", "first_frame", "video"].includes(cleanStage)) {
+    return { ok: false, error: "task_id dan stage (product_set|storyboard|first_frame|video) wajib valid." };
+  }
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/retry-stage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        task_id: cleanTid,
+        stage: cleanStage,
+        custom_prompt: String(customPrompt || "").trim(),
+        draft_text: String(draftText || ""),
+        cascade: Boolean(cascade),
+        project_type: String(projectType || "").trim(),
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok !== false) {
+      markFlowRenderTriggered(cleanTid);
+      return {
+        ok: true,
+        message: `Retry tahap ${cleanStage} dimulai (:8766) dengan Smart Resume [SKIP].`,
+        data,
+      };
+    }
+    return { ok: false, error: data.error || `Worker Flow Studio merespons HTTP ${res.status}` };
+  } catch {
+    return {
+      ok: false,
+      error: "Worker Flow Studio (:8766) belum aktif di PC lokal.",
+    };
+  }
+}
+
+export async function selectProjectProductImage({
+  taskId,
+  imageUrl = "",
+  imageBase64 = "",
+}) {
+  const cleanTid = resolveTaskIdFromMessage(taskId, "") || String(taskId || "").trim();
+  if (!cleanTid || (!imageUrl && !imageBase64)) {
+    return { ok: false, error: "task_id dan imageUrl atau imageBase64 wajib diisi." };
+  }
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/select-product-image`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        task_id: cleanTid,
+        image_url: String(imageUrl || "").trim(),
+        image_base64: String(imageBase64 || "").trim(),
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok !== false) {
+      return {
+        ok: true,
+        message: "Foto produk 00_product_raw.jpg diperbarui — siap render bersih!",
+        data,
+      };
+    }
+    return { ok: false, error: data.error || `Worker Flow Studio merespons HTTP ${res.status}` };
+  } catch {
+    return {
+      ok: false,
+      error: "Worker Flow Studio (:8766) belum aktif di PC lokal.",
+    };
+  }
+}
+
 export async function triggerGenerateAsset({ type = "character", description = "", filename = "" }) {
   const cleanType = type === "environment" ? "environment" : "character";
   const cleanDesc = (description || "").trim();
