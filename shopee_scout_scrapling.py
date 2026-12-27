@@ -1879,6 +1879,29 @@ def _fetch_image_bytes(url: str, timeout_sec: float = 8.0) -> bytes | None:
     return None
 
 
+_HAAR_FACE_CASCADE = None
+_HAAR_FACE_LOAD_ATTEMPTED = False
+
+
+def _get_haar_face_cascade():
+    """Lazy-cached OpenCV Haar Cascade frontalface untuk deteksi wajah manusia/bayi pada slide produk."""
+    global _HAAR_FACE_CASCADE, _HAAR_FACE_LOAD_ATTEMPTED
+    if _HAAR_FACE_LOAD_ATTEMPTED:
+        return _HAAR_FACE_CASCADE
+    _HAAR_FACE_LOAD_ATTEMPTED = True
+    try:
+        import cv2  # type: ignore
+
+        xml_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        if xml_path.exists():
+            clf = cv2.CascadeClassifier(str(xml_path))
+            if not clf.empty():
+                _HAAR_FACE_CASCADE = clf
+    except Exception:
+        _HAAR_FACE_CASCADE = None
+    return _HAAR_FACE_CASCADE
+
+
 def evaluate_product_image_bytes(
     img_bytes: bytes,
     is_variant: bool = False,
@@ -2029,6 +2052,57 @@ def evaluate_product_image_bytes(
         if white_ratio > 0.55 and text_density > 0.08:
             score -= 25
             tags.append("white_promo_layout")
+
+        # 4b) Deteksi Split 2-Panel (kiri vs kanan atau atas vs bawah: 1 sisi latar putih katalog, sisi lain foto penuh)
+        split_detected = False
+        half_w = int(ww * 0.45)
+        right_start = int(ww * 0.55)
+        if half_w > 20 and right_start < ww - 20:
+            left_white = float(white_mask[:, :half_w].mean())
+            right_white = float(white_mask[:, right_start:].mean())
+            if (left_white > 0.62 and right_white < 0.25) or (right_white > 0.62 and left_white < 0.25):
+                c0, c1 = int(ww * 0.42), int(ww * 0.58)
+                col_prof = gray[:, c0:c1].mean(axis=0)
+                if len(col_prof) >= 8:
+                    step_dx = min(8, max(3, len(col_prof) // 3))
+                    max_jump = float(np.max(np.abs(col_prof[step_dx:] - col_prof[:-step_dx])))
+                    if max_jump >= 28.0:
+                        split_detected = True
+
+        if not split_detected:
+            half_h = int(wh * 0.45)
+            bot_start = int(wh * 0.55)
+            if half_h > 20 and bot_start < wh - 20:
+                top_white = float(white_mask[:half_h, :].mean())
+                bot_white = float(white_mask[bot_start:, :].mean())
+                if (top_white > 0.62 and bot_white < 0.25) or (bot_white > 0.62 and top_white < 0.25):
+                    r0, r1 = int(wh * 0.42), int(wh * 0.58)
+                    row_prof = gray[r0:r1, :].mean(axis=1)
+                    if len(row_prof) >= 8:
+                        step_dy = min(8, max(3, len(row_prof) // 3))
+                        max_jump = float(np.max(np.abs(row_prof[step_dy:] - row_prof[:-step_dy])))
+                        if max_jump >= 28.0:
+                            split_detected = True
+
+        if split_detected:
+            score -= 45
+            tags.append("split_two_panel")
+
+        # 4c) Deteksi Wajah Manusia / Bayi (Haar Cascade) agar foto flat-lay/manekin menang vs model bayi/anak
+        face_clf = _get_haar_face_cascade()
+        if face_clf is not None:
+            try:
+                faces = face_clf.detectMultiScale(
+                    gray,
+                    scaleFactor=1.1,
+                    minNeighbors=5,
+                    minSize=(36, 36),
+                )
+                if len(faces) >= 1:
+                    score -= 35
+                    tags.append("contains_human_face")
+            except Exception:
+                pass
     except ImportError:
         tags.append("pil_only")
     except Exception as exc_cv:
@@ -2128,10 +2202,19 @@ def score_and_select_clean_product_image(
     if not reordered_urls and chosen and chosen.get("url"):
         reordered_urls = [chosen["url"]]
 
+    backup_cand: dict[str, Any] | None = None
+    if chosen is not None:
+        for cand in accepted:
+            if cand.get("url") and cand.get("url") != chosen.get("url") and cand.get("bytes"):
+                backup_cand = cand
+                break
+
     return {
         "chosen_url": chosen["url"] if chosen else "",
         "chosen_bytes": chosen["bytes"] if chosen else None,
         "chosen_score": chosen["score"] if chosen else 0,
+        "backup_url": backup_cand["url"] if backup_cand else "",
+        "backup_bytes": backup_cand["bytes"] if backup_cand else None,
         "reordered_gallery": reordered_urls,
     }
 
@@ -2299,6 +2382,11 @@ async def run_stage2_enrich_for_eksekusi(
                     raw_img_saved = True
                 except Exception as exc:
                     print(f"[!] Gagal salin {per_prod_path.name} ke 00_product_raw.jpg: {exc}")
+                # Simpan foto cadangan terbaik #2 ke 00_product_2_raw.jpg bila belum ada (agar :8766 punya backup saat retry)
+                backup_path = project_folder / "00_product_2_raw.jpg"
+                if sel.get("backup_bytes") and not backup_path.exists():
+                    if save_product_image_bytes(sel["backup_bytes"], backup_path):
+                        saved_product_images.append(str(backup_path))
 
     available_assets = list_drive_asset_stocks()
 

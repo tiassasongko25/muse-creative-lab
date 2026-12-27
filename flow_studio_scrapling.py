@@ -905,6 +905,7 @@ async def run_flow_with_stealth_cdp(
 # ==============================================================================
 HEALED_SELECTORS_FILE = Path(__file__).resolve().parent / "logs" / "flow_healed_selectors.json"
 _HEALED_SELECTORS_CACHE: dict[str, str] | None = None
+_SESSION_HEALED_USED: list[str] = []
 
 
 def _load_healed_selectors() -> dict[str, str]:
@@ -923,9 +924,25 @@ def _load_healed_selectors() -> dict[str, str]:
     return _HEALED_SELECTORS_CACHE
 
 
+def get_self_heal_stats() -> dict[str, Any]:
+    cache = _load_healed_selectors()
+    last_healed_at = ""
+    try:
+        if HEALED_SELECTORS_FILE.exists():
+            last_healed_at = datetime.fromtimestamp(HEALED_SELECTORS_FILE.stat().st_mtime).isoformat()
+    except Exception:
+        pass
+    return {
+        "cached_selectors_count": len(cache),
+        "last_healed_at": last_healed_at,
+    }
+
+
 def _save_healed_selector(action_key: str, selector: str) -> None:
     if not action_key or not selector:
         return
+    if action_key not in _SESSION_HEALED_USED:
+        _SESSION_HEALED_USED.append(action_key)
     cache = _load_healed_selectors()
     if cache.get(action_key) == selector:
         return
@@ -1038,6 +1055,8 @@ async def auto_heal_find_and_click(
     healed_cache = _load_healed_selectors()
     cached_sel = healed_cache.get(action_key)
     if cached_sel and await _try_selector(cached_sel):
+        if action_key not in _SESSION_HEALED_USED:
+            _SESSION_HEALED_USED.append(action_key)
         return True
 
     # 2. Coba selector standar bawaan
@@ -2010,7 +2029,11 @@ _UI_TREE_HARVEST_JS = """() => {
 }"""
 
 
-async def save_ui_tree_snapshot(page, step_name: str) -> None:
+async def save_ui_tree_snapshot(
+    page,
+    step_name: str,
+    diagnostics: dict[str, Any] | None = None,
+) -> None:
     """Auto-dump struktur DOM interaktif bersih (debug_ui_tree.json) + screenshot saat terjadi kegagalan/timeout."""
     safe_step = sanitize_name(step_name, fallback="unknown")
     base_dir = Path(__file__).resolve().parent
@@ -2023,6 +2046,7 @@ async def save_ui_tree_snapshot(page, step_name: str) -> None:
             "step_name": step_name,
             "url": page.url,
             "title": await page.title(),
+            "diagnostics": diagnostics or {},
             "interactive_elements": elems,
         }
         tree_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2078,8 +2102,9 @@ def condense_prompt_for_transient_retry(
     label: str = "",
     require_portrait: bool = False,
     ultra_short: bool = False,
+    max_story_chars: int = 420,
 ) -> str:
-    """Sederhanakan total prompt saat TRANSIENT_ERROR: <=300 char (2x2) untuk aset, <=450 char untuk Storyboard/FF, <=250 char untuk Retry 2."""
+    """Sederhanakan total prompt saat TRANSIENT_ERROR/STALL: <=300 char (2x2) untuk aset, <=max_story_chars untuk Storyboard/FF."""
     lbl = (label or "").lower()
     if "environment" in lbl:
         if ultra_short:
@@ -2122,13 +2147,81 @@ def condense_prompt_for_transient_retry(
     txt = re.sub(r"(?i)^generate\s+an\s+image\s*:\s*", "", (prompt_text or "").strip())
     txt = re.sub(r"\([^)]{60,}\)", "", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
-    limit = 225 if ultra_short else 420
+    limit = 225 if ultra_short else max_story_chars
     if len(txt) > limit:
         cut = txt[:limit]
         sp = cut.rfind(" ")
         txt = (cut[:sp] if sp > int(limit * 0.65) else cut).strip(" ,;:-")
     orient = "Vertical 9:16 portrait. " if require_portrait else ""
     return f"{orient}{txt}".strip()
+
+
+async def ensure_gemini_aspect_ratio(page, target_ratio: str = "9:16") -> str:
+    """Atur toolbar baru Gemini Web button[aria-label='Aspect ratio'] ke 9:16 (Portrait) secara aman tanpa error."""
+    try:
+        ar_btn = page.locator('button[aria-label="Aspect ratio"]:visible, button[aria-label*="Aspect ratio" i]:visible').first
+        if await ar_btn.count() == 0 or not await ar_btn.is_visible():
+            return "not_available"
+
+        try:
+            cur_txt = ((await ar_btn.inner_text()) or "").strip()
+            if target_ratio in cur_txt:
+                return f"already:{target_ratio}"
+        except Exception:
+            pass
+
+        clicked = await human_move_and_click(page, ar_btn)
+        if not clicked:
+            await ar_btn.click(timeout=3000)
+        await asyncio.sleep(0.5)
+
+        chosen = await page.evaluate(
+            """(ratio) => {
+                function queryAllDeep(root, sel, out = []) {
+                    if (!root || !root.querySelectorAll) return out;
+                    for (const el of root.querySelectorAll(sel)) out.push(el);
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) queryAllDeep(el.shadowRoot, sel, out);
+                    }
+                    return out;
+                }
+                const rLow = (ratio || '9:16').toLowerCase();
+                const items = queryAllDeep(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], gem-menu-item, button');
+                for (const el of items) {
+                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    if (!r || r.width < 10 || r.height < 10) continue;
+                    const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                    const aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
+                    const hay = (txt + ' ' + aria).toLowerCase();
+                    if (hay.includes(rLow) || (rLow === '9:16' && /\\bportrait\\b/.test(hay))) {
+                        el.click();
+                        return txt || aria || ratio;
+                    }
+                }
+                return '';
+            }""",
+            target_ratio,
+        )
+        await asyncio.sleep(0.35)
+        if chosen:
+            try:
+                if await page.locator('.cdk-overlay-backdrop-showing').count() > 0:
+                    await page.keyboard.press("Escape")
+                    await asyncio.sleep(0.2)
+            except Exception:
+                pass
+            print(f"[+] [Gemini Web] Toolbar Aspect ratio dikunci ke {target_ratio} ('{chosen}').")
+            return f"selected:{target_ratio}"
+
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        print(f"[*] [Gemini Web] Opsi Aspect ratio '{target_ratio}' tidak ditemukan di menu, lanjut aman.")
+        return "option_not_found"
+    except Exception as exc:
+        print(f"[*] [Gemini Web] Cek toolbar Aspect ratio dilewati ({exc}).")
+        return "skipped_error"
 
 
 async def ensure_gemini_images_tool_active(page) -> str:
@@ -2484,14 +2577,14 @@ async def is_gemini_actively_generating(page) -> dict[str, Any]:
                                 tag.includes('image-generation')
                             ) {
                                 elementMatch = 'tag:' + tag;
-                            } else if (/(generated-image|single-image|image-generation|loading-card|shimmer|placeholder|skeleton)/i.test(cls)) {
+                            } else if (/(generated-image|single-image|image-generation|loading-card|image-placeholder|shimmer)/i.test(cls)) {
                                 const r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-                                if (r && r.width >= 40 && r.height >= 20) {
-                                    elementMatch = 'class:' + cls.slice(0, 60);
+                                if (r && r.width >= 160 && r.height >= 160) {
+                                    elementMatch = 'card:' + Math.round(r.width) + 'x' + Math.round(r.height);
                                 }
                             } else if (tag === 'canvas' || tag === 'img') {
                                 const r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-                                if (r && r.width >= 120 && r.height >= 120) {
+                                if (r && r.width >= 160 && r.height >= 160) {
                                     elementMatch = tag + ':' + Math.round(r.width) + 'x' + Math.round(r.height);
                                 }
                             }
@@ -2510,16 +2603,13 @@ async def is_gemini_actively_generating(page) -> dict[str, Any]:
 
                 const deepText = textParts.join(' ').replace(/\\s+/g, ' ').trim();
                 const kwMatch = deepText.match(
-                    /(nano\\s*banana|generating|creating|making|rendering|membuat|menghasilkan|loading\\s*image)/i
+                    /(creating\\s+your\\s+image|generating\\s+image|nano\\s*banana|rendering\\s+image)/i
                 );
                 if (kwMatch) {
                     return { active: true, reason: 'keyword:' + kwMatch[0], height, deep_text: deepText.slice(0, 240) };
                 }
                 if (elementMatch) {
                     return { active: true, reason: 'element:' + elementMatch, height, deep_text: deepText.slice(0, 240) };
-                }
-                if (height >= 180) {
-                    return { active: true, reason: 'height:' + height + 'px', height, deep_text: deepText.slice(0, 240) };
                 }
                 return { active: false, reason: 'no_image_progress', height, deep_text: deepText.slice(0, 240) };
             }"""
@@ -2883,6 +2973,10 @@ async def generate_image_on_gemini(
 
             if started_regen:
                 clicked_native_retry = True
+                try:
+                    await page.mouse.move(120, 120)
+                except Exception:
+                    pass
                 print(
                     f"[+] [Auto-Recovery] Handshake 10d Redo -> Try again terverifikasi aktif "
                     f"(stop={stop_now}, text_changed={txt_after_redo != before_last_txt})."
@@ -2896,10 +2990,14 @@ async def generate_image_on_gemini(
         else:
             print(f"[*] Klik tombol Redo (↻) di tempat gagal, lanjut kirim ulang di sesi baru...")
 
+    aspect_ratio_selected = "skipped"
     if not clicked_native_retry:
         # Jeda alami setelah halaman siap agar tidak terdeteksi interaksi instan
         await asyncio.sleep(random.uniform(1.2, 2.0))
         images_chip_status = "skipped_retry2" if _skip_images_chip else await ensure_gemini_images_tool_active(page)
+        lbl_low = (label or "").lower()
+        if require_portrait_9_16 or ("storyboard" in lbl_low) or ("first frame" in lbl_low):
+            aspect_ratio_selected = await ensure_gemini_aspect_ratio(page, "9:16")
         if attach_files:
             uploaded_cnt = await upload_files_to_gemini(page, attach_files)
             await wait_gemini_attachments_ready(page, expected_count=max(1, uploaded_cnt), timeout=25)
@@ -2910,7 +3008,7 @@ async def generate_image_on_gemini(
 
         print(
             f"[Gemini Web] Mengirim {label} | URL={page.url} | chip_Images={images_chip_status} | "
-            f"prompt={len(final_prompt)} char | lampiran={len(attach_files or [])}"
+            f"aspect_ratio={aspect_ratio_selected} | prompt={len(final_prompt)} char | lampiran={len(attach_files or [])}"
         )
 
         input_selectors = [
@@ -2973,6 +3071,11 @@ async def generate_image_on_gemini(
             )
             if not clicked_send:
                 await page.keyboard.press("Enter")
+            # Parkir mouse ke area aman agar tidak pernah hovering di atas tombol Stop response
+            try:
+                await page.mouse.move(120, 120)
+            except Exception:
+                pass
 
             for _ in range(24):
                 if STOP_REQUESTED:
@@ -3007,13 +3110,16 @@ async def generate_image_on_gemini(
             await save_ui_tree_snapshot(page, f"gemini_send_no_reaction_{label}")
             return False
 
-    # Pantau tiap 1 detik sampai <generated-image> bertambah ATAU respons selesai tanpa gambar
-    print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (cek tiap 1 detik)...")
+    # Pantau tiap 1 detik dengan 2-Fase (Phase-Aware Timer):
+    # Fase 1 (maks 65d): tunggu Nano Banana benar-benar mulai; Fase 2 (budget 160d, hard-cap 230d): tunggu selesai render
+    print(f"[Gemini Web] Menunggu tag <generated-image> baru untuk {label} (Fase 1 maks 65d -> Fase 2 budget 160d)...")
     start_ts = time.monotonic()
     elapsed_gen = 0
     last_log_mark = 0
     saw_stop_active = False
     generation_started = False
+    gen_start_ts: float | None = None
+    gen_start_elapsed: int | None = None
     error_category = ""
     error_snippet = ""
     is_stuck_spinner = False
@@ -3034,18 +3140,20 @@ async def generate_image_on_gemini(
         if generating:
             saw_stop_active = True
 
-        # Kunci flag generation_started begitu animasi/progres Nano Banana terdeteksi (anti-potong paksa)
+        # Fase 1 -> Fase 2: kunci generation_started HANYA jika indikator nyata Nano Banana/placeholder gambar aktif
         if not generation_started:
             gen_probe = await is_gemini_actively_generating(page)
             if gen_probe.get("active"):
                 generation_started = True
+                gen_start_ts = time.monotonic()
+                gen_start_elapsed = elapsed_gen
                 print(
-                    f"[*] [Gemini Web] Animasi/progres generate gambar terdeteksi ({gen_probe.get('reason')}) "
-                    f"— STUCK_SPINNER dinonaktifkan, menunggu selesai hingga 180 detik."
+                    f"[+] [Gemini Web] Fase 2 aktif (Nano Banana mulai di detik ke-{gen_start_elapsed}, "
+                    f"{gen_probe.get('reason')}) — budget tunggu 160 detik."
                 )
 
-        # Detektor STUCK_SPINNER (batas 75 detik): HANYA jika generation_started == False & Stop masih aktif
-        if not generation_started and elapsed_gen >= 75:
+        # Fase 1 Guard — Detektor STUCK_SPINNER (batas 65 detik sejak Send/Redo)
+        if not generation_started and elapsed_gen >= 65:
             stop_btn_loc = page.locator('button[aria-label*="Stop" i]:visible').last
             stop_btn_visible = False
             try:
@@ -3057,9 +3165,11 @@ async def generate_image_on_gemini(
                 recheck = await is_gemini_actively_generating(page)
                 if recheck.get("active"):
                     generation_started = True
+                    gen_start_ts = time.monotonic()
+                    gen_start_elapsed = elapsed_gen
                     print(
-                        f"[*] [Gemini Web] Animasi/progres generate gambar terdeteksi ({recheck.get('reason')}) "
-                        f"— STUCK_SPINNER dinonaktifkan, menunggu selesai hingga 180 detik."
+                        f"[+] [Gemini Web] Fase 2 aktif (Nano Banana mulai di detik ke-{gen_start_elapsed}, "
+                        f"{recheck.get('reason')}) — budget tunggu 160 detik."
                     )
                 else:
                     diag_height = recheck.get("height", 0)
@@ -3075,13 +3185,40 @@ async def generate_image_on_gemini(
                                 await stop_btn_loc.click(timeout=3000)
                             except Exception:
                                 pass
-                    await page.wait_for_timeout(2000)
-                    error_category = "TRANSIENT_ERROR"
+                        try:
+                            await page.mouse.move(120, 120)
+                        except Exception:
+                            pass
+                    await page.wait_for_timeout(2500)
+                    error_category = "STUCK_SPINNER"
                     error_snippet = (
-                        f"STUCK_SPINNER (detik ke-{elapsed_gen}, height={diag_height}px) untuk {label}."
+                        f"STUCK_SPINNER (Fase 1 detik ke-{elapsed_gen}, height={diag_height}px) untuk {label}."
                     )
                     is_stuck_spinner = True
                     break
+
+        # Fase 2 Guard — Detektor NANO_BANANA_STALL (budget 160 detik sejak mulai, hard-cap total 230 detik)
+        if generation_started and gen_start_ts is not None:
+            phase2_elapsed = int(time.monotonic() - gen_start_ts)
+            if phase2_elapsed >= 160 or elapsed_gen >= 230:
+                print(
+                    f"[!] [Gemini Web] Deteksi NANO_BANANA_STALL pada {label} "
+                    f"(Fase 2 berjalan {phase2_elapsed}d, total {elapsed_gen}d). Menghentikan & retry bersih..."
+                )
+                stop_btn_loc = page.locator('button[aria-label*="Stop" i]:visible').last
+                try:
+                    if await stop_btn_loc.count() > 0 and await stop_btn_loc.is_visible():
+                        if not await human_move_and_click(page, stop_btn_loc):
+                            await stop_btn_loc.click(timeout=3000)
+                        await page.mouse.move(120, 120)
+                except Exception:
+                    pass
+                await page.wait_for_timeout(3000)
+                error_category = "NANO_BANANA_STALL"
+                error_snippet = (
+                    f"NANO_BANANA_STALL (Fase 2 {phase2_elapsed}d / total {elapsed_gen}d) untuk {label}."
+                )
+                break
 
         # Deteksi cepat: Stop sudah hilang atau ikon Copy/Retry muncul, tetapi belum ada <generated-image>
         if elapsed_gen >= 4 and not generating:
@@ -3105,14 +3242,15 @@ async def generate_image_on_gemini(
 
         if elapsed_gen >= last_log_mark + 15:
             last_log_mark = (elapsed_gen // 15) * 15
-            print(f"[*] Masih menunggu <generated-image> untuk {label} ({elapsed_gen} detik)...")
-        if elapsed_gen >= 180:
+            phase_lbl = f"Fase 2 ({int(time.monotonic() - gen_start_ts)}d/160d)" if (generation_started and gen_start_ts is not None) else "Fase 1 (menunggu Nano Banana)"
+            print(f"[*] Masih menunggu <generated-image> untuk {label} ({elapsed_gen} detik | {phase_lbl})...")
+        if not generation_started and elapsed_gen >= 180:
             error_category = "TIMEOUT_180S"
             error_snippet = f"Timeout 180 detik tanpa <generated-image> untuk {label}."
             print(f"[!] {error_snippet}")
             break
 
-    # Auto-Recovery Bertingkat (TEXT_ONLY_RESPONSE -> sesi baru + chip Images, In-Place Redo -> Try again, lalu Crop/Fallback)
+    # Auto-Recovery Bertingkat (TEXT_ONLY_RESPONSE, STUCK_SPINNER/NANO_BANANA_STALL -> /u/0/app + backup foto, Redo -> Try again)
     if error_category:
         if error_category == "TEXT_ONLY_RESPONSE" and _retry_attempt < 2:
             next_attempt = _retry_attempt + 1
@@ -3135,32 +3273,48 @@ async def generate_image_on_gemini(
                 _skip_images_chip=False,
             )
         is_first_refusal_redo = error_category == "REFUSAL_FILTER" and (not _redo_used)
-        if is_stuck_spinner and _retry_attempt < 2:
+        max_stall_retries = 1 if error_category == "NANO_BANANA_STALL" else 2
+        if error_category in ("STUCK_SPINNER", "NANO_BANANA_STALL") and _retry_attempt < max_stall_retries:
             next_attempt = _retry_attempt + 1
-            if next_attempt == 1:
-                print(
-                    f"[*] [Auto-Recovery STUCK_SPINNER {next_attempt}/2] Membuka sesi chat bersih di Notebook "
-                    f"& memastikan chip Images aktif untuk {label}..."
-                )
-                await open_fresh_gemini_notebook_turn(page, f"STUCK_SPINNER retry {next_attempt}/2 {label}")
-            else:
-                fallback_url = "https://gemini.google.com/u/0/app"
-                print(
-                    f"[*] [Auto-Recovery STUCK_SPINNER {next_attempt}/2] Pindah ke sesi bersih {fallback_url} "
-                    f"& memastikan chip Images aktif untuk {label}..."
-                )
-                await open_fresh_gemini_notebook_turn(
-                    page,
-                    f"STUCK_SPINNER fallback {next_attempt}/2 {label}",
-                    target_url=fallback_url,
-                    allow_app_fallback=True,
-                )
+            fallback_url = "https://gemini.google.com/u/0/app"
+            concise_prompt = condense_prompt_for_transient_retry(
+                prompt_text,
+                label=label,
+                require_portrait=require_portrait_9_16,
+                ultra_short=(next_attempt >= 2),
+                max_story_chars=700,
+            )
+            retry_files = list(attach_files) if attach_files else None
+            if retry_files:
+                alt_prod = prepare_fallback_product_image(out_path.parent, retry_files)
+                if alt_prod and alt_prod.exists():
+                    swapped = False
+                    new_files: list[Path] = []
+                    for fp in retry_files:
+                        if not swapped and "00_product_raw" in fp.name.lower():
+                            new_files.append(alt_prod)
+                            swapped = True
+                        else:
+                            new_files.append(fp)
+                    if swapped:
+                        retry_files = new_files
+                        print(f"[*] [Auto-Recovery {error_category}] Menukar 00_product_raw.jpg -> cadangan bersih {alt_prod.name}.")
+            print(
+                f"[*] [Auto-Recovery {error_category} {next_attempt}/{max_stall_retries}] Pindah ke sesi bersih {fallback_url} "
+                f"(chip Images aktif, prompt={len(concise_prompt)} char) untuk {label}..."
+            )
+            await open_fresh_gemini_notebook_turn(
+                page,
+                f"{error_category} fallback {next_attempt}/{max_stall_retries} {label}",
+                target_url=fallback_url,
+                allow_app_fallback=True,
+            )
             return await generate_image_on_gemini(
                 page,
-                prompt_text=prompt_text,
+                prompt_text=concise_prompt,
                 out_path=out_path,
                 label=label,
-                attach_files=attach_files,
+                attach_files=retry_files,
                 _retry_attempt=next_attempt,
                 task_id=task_id,
                 _use_native_retry_click=False,
@@ -3280,7 +3434,7 @@ async def generate_image_on_gemini(
 
         # Jaring Pengaman "Smart Pause 120 Detik + Clean CDP Detach" sebelum Hard-Stop
         recovered_manually = False
-        if error_category in ("TRANSIENT_ERROR", "REFUSAL_FILTER"):
+        if error_category in ("TRANSIENT_ERROR", "REFUSAL_FILTER", "STUCK_SPINNER", "NANO_BANANA_STALL"):
             target_url = page.url or CONFIG["gemini_url"]
             cdp_ctx = getattr(page, "_stealth_cdp_ctx", None)
             cdp_url_local = (cdp_ctx or {}).get("cdp_url") or f"http://127.0.0.1:{CONFIG['cdp_port']}"
@@ -3365,9 +3519,24 @@ async def generate_image_on_gemini(
             reason_str = f"{error_category}: {error_snippet or 'Gagal generate gambar di Gemini Web'}"
             LAST_GEMINI_ERROR.update({"category": error_category, "reason": reason_str, "snippet": error_snippet})
             debug_shot = Path(__file__).resolve().parent / "debug_gemini_asset.png"
+            diag_payload = {
+                "phase": "phase2_rendering" if generation_started else "phase1_waiting_start",
+                "elapsed_sec": elapsed_gen,
+                "generation_started": generation_started,
+                "gen_start_elapsed": gen_start_elapsed,
+                "stuck_spinner_triggered": is_stuck_spinner,
+                "retry_attempt": _retry_attempt,
+                "healed_selectors_used": list(_SESSION_HEALED_USED[-12:]),
+                "aspect_ratio_selected": aspect_ratio_selected,
+                "last_response_snippet": error_snippet[:240],
+            }
             try:
                 await page.screenshot(path=str(debug_shot), full_page=False)
-                await save_ui_tree_snapshot(page, f"gemini_{error_category.lower()}_{label}")
+                await save_ui_tree_snapshot(
+                    page,
+                    f"gemini_{error_category.lower()}_{label}",
+                    diagnostics=diag_payload,
+                )
                 print(f"[!] [FAIL-SAFE] {label} gagal setelah auto-recovery & Smart Pause ({reason_str}). Screenshot: {debug_shot}")
             except Exception as exc_ss:
                 print(f"[!] [FAIL-SAFE] {label} gagal ({reason_str}); gagal simpan screenshot: {exc_ss}")
@@ -5119,6 +5288,34 @@ async def run_render_pipeline(
     CONFIG["char_assets_dir"].mkdir(parents=True, exist_ok=True)
     CONFIG["env_assets_dir"].mkdir(parents=True, exist_ok=True)
 
+    # Cek override prompt sementara dari POST /retry-stage (jika ada)
+    override_file = out_dir / "_stage_prompt_overrides.json"
+    prod_set_custom_prompt = ""
+    if override_file.exists():
+        try:
+            ov_data = json.loads(override_file.read_text(encoding="utf-8"))
+            if isinstance(ov_data, dict):
+                if ov_data.get("product_set"):
+                    prod_set_custom_prompt = str(ov_data["product_set"]).strip()
+                if ov_data.get("storyboard"):
+                    sb_prompt = str(ov_data["storyboard"]).strip()
+                if ov_data.get("first_frame"):
+                    ff_prompt = str(ov_data["first_frame"]).strip()
+                if ov_data.get("video"):
+                    fl_prompt = enforce_flow_audio_lock(
+                        adapt_prompt_for_project_type(str(ov_data["video"]).strip(), mode),
+                        format_audio=format_audio,
+                        project_type=mode,
+                    )
+                print(f"[*] [Retry-Stage] Menerapkan override prompt untuk tahap: {list(ov_data.keys())}")
+        except Exception as exc_ov:
+            print(f"[*] Gagal membaca _stage_prompt_overrides.json: {exc_ov}")
+        finally:
+            try:
+                override_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
     script_file = out_dir / "01_naskah_dan_prompt.md"
     script_file.write_text(
         raw_draft or f"# Storyboard Prompt ({mode})\n\n{sb_prompt}\n\n# Flow Prompt ({mode})\n\n{fl_prompt}\n",
@@ -5180,6 +5377,7 @@ async def run_render_pipeline(
                 need_new_env = True
 
         abort_reason = ""
+        failed_stage = ""
         if need_new_char or need_new_env:
             async def notebook_asset_action(page):
                 nonlocal char_path, char_paths, env_path
@@ -5320,7 +5518,7 @@ async def run_render_pipeline(
         # (a) & (c): GEMINI WEB hanya dibuka bila masih ada gambar yang perlu digenerate & belum kena hard-stop
         if not abort_reason and (need_prod_set or need_sb or need_ff):
             async def gemini_pipeline_action(page):
-                nonlocal abort_reason
+                nonlocal abort_reason, failed_stage
                 try:
                     await wait_if_google_login(page, "Gemini Web")
                     await select_gemini_model_hydrogen(page)
@@ -5328,7 +5526,7 @@ async def run_render_pipeline(
                     if need_prod_set:
                         results["product_set_saved"] = await generate_image_on_gemini(
                             page,
-                            prompt_text=build_11panel_product_prompt(product_hint),
+                            prompt_text=prod_set_custom_prompt or build_11panel_product_prompt(product_hint),
                             out_path=prod_set_path,
                             label="[11-Panel Product Set]",
                             attach_files=[raw_prod_path],
@@ -5339,6 +5537,7 @@ async def run_render_pipeline(
                             if LAST_GEMINI_ERROR.get("reason"):
                                 results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
                             if mode == "affiliate":
+                                failed_stage = "product_set"
                                 abort_reason = f"01_product_set.png gagal dibuat ({results.get('gemini_error_reason') or 'error Gemini Web'})"
                                 print(
                                     f"[!] [FAIL-SAFE HARD-STOP] Mode AFFILIATE: {abort_reason}. "
@@ -5346,8 +5545,10 @@ async def run_render_pipeline(
                                 )
                                 return
                         if need_sb or need_ff:
+                            cool_s = random.uniform(7.0, 10.0)
+                            print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum tahap gambar berikutnya...")
+                            await asyncio.sleep(cool_s)
                             page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                            await page.wait_for_timeout(2000)
                             await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
 
                     if mode == "affiliate":
@@ -5388,11 +5589,22 @@ async def run_render_pipeline(
                             require_portrait_9_16=(mode != "affiliate"),
                             notify_bridge_on_fail=False,
                         )
-                        if not results["storyboard_saved"] and LAST_GEMINI_ERROR.get("reason"):
-                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        if (not results["storyboard_saved"]) or (not sb_path.exists()) or sb_path.stat().st_size <= 10_240:
+                            results["storyboard_saved"] = False
+                            if LAST_GEMINI_ERROR.get("reason"):
+                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                            failed_stage = "storyboard"
+                            abort_reason = f"02_storyboard.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                            print(
+                                f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                                f"Menghentikan pipeline (DILARANG lanjut ke 03_first_frame.png maupun Google Flow)."
+                            )
+                            return
                         if need_ff:
+                            cool_s = random.uniform(7.0, 10.0)
+                            print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 03_first_frame.png...")
+                            await asyncio.sleep(cool_s)
                             page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                            await page.wait_for_timeout(2500)
                             await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (sesi bersih V2)")
                     if need_ff:
                         page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
@@ -5408,8 +5620,17 @@ async def run_render_pipeline(
                             require_portrait_9_16=True,
                             notify_bridge_on_fail=False,
                         )
-                        if not results["first_frame_saved"] and LAST_GEMINI_ERROR.get("reason"):
-                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        if (not results["first_frame_saved"]) or (not ff_path.exists()) or ff_path.stat().st_size <= 10_240:
+                            results["first_frame_saved"] = False
+                            if LAST_GEMINI_ERROR.get("reason"):
+                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                            failed_stage = "first_frame"
+                            abort_reason = f"03_first_frame.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                            print(
+                                f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                                f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
+                            )
+                            return
                 except Exception as exc_gp:
                     print(f"[!] [ERROR] Exception pada gemini_pipeline_action: {exc_gp}\n{traceback.format_exc()}")
                     results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
@@ -5631,9 +5852,14 @@ async def run_render_pipeline(
         )
     else:
         results["stage"] = "incomplete"
+        results["failed_stage"] = failed_stage or (
+            "storyboard" if not results["storyboard_saved"]
+            else ("first_frame" if not results["first_frame_saved"] else "video")
+        )
         results["missing_reasons"] = missing_reasons
         summary = (
             f"[FLOW_RENDER_INCOMPLETE] Pipeline {clean_tid} belum lengkap (Mode: {mode.upper()}), status proyek TIDAK diubah menjadi completed.\n"
+            f"Failed stage: {results['failed_stage']}\n"
             f"Tahap gagal/terlewat: {'; '.join(missing_reasons)}\n"
             f"File tersimpan sejauh ini: {', '.join(saved_list) if saved_list else 'belum ada'}"
         )
@@ -5644,7 +5870,13 @@ async def run_render_pipeline(
             task_id=task_id or clean_tid,
             event_type="FLOW_RENDER_INCOMPLETE",
             content=summary,
-            metadata={**results, "stage": "incomplete", "files": saved_list, "public_urls": results.get("public_urls") or {}},
+            metadata={
+                **results,
+                "stage": "incomplete",
+                "failed_stage": results["failed_stage"],
+                "files": saved_list,
+                "public_urls": results.get("public_urls") or {},
+            },
         )
     return results
 
@@ -5722,6 +5954,7 @@ async def run_daemon() -> None:
                         "active_job": ACTIVE_JOB,
                         "needs_manual_action": NEEDS_MANUAL_ACTION,
                         "manual_reason": MANUAL_REASON,
+                        "self_heal_stats": get_self_heal_stats(),
                         "assets": list_asset_stocks(),
                     },
                 )
@@ -5938,6 +6171,175 @@ async def run_daemon() -> None:
                         "output_root": str(CONFIG["output_root"]),
                     },
                 )
+            elif route == "/retry-stage":
+                STOP_REQUESTED = False
+                LAST_ACTIVITY_TS = time.time()
+                req_tid = str(body.get("task_id") or "").strip()
+                stage = str(body.get("stage") or "").strip().lower()
+                custom_prompt = str(body.get("custom_prompt") or "").strip()
+                draft_text = str(body.get("draft_text") or "").strip()
+                cascade = bool(body.get("cascade", False))
+                stage_file_map = {
+                    "product_set": ["01_product_set.png"],
+                    "storyboard": ["02_storyboard.png"],
+                    "first_frame": ["03_first_frame.png"],
+                    "video": ["04_video.mp4", "05_video_audit_frames.png"],
+                }
+                if not req_tid or stage not in stage_file_map:
+                    self._send_json(
+                        400,
+                        {"ok": False, "error": "task_id wajib diisi dan stage harus salah satu dari product_set|storyboard|first_frame|video"},
+                    )
+                    return
+
+                clean_tid_req = sanitize_name(req_tid)
+                proj_dir = CONFIG["output_root"] / clean_tid_req
+                proj_dir.mkdir(parents=True, exist_ok=True)
+
+                to_delete = list(stage_file_map[stage])
+                if cascade:
+                    order = ["product_set", "storyboard", "first_frame", "video"]
+                    for downstream in order[order.index(stage) + 1 :]:
+                        to_delete.extend(stage_file_map[downstream])
+
+                deleted_files: list[str] = []
+                for fname in to_delete:
+                    fp = proj_dir / fname
+                    if fp.exists():
+                        try:
+                            fp.unlink()
+                            deleted_files.append(fname)
+                        except Exception as exc_del:
+                            print(f"[!] [Retry-Stage] Gagal hapus {fname}: {exc_del}")
+
+                if custom_prompt:
+                    ov_path = proj_dir / "_stage_prompt_overrides.json"
+                    ov_payload = {}
+                    if ov_path.exists():
+                        try:
+                            ov_payload = json.loads(ov_path.read_text(encoding="utf-8"))
+                            if not isinstance(ov_payload, dict):
+                                ov_payload = {}
+                        except Exception:
+                            ov_payload = {}
+                    ov_payload[stage] = custom_prompt
+                    ov_path.write_text(json.dumps(ov_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                if not draft_text:
+                    saved_script = proj_dir / "01_naskah_dan_prompt.md"
+                    if saved_script.exists():
+                        try:
+                            draft_text = saved_script.read_text(encoding="utf-8")
+                        except Exception:
+                            draft_text = ""
+
+                req_project_type = normalize_project_type(str(body.get("project_type") or ""), draft_text)
+                print(
+                    f"[*] [POST /retry-stage] task_id={req_tid} | stage={stage} | cascade={cascade} | "
+                    f"deleted={deleted_files} | custom_prompt={len(custom_prompt)} char"
+                )
+
+                async def _wrapped_retry_stage():
+                    global ACTIVE_JOB, LAST_ACTIVITY_TS
+                    ACTIVE_JOB = {
+                        "task_id": req_tid,
+                        "stage": f"retry_{stage}",
+                        "percent": 25,
+                        "detail": f"Retry {stage} ({req_tid})",
+                    }
+                    try:
+                        return await run_render_pipeline(
+                            task_id=req_tid,
+                            raw_draft=draft_text,
+                            force_regenerate=False,
+                            project_type=req_project_type,
+                        )
+                    finally:
+                        ACTIVE_JOB = None
+                        LAST_ACTIVITY_TS = time.time()
+
+                fut = asyncio.run_coroutine_threadsafe(_wrapped_retry_stage(), main_loop)
+                ACTIVE_FUTURES.add(fut)
+                fut.add_done_callback(lambda f: ACTIVE_FUTURES.discard(f))
+                self._send_json(
+                    202,
+                    {
+                        "ok": True,
+                        "queued": True,
+                        "task_id": req_tid,
+                        "stage": stage,
+                        "deleted_files": deleted_files,
+                        "custom_prompt_saved": bool(custom_prompt),
+                    },
+                )
+            elif route == "/select-product-image":
+                req_tid = str(body.get("task_id") or "").strip()
+                image_url = str(body.get("image_url") or "").strip()
+                image_b64 = str(body.get("image_base64") or "").strip()
+                if not req_tid or (not image_url and not image_b64):
+                    self._send_json(
+                        400,
+                        {"ok": False, "error": "task_id dan salah satu dari image_url atau image_base64 wajib diisi"},
+                    )
+                    return
+
+                clean_tid_req = sanitize_name(req_tid)
+                proj_dir = CONFIG["output_root"] / clean_tid_req
+                proj_dir.mkdir(parents=True, exist_ok=True)
+                target_raw = proj_dir / "00_product_raw.jpg"
+
+                try:
+                    raw_bytes: bytes = b""
+                    if image_b64:
+                        b64_clean = image_b64.split(",", 1)[1] if "," in image_b64 and image_b64.lower().startswith("data:") else image_b64
+                        raw_bytes = base64.b64decode(b64_clean)
+                    else:
+                        req_dl = urllib.request.Request(
+                            image_url,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                        )
+                        with urllib.request.urlopen(req_dl, timeout=20) as resp_dl:
+                            raw_bytes = resp_dl.read()
+
+                    if len(raw_bytes) < 2048:
+                        self._send_json(400, {"ok": False, "error": f"Ukuran gambar terlalu kecil ({len(raw_bytes)} bytes)"})
+                        return
+
+                    try:
+                        from io import BytesIO
+                        from PIL import Image  # type: ignore
+
+                        with Image.open(BytesIO(raw_bytes)) as pil_im:
+                            pil_im.convert("RGB").save(target_raw, "JPEG", quality=92)
+                    except Exception:
+                        target_raw.write_bytes(raw_bytes)
+
+                    old_prod_set = proj_dir / "01_product_set.png"
+                    removed_prod_set = False
+                    if old_prod_set.exists():
+                        try:
+                            old_prod_set.unlink()
+                            removed_prod_set = True
+                        except Exception:
+                            pass
+
+                    saved_size = target_raw.stat().st_size
+                    print(
+                        f"[+] [POST /select-product-image] Foto produk baru disimpan: {target_raw} "
+                        f"({saved_size} bytes, removed_product_set={removed_prod_set})"
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "task_id": req_tid,
+                            "saved_path": str(target_raw),
+                            "bytes": saved_size,
+                            "removed_product_set": removed_prod_set,
+                        },
+                    )
+                except Exception as exc_sel:
+                    self._send_json(500, {"ok": False, "error": f"Gagal menyimpan foto produk: {exc_sel}"})
             else:
                 self._send_json(404, {"error": f"Unknown route: {self.path}"})
 
