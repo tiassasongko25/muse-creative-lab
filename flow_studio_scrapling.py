@@ -193,10 +193,10 @@ ANIMATION_STYLE_PROMPT = (
 )
 
 AFFILIATE_V2_OPTICS_PROMPT = (
-    "raw unedited vertical 9:16 smartphone video frame, ~26mm phone camera deep focus (background remains legible, NO DSLR bokeh), "
-    "ungraded phone auto-exposure, ordinary Indonesian real-life lighting (overhead ceiling LED bulb or uneven everyday daylight), "
-    "mild digital phone sensor noise and subtle social media video compression, natural everyday skin pores and real fabric creases, "
-    "strictly NO studio polish, NO plastic skin, NO IKEA/Pinterest showroom aesthetic"
+    "raw unedited vertical 9:16 smartphone video, ~26mm phone camera deep focus (background mostly legible, NO DSLR bokeh), "
+    "flat ungraded phone auto-exposure, subtle digital phone sensor grain and mild social media compression, "
+    "authentic natural everyday skin pores and real fabric texture, "
+    "strictly NO studio polish, NO plastic skin, NO artificial showroom CGI look"
 )
 
 AFFILIATE_ORGANIC_STYLE_PROMPT = AFFILIATE_V2_OPTICS_PROMPT
@@ -1505,6 +1505,7 @@ def _strip_single_code_fence(section_text: str) -> str:
     s = (section_text or "").strip()
     if not s:
         return ""
+    s = re.sub(r"(?:\n\s*---+\s*)+\Z", "", s).strip()
     fenced = re.findall(r"```(?:text|prompt|markdown)?\s*([\s\S]*?)```", s, flags=re.IGNORECASE)
     if len(fenced) == 1:
         return fenced[0].strip()
@@ -1552,13 +1553,13 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
     text = raw_draft or ""
     mode = normalize_project_type(project_type, text)
 
-    # 1) Prioritaskan ekstraksi berbasis header eksplisit BAGIAN 2, BAGIAN 2B, dan BAGIAN 3 agar tidak tertukar
+    # 1) Prioritaskan ekstraksi berbasis header eksplisit BAGIAN 2A / 2, BAGIAN 2B, dan BAGIAN 3 agar tidak tertukar
     storyboard_prompt = ""
     bagian_2b_prompt = ""
     flow_prompt = ""
 
     m_sb = re.search(
-        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2(?!\s*B)\b[^\n]*|PROMPT\s+GEMINI[^\n]*STORYBOARD[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b|BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        r"(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*2\s*A\b[^\n]*|BAGIAN\s*2\b(?!\s*B\b)[^\n]*|PROMPT\s+(?:GEMINI\s+)?STORYBOARD\b[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b|BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW\b|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
         text,
         flags=re.IGNORECASE,
     )
@@ -1566,7 +1567,7 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
         storyboard_prompt = _strip_single_code_fence(m_sb.group(1))
 
     m_2b = re.search(
-        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b[^\n]*|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW|BAGIAN\s*4\b|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        r"(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*2\s*B\b[^\n]*|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW\b|BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
         text,
         flags=re.IGNORECASE,
     )
@@ -1574,7 +1575,7 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
         bagian_2b_prompt = _strip_single_code_fence(m_2b.group(1))
 
     m_fl = re.search(
-        r"(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        r"(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW\b[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
         text,
         flags=re.IGNORECASE,
     )
@@ -1653,6 +1654,26 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
         first_frame_prompt = build_clean_first_frame_prompt(storyboard_prompt, mode)
     else:
         first_frame_prompt = ""
+
+    missing_keys = [
+        k
+        for k, v in (
+            ("sb_prompt", storyboard_prompt),
+            ("ff_prompt", first_frame_prompt),
+            ("fl_prompt", flow_prompt),
+        )
+        if not v
+    ]
+    if text.strip() and missing_keys:
+        found_headers = [
+            ln.strip()[:110]
+            for ln in text.splitlines()
+            if re.match(r"^\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN|PROMPT)\b", ln, flags=re.IGNORECASE)
+        ][:12]
+        print(
+            f"[!] [Parser Diagnostik] Field kosong={missing_keys} | "
+            f"Heading BAGIAN/PROMPT terdeteksi={found_headers or '(tidak ada)'}"
+        )
 
     return {
         "storyboard_prompt": storyboard_prompt,

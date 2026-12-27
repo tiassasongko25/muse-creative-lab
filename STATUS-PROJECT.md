@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-27 17:28 WIB
+- **Terakhir diperbarui:** 2026-12-27 18:14 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,9 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-27)
 - **Diubah/Dibuat:**
+  - **Fix Parser `BAGIAN 2A — PROMPT STORYBOARD` & Netralisasi Pencahayaan Pembungkus `affiliate` (`flow_studio_scrapling.py`):**
+    1) Memperbaiki regex `extract_prompts_from_draft()` agar mengenali `BAGIAN 2A ... PROMPT STORYBOARD` / `BAGIAN 2A ... STORYBOARD`, `BAGIAN 2 ... STORYBOARD`, serta `PROMPT STORYBOARD (...)` (dengan variasi dash `-`, `—`, `–`, `:`, heading Markdown `#`, maupun bold `**`), memotong tepat sebelum `BAGIAN 2B` / `PROMPT FIRST FRAME` / `BAGIAN 3`, serta menambahkan log `[Parser Diagnostik]` yang mencetak daftar baris `BAGIAN`/`PROMPT` bila ada prompt yang kosong.
+    2) Menetralkan `AFFILIATE_V2_OPTICS_PROMPT` (menghapus hardcode `overhead ceiling LED bulb` agar tidak bertabrakan dengan lokasi fashion outdoor kafe atau natural window daylight pagi/sore, sambil mempertahankan optik `~26mm phone camera deep focus`, `NO DSLR bokeh`, `flat ungraded phone auto-exposure`, dan tekstur kulit/kain alami).
   - **Perombakan Total "Real-TikTok Adaptive Engine V2" — Anti-AI, Anti-Avatar, Anti-IKEA, Adaptive Audio (`flow_studio_scrapling.py`, `tiktok_scout_scrapling.py`, `supabase/functions/bridge/index.ts`):**
     1) **Parsing Field V2 & Prompt `BAGIAN 2B` Utuh (`flow_studio_scrapling.py`):** Mendukung `FORMAT_AUDIO:` (`SILENT_ACTION_BROLL` default, `HANDS_ONLY_POV`, `CASUAL_NATIVE_TALK`), `CHARACTER: HANDS_ONLY` / `CANDID_AUTO:`, `ENVIRONMENT: TEXT_CONCRETE:` (default anti-IKEA tanpa melampirkan sheet kamar stok lama), serta ekstraksi langsung & utuh `BAGIAN 2B` (`PROMPT FIRST FRAME`) tanpa tercampur teks storyboard atau terpotong kalimat (fallback aman bila draf lama).
     2) **Pembungkus Optik HP Mentah V2 & Layout Storyboard 3-Frame Vertikal (`flow_studio_scrapling.py`):** Menghapus total seluruh kata pemicu tampilan AI/DSLR (`hyper-realistic`, `photorealistic`, `8k`, `iPhone 18 Pro`, `ProRes`, `Rec.709`, `shallow depth of field`, `bokeh`, `filmic warmth`, `cinematic lighting`, `studio glow`, `clean white background`), menggantinya dengan optik HP `~26mm phone camera deep focus (background remains legible, NO DSLR bokeh)` + lampu nyata Indonesia, serta mengubah layout `02_storyboard.png` affiliate menjadi 3 frame vertikal 9:16 berjejer 1 baris.
