@@ -92,7 +92,7 @@ function buildRoleGuidance(
         : "Mode AFFILIATE V2 (Real-TikTok Adaptive Engine: optik HP ~26mm deep focus tanpa DSLR bokeh, TIDAK harus selalu dialog — utamakan FORMAT_AUDIO: SILENT_ACTION_BROLL atau HANDS_ONLY_POV bila lebih natural & anti-AI; boleh memakai ENVIRONMENT: TEXT_CONCRETE: <ruang nyata Indonesia> dan CHARACTER: HANDS_ONLY atau CANDID_AUTO: <orang Indonesia biasa> tanpa terpaksa memakai stok IKEA/salon lama; wajib #affiliate).";
 
   if (r === "manager") {
-    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, kunci 1 konsep/produk + rekomendasikan FORMAT_AUDIO (SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) & framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, cek task.render_completed & task.pending_approval_stage (JANGAN menagih ulang approval pra-render jika render_completed=true atau last_event=OWNER_PUBLISH_APPROVED), kunci 1 konsep/produk + rekomendasikan FORMAT_AUDIO (SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) & framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
   }
   if (r === "rnd") {
     return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle, rekomendasi FORMAT_AUDIO, & 3 hook aksi fisik berbasis fakta.${refHint}`;
@@ -499,11 +499,23 @@ Deno.serve(async (req) => {
     const isGeneral = queryTaskId.toLowerCase() === "general";
     const roleParam = (urlObj.searchParams.get("role") ?? member?.name ?? "").trim();
 
-    let taskInfo = {
+    let taskInfo: {
+      task_id: string;
+      project_type: string;
+      monetization_model: string;
+      status: string;
+      last_event: string;
+      render_completed: boolean;
+      pending_approval_stage: "none" | "pre_render" | "final_publish";
+      context_summary: string;
+    } = {
       task_id: isGeneral ? "general" : queryTaskId,
       project_type: isGeneral ? "general" : "affiliate",
       monetization_model: isGeneral ? "Brainstorming / Eksplorasi" : "",
       status: isGeneral ? "discussion" : "drafting",
+      last_event: "",
+      render_completed: false,
+      pending_approval_stage: "none",
       context_summary: isGeneral
         ? "Mode brainstorming #general. Belum menjadi ruang proyek; gunakan [USUL-TASK] bila ide siap diproduksi."
         : "",
@@ -521,6 +533,8 @@ Deno.serve(async (req) => {
           taskRow.metadata && typeof taskRow.metadata === "object"
             ? (taskRow.metadata as Record<string, unknown>)
             : {};
+        const rawSt = String(taskRow.status || "drafting").toLowerCase();
+        const rawLe = String(taskRow.last_event || "").toUpperCase();
         taskInfo = {
           task_id: queryTaskId,
           project_type: String(
@@ -529,7 +543,12 @@ Deno.serve(async (req) => {
           monetization_model: String(
             taskRow.monetization_model || tMeta.monetization_model || "",
           ),
-          status: String(taskRow.status || "drafting"),
+          status: rawSt,
+          last_event: rawLe,
+          render_completed:
+            rawSt === "completed" ||
+            ["FLOW_RENDER_READY", "OWNER_PUBLISH_APPROVED"].includes(rawLe),
+          pending_approval_stage: "none",
           context_summary: String(
             taskRow.context_summary || tMeta.context_summary || "",
           ),
@@ -573,6 +592,81 @@ Deno.serve(async (req) => {
           .order("id", { ascending: false })
           .limit(30);
         roomRows = (fb.data ?? []) as Record<string, unknown>[];
+      }
+    }
+
+    // Hitung render_completed & pending_approval_stage dari riwayat pesan ruang proyek
+    if (!isGeneral) {
+      const ascRows = [...roomRows].reverse();
+      let renderReadyMsgId = 0;
+      const answeredIds = new Set<number>();
+      let hasOwnerPreRenderSetuju = false;
+      let hasOwnerPostRenderSetuju = false;
+
+      for (const r of ascRows) {
+        const mid = Number(r.id || 0);
+        const sdr = String(r.sender || "").trim();
+        const b = String(r.body || "");
+        const m = extractMetaFromRow(r);
+        if (
+          (/FLOW_RENDER_READY/i.test(b) && (!m || m.video_saved !== false)) ||
+          /FLOW_VIDEO_QA_CHECK/i.test(b)
+        ) {
+          if (!renderReadyMsgId) renderReadyMsgId = mid;
+        }
+        if (sdr === "Owner" && /\[KEPUTUSAN:/i.test(b)) {
+          const reMatch = b.match(/\[RE:\s*#(\d+)\]/i);
+          if (reMatch) answeredIds.add(Number(reMatch[1]));
+          if (/\bSETUJU\b/i.test(b) && !/TIDAK\s+SETUJU|PERLU\s+PENYESUAIAN/i.test(b)) {
+            if (renderReadyMsgId > 0 && mid > renderReadyMsgId) {
+              hasOwnerPostRenderSetuju = true;
+            } else {
+              hasOwnerPreRenderSetuju = true;
+            }
+          }
+        }
+        if (/\[RUN_FLOW_RENDER:|FLOW_VISUAL_ASSETS_READY/i.test(b)) {
+          hasOwnerPreRenderSetuju = true;
+        }
+      }
+
+      if (renderReadyMsgId > 0) {
+        taskInfo.render_completed = true;
+      }
+
+      if (
+        taskInfo.status === "cancelled" ||
+        taskInfo.last_event === "OWNER_PUBLISH_APPROVED" ||
+        hasOwnerPostRenderSetuju
+      ) {
+        taskInfo.pending_approval_stage = "none";
+      } else if (taskInfo.render_completed) {
+        const hasUnansweredPostRender = ascRows.some((r) => {
+          const mid = Number(r.id || 0);
+          return (
+            mid > renderReadyMsgId &&
+            String(r.sender || "") !== "Owner" &&
+            String(r.recipient || "") === "Owner" &&
+            /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(String(r.body || "")) &&
+            !answeredIds.has(mid)
+          );
+        });
+        taskInfo.pending_approval_stage = hasUnansweredPostRender ? "final_publish" : "none";
+      } else {
+        const hasUnansweredPreRender =
+          !hasOwnerPreRenderSetuju &&
+          taskInfo.last_event !== "OWNER_APPROVED" &&
+          taskInfo.status !== "rendering" &&
+          ascRows.some((r) => {
+            const mid = Number(r.id || 0);
+            return (
+              String(r.sender || "") !== "Owner" &&
+              String(r.recipient || "") === "Owner" &&
+              /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(String(r.body || "")) &&
+              !answeredIds.has(mid)
+            );
+          });
+        taskInfo.pending_approval_stage = hasUnansweredPreRender ? "pre_render" : "none";
       }
     }
 
@@ -1449,7 +1543,8 @@ Deno.serve(async (req) => {
 
     const finalBody = buildMessageBody(rawText, eventType || undefined, metadata);
 
-    // Idempotensi / Anti-Duplikasi (30 detik terakhir untuk sender + task_id + body identik)
+    // Idempotensi / Anti-Duplikasi:
+    // (a) 30 detik terakhir untuk sender + task_id + body identik
     const dedupCutoff = new Date(Date.now() - 30_000).toISOString();
     let dedupQuery = supabase
       .from("messages")
@@ -1467,6 +1562,56 @@ Deno.serve(async (req) => {
         deduplicated: true,
         id: existingDup[0].id,
       });
+    }
+
+    // (b) Soft-Deduplication Berbasis Intent (jendela 45 detik khusus agen non-Owner)
+    const senderLower = sender.trim().toLowerCase();
+    const recipientLower = recipient.trim().toLowerCase();
+    let intentKey = "";
+    if (senderLower !== "owner" && !eventType) {
+      if (/\[APPROVAL\b/i.test(finalBody)) {
+        intentKey = "APPROVAL";
+      } else if (/\[RUN_SHOPEE_SCOUT\]/i.test(finalBody)) {
+        intentKey = "RUN_SHOPEE_SCOUT";
+      } else if (
+        senderLower === "manager" &&
+        recipientLower === "eksekusi" &&
+        taskId &&
+        /^PROJECT-/i.test(taskId) &&
+        !/^\[(?:STATUS|REACT)\b/i.test(finalBody.trim())
+      ) {
+        intentKey = "MANAGER_CURATION";
+      }
+    }
+
+    if (intentKey) {
+      const intentCutoff = new Date(Date.now() - 45_000).toISOString();
+      let intentQuery = supabase
+        .from("messages")
+        .select("id, body")
+        .eq("sender", sender)
+        .eq("recipient", recipient)
+        .gte("created_at", intentCutoff)
+        .order("id", { ascending: false })
+        .limit(10);
+      intentQuery =
+        taskId === null ? intentQuery.is("task_id", null) : intentQuery.eq("task_id", taskId);
+      const { data: recentIntentRows } = await intentQuery;
+      const matchedIntentRow = (recentIntentRows ?? []).find((row: Record<string, unknown>) => {
+        const rb = String(row.body || "");
+        if (intentKey === "APPROVAL") return /\[APPROVAL\b/i.test(rb);
+        if (intentKey === "RUN_SHOPEE_SCOUT") return /\[RUN_SHOPEE_SCOUT\]/i.test(rb);
+        if (intentKey === "MANAGER_CURATION") return !/^\[(?:STATUS|REACT)\b/i.test(rb.trim());
+        return false;
+      });
+      if (matchedIntentRow) {
+        return json({
+          ok: true,
+          deduplicated: true,
+          skipped_intent: intentKey,
+          id: matchedIntentRow.id,
+        });
+      }
     }
 
     const baseRow = {
@@ -1598,8 +1743,50 @@ Deno.serve(async (req) => {
           !/PERLU\s+PENYESUAIAN/i.test(finalBody)
         ) {
           targetStateTid = decisionTid;
-          nextTaskStatus = "rendering";
-          nextTaskEvent = "OWNER_APPROVED";
+          // Cek status & last_event saat ini agar approval publish final TIDAK menurunkan status completed kembali ke rendering
+          let alreadyRendered = false;
+          const { data: curTaskRow } = await supabase
+            .from("tasks")
+            .select("status, last_event")
+            .eq("task_id", decisionTid)
+            .maybeSingle();
+          if (curTaskRow) {
+            const curSt = String(curTaskRow.status || "").trim().toLowerCase();
+            const curLe = String(curTaskRow.last_event || "").trim().toUpperCase();
+            if (
+              ["completed", "flow_video_qa_review", "ready_to_publish"].includes(curSt) ||
+              ["FLOW_RENDER_READY", "FLOW_VIDEO_QA_CHECK", "OWNER_PUBLISH_APPROVED"].includes(
+                curLe,
+              )
+            ) {
+              alreadyRendered = true;
+            }
+          }
+          if (!alreadyRendered) {
+            const { data: renderRows } = await supabase
+              .from("messages")
+              .select("id, body, metadata")
+              .eq("task_id", decisionTid)
+              .or("body.ilike.%FLOW_RENDER_READY%,body.ilike.%FLOW_VIDEO_QA_CHECK%")
+              .limit(3);
+            if (
+              Array.isArray(renderRows) &&
+              renderRows.some((rr: Record<string, unknown>) => {
+                const rm = extractMetaFromRow(rr);
+                return /FLOW_VIDEO_QA_CHECK/i.test(String(rr.body || "")) || !rm || rm.video_saved !== false;
+              })
+            ) {
+              alreadyRendered = true;
+            }
+          }
+
+          if (alreadyRendered) {
+            nextTaskStatus = "completed";
+            nextTaskEvent = "OWNER_PUBLISH_APPROVED";
+          } else {
+            nextTaskStatus = "rendering";
+            nextTaskEvent = "OWNER_APPROVED";
+          }
         }
       }
     }

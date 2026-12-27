@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-27 18:14 WIB
+- **Terakhir diperbarui:** 2026-12-27 19:33 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **URL produksi (Netlify):** `https://muse-creative-lab.netlify.app/`
@@ -86,6 +86,10 @@ Semua agen (`Manager`, `RnD`, `Eksekusi`, `QA`) berjalan dengan penjaga `bridge.
 
 ### Perubahan Terbaru (2026-12-27)
 - **Diubah/Dibuat:**
+  - **Gelombang 1 — P0 Stabilisasi Inti Hasil `AUDIT-MASTER-E2E-UIUX.md` (`supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/App.jsx`, `src/components/MessageBubble.jsx`, `flow_studio_scrapling.py`, `.venv`):**
+    1) **Backend State Machine & Soft-Dedup Intent (`supabase/functions/bridge/index.ts` — Deployed):** Mencegah regresi status DB `completed -> rendering` saat Owner menyetujui publish final (`last_event = "OWNER_PUBLISH_APPROVED"`, status tetap `completed`), menambahkan `last_event`, `render_completed`, dan `pending_approval_stage` (`"none" | "pre_render" | "final_publish"`) ke `GET /bridge/context`, serta memasang soft-dedup jendela 45 detik berbasis `(task_id, sender, recipient, intent_key)` untuk `APPROVAL`, `RUN_SHOPEE_SCOUT`, dan `MANAGER_CURATION`.
+    2) **Frontend UI/UX P0 (`src/lib/bridge.js`, `src/App.jsx`, `src/components/MessageBubble.jsx`):** Memperketat `computeAlerts()` khusus `recipient === "Owner"` pada proyek aktif (alert pra-render otomatis selesai begitu `FLOW_RENDER_READY` / render berjalan), membatasi floating toast maksimal 1 item dengan auto-dismiss 6 detik + tombol tutup `36x36px` + `z-index` aman di bawah Sidebar mobile + ikon **Lonceng Notifikasi** ber-badge di header atas, menyaring sentinel V2 (`CANDID_AUTO`, `HANDS_ONLY`, `TEXT_CONCRETE`) pada `RenderAssetsGrid` agar bebas kartu 404, membedakan & mengunci otomatis kartu **"Approval 1: Izin Render (Flow Studio)"** vs **"Approval 2: Siap Publish Final"** (termasuk saat klik `Kirim ke Flow Studio`), serta memperbaiki `p.stepDurations -> p.stepTimings` di `buildSupervisorSnapshot()` dan sanitizer artefak audit DOM historis.
+    3) **Worker Lokal & Realtime WebSocket (`flow_studio_scrapling.py`, `.venv`):** Memasang paket `websockets` di `.venv` agar `:8767` berjalan realtime (`realtime_connected: true`), mengganti grid audit `05_video_audit_frames.png` menjadi sampling adaptif merata sepanjang durasi video aktual (mis. 10 frame 5x2 `00:00–00:10` untuk video 10 detik), serta membersihkan artefak chrome DOM Gemini (`JSON / Tree / Code / Copy path`) pada `audit_video_frames_on_gemini()`.
   - **Fix Parser `BAGIAN 2A — PROMPT STORYBOARD` & Netralisasi Pencahayaan Pembungkus `affiliate` (`flow_studio_scrapling.py`):**
     1) Memperbaiki regex `extract_prompts_from_draft()` agar mengenali `BAGIAN 2A ... PROMPT STORYBOARD` / `BAGIAN 2A ... STORYBOARD`, `BAGIAN 2 ... STORYBOARD`, serta `PROMPT STORYBOARD (...)` (dengan variasi dash `-`, `—`, `–`, `:`, heading Markdown `#`, maupun bold `**`), memotong tepat sebelum `BAGIAN 2B` / `PROMPT FIRST FRAME` / `BAGIAN 3`, serta menambahkan log `[Parser Diagnostik]` yang mencetak daftar baris `BAGIAN`/`PROMPT` bila ada prompt yang kosong.
     2) Menetralkan `AFFILIATE_V2_OPTICS_PROMPT` (menghapus hardcode `overhead ceiling LED bulb` agar tidak bertabrakan dengan lokasi fashion outdoor kafe atau natural window daylight pagi/sore, sambil mempertahankan optik `~26mm phone camera deep focus`, `NO DSLR bokeh`, `flat ungraded phone auto-exposure`, dan tekstur kulit/kain alami).

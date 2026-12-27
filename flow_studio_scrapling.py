@@ -4453,11 +4453,11 @@ async def run_generate_asset(
 
 
 VIDEO_AUDIT_PROMPT = (
-    "Audit this 8-second UGC video frame strip (00:00 to 00:07) against the product reference sheet. "
+    "Audit this full-duration UGC video frame strip (sampled evenly from opening 00:00 to the final frame) against the product reference sheet. "
     "Check strictly for: (1) sudden object teleportation or items appearing out of nowhere without natural hand pickup motion, "
-    "(2) inconsistent product position/shape/character design across seconds, (3) distorted hands/fingers, "
+    "(2) inconsistent product position/shape/character design across all timestamps including the ending frames, (3) distorted hands/fingers, "
     "(4) garbled or mirrored on-screen text. "
-    "Return concise JSON/bullet audit in Indonesian starting with status VISUAL_PASS or VISUAL_GLITCH."
+    "Return concise bullet audit in Indonesian (plain text, NO interactive JSON viewer needed) starting with status VISUAL_PASS or VISUAL_GLITCH."
 )
 
 
@@ -4558,13 +4558,39 @@ def detect_task_project_type(task_id: str, draft_txt: str = "") -> str:
     return normalize_project_type("", draft_txt)
 
 
+def format_audit_ts(sec_val: float) -> str:
+    total = max(0.0, float(sec_val))
+    mins = int(total) // 60
+    rem = total - (mins * 60)
+    return f"{mins:02d}:{rem:04.1f}"
+
+
+def get_video_audit_range_label(video_path: Path) -> str:
+    """Hitung label rentang durasi aktual video (mis. '00:00-00:10' untuk video 10 detik)."""
+    dur = 8.0
+    try:
+        import cv2  # type: ignore
+
+        cap = cv2.VideoCapture(str(video_path))
+        if cap.isOpened():
+            fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if fps > 0 and total_frames > 0:
+                dur = total_frames / fps
+            cap.release()
+    except Exception:
+        pass
+    end_round = max(1, int(round(dur)))
+    return f"{end_round // 60:02d}:00-{end_round // 60:02d}:{end_round % 60:02d}"
+
+
 def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
-    """Ekstrak 1 frame/detik (0s..7s) dari 04_video.mp4 menjadi grid 4x2 berlabel 00:00-00:07."""
+    """Ekstrak frame adaptif merata sepanjang durasi video aktual (8 frame 4x2 untuk <=8.5s, 10 frame 5x2 untuk >=9s)."""
     if not video_path.exists() or video_path.stat().st_size < 10_000:
         return False
     out_grid_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Metode 1: OpenCV (cv2)
+    # Metode 1: OpenCV (cv2) — sampling adaptif merata dari 0.0s s.d. max(0.1, duration - 0.15)
     try:
         import cv2  # type: ignore
         import numpy as np  # type: ignore
@@ -4574,31 +4600,44 @@ def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
             fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             duration = total_frames / fps if fps > 0 and total_frames > 0 else 8.0
+            cols = 5 if duration >= 9.0 else 4
+            num_frames = cols * 2
+            end_sec = max(0.1, duration - 0.15)
+            sample_secs = [
+                (end_sec * i) / max(1, num_frames - 1)
+                for i in range(num_frames)
+            ]
             tiles = []
             tile_w, tile_h = 270, 480
-            for sec in range(8):
-                target_sec = min(float(sec), max(0.0, duration - 0.1))
+            for idx, target_sec in enumerate(sample_secs):
                 cap.set(cv2.CAP_PROP_POS_MSEC, target_sec * 1000.0)
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     frame = np.zeros((tile_h, tile_w, 3), dtype=np.uint8)
                 else:
                     frame = cv2.resize(frame, (tile_w, tile_h))
-                cv2.rectangle(frame, (6, 6), (92, 34), (0, 0, 0), -1)
-                cv2.putText(frame, f"00:0{sec}", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2, cv2.LINE_AA)
+                ts_label = (
+                    f"00:{int(round(duration)):02d}"
+                    if idx == num_frames - 1
+                    else format_audit_ts(target_sec)
+                )
+                cv2.rectangle(frame, (6, 6), (114, 34), (0, 0, 0), -1)
+                cv2.putText(frame, ts_label, (12, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
                 tiles.append(frame)
             cap.release()
-            row1 = np.hstack(tiles[:4])
-            row2 = np.hstack(tiles[4:8])
+            row1 = np.hstack(tiles[:cols])
+            row2 = np.hstack(tiles[cols : cols * 2])
             grid = np.vstack([row1, row2])
             cv2.imwrite(str(out_grid_path), grid)
             if out_grid_path.exists() and out_grid_path.stat().st_size > 10_000:
-                print(f"[+] [Video Audit] Grid 8 frame (cv2) tersimpan ke: {out_grid_path}")
+                print(
+                    f"[+] [Video Audit] Grid {num_frames} frame adaptif (0.0s..{duration:.1f}s, cv2) tersimpan ke: {out_grid_path}"
+                )
                 return True
     except Exception as exc:
         print(f"[*] Ekstraksi frame cv2 tidak tersedia/gagal ({exc}), mencoba ffmpeg...")
 
-    # Metode 2: FFmpeg CLI (1 fps -> tile 4x2)
+    # Metode 2: FFmpeg CLI
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin:
         try:
@@ -4606,16 +4645,16 @@ def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
                 "fps=1,scale=270:480:force_original_aspect_ratio=decrease,"
                 "pad=270:480:(ow-iw)/2:(oh-ih)/2:black,"
                 "drawtext=text='%{pts\\:gmtime\\:0\\:%M\\\\:%S}':x=10:y=10:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.75,"
-                "tile=4x2"
+                "tile=5x2"
             )
-            cmd = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "8", "-vf", vf, "-frames:v", "1", str(out_grid_path)]
+            cmd = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "10", "-vf", vf, "-frames:v", "1", str(out_grid_path)]
             res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
             if res.returncode != 0 or not out_grid_path.exists():
-                vf_simple = "fps=1,scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2:black,tile=4x2"
-                cmd2 = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "8", "-vf", vf_simple, "-frames:v", "1", str(out_grid_path)]
+                vf_simple = "fps=1,scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2:black,tile=5x2"
+                cmd2 = [ffmpeg_bin, "-y", "-i", str(video_path), "-t", "10", "-vf", vf_simple, "-frames:v", "1", str(out_grid_path)]
                 subprocess.run(cmd2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
             if out_grid_path.exists() and out_grid_path.stat().st_size > 10_000:
-                print(f"[+] [Video Audit] Grid 8 frame (ffmpeg) tersimpan ke: {out_grid_path}")
+                print(f"[+] [Video Audit] Grid frame adaptif (ffmpeg) tersimpan ke: {out_grid_path}")
                 return True
         except Exception as exc:
             print(f"[*] Ekstraksi frame ffmpeg gagal ({exc}).")
@@ -4624,7 +4663,7 @@ def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
 
 
 async def capture_video_audit_grid_from_browser(page, out_grid_path: Path) -> bool:
-    """Fallback jika cv2 & ffmpeg tidak ada: tangkap 8 frame (0s..7s) langsung dari <video> di browser via canvas."""
+    """Fallback jika cv2 & ffmpeg tidak ada: tangkap frame adaptif merata sepanjang durasi video di browser via canvas."""
     try:
         b64_grid = await page.evaluate(
             """async () => {
@@ -4632,32 +4671,39 @@ async def capture_video_audit_grid_from_browser(page, out_grid_path: Path) -> bo
                 const v = vids[vids.length - 1];
                 if (!v || !v.duration || !Number.isFinite(v.duration)) return null;
                 v.pause();
+                const dur = v.duration;
+                const cols = dur >= 9.0 ? 5 : 4;
+                const numFrames = cols * 2;
+                const endSec = Math.max(0.1, dur - 0.15);
                 const tileW = 270, tileH = 480;
                 const canvas = document.createElement('canvas');
-                canvas.width = tileW * 4;
+                canvas.width = tileW * cols;
                 canvas.height = tileH * 2;
                 const ctx = canvas.getContext('2d');
                 ctx.fillStyle = '#000';
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-                for (let sec = 0; sec < 8; sec++) {
-                    const target = Math.min(sec, Math.max(0, v.duration - 0.1));
+                for (let i = 0; i < numFrames; i++) {
+                    const target = (endSec * i) / Math.max(1, numFrames - 1);
                     await new Promise((resolve) => {
                         const onSeeked = () => { v.removeEventListener('seeked', onSeeked); resolve(); };
                         v.addEventListener('seeked', onSeeked);
                         v.currentTime = target;
                         setTimeout(resolve, 1200);
                     });
-                    const col = sec % 4;
-                    const row = Math.floor(sec / 4);
+                    const col = i % cols;
+                    const row = Math.floor(i / cols);
                     const x = col * tileW;
                     const y = row * tileH;
                     try { ctx.drawImage(v, x, y, tileW, tileH); } catch {}
+                    const label = (i === numFrames - 1)
+                        ? ('00:' + String(Math.round(dur)).padStart(2, '0'))
+                        : ('00:' + target.toFixed(1).padStart(4, '0'));
                     ctx.fillStyle = 'rgba(0,0,0,0.75)';
-                    ctx.fillRect(x + 6, y + 6, 82, 28);
+                    ctx.fillRect(x + 6, y + 6, 96, 28);
                     ctx.fillStyle = '#fff';
-                    ctx.font = 'bold 18px sans-serif';
-                    ctx.fillText('00:0' + sec, x + 12, y + 26);
+                    ctx.font = 'bold 17px sans-serif';
+                    ctx.fillText(label, x + 12, y + 26);
                 }
                 return canvas.toDataURL('image/png');
             }"""
@@ -4667,11 +4713,30 @@ async def capture_video_audit_grid_from_browser(page, out_grid_path: Path) -> bo
             if len(raw) > 10_000:
                 out_grid_path.parent.mkdir(parents=True, exist_ok=True)
                 out_grid_path.write_bytes(raw)
-                print(f"[+] [Video Audit] Grid 8 frame (browser fallback) tersimpan ke: {out_grid_path}")
+                print(f"[+] [Video Audit] Grid frame adaptif (browser fallback) tersimpan ke: {out_grid_path}")
                 return True
     except Exception as exc:
         print(f"[*] Fallback browser video frame grid gagal: {exc}")
     return False
+
+
+def clean_gemini_audit_dom_text(raw_txt: str) -> str:
+    """Bersihkan artefak chrome DOM Gemini Web (JSON / Tree / Code / Copy path / nama file lampiran)."""
+    if not raw_txt:
+        return ""
+    lines = []
+    for ln in raw_txt.splitlines():
+        s = ln.strip()
+        if re.match(r"^(?:JSON|Tree|Code|Copy path|Copy code)$", s, flags=re.IGNORECASE):
+            continue
+        if re.match(r"^\.?\s*0[15]_(?:video_audit_frames|product_set)\.[a-z0-9]+(?:\s*\+\s*\d+)?$", s, flags=re.IGNORECASE):
+            continue
+        lines.append(ln)
+    joined = "\n".join(lines).strip()
+    # Rapikan pola interaktif JSON Tree ("key\n:\n\"val\"") menjadi "key: \"val\""
+    joined = re.sub(r"\n([a-zA-Z0-9_\"']+)\s*\n:\s*\n", r"\n\1: ", joined)
+    joined = re.sub(r"\n{3,}", "\n\n", joined)
+    return joined.strip()
 
 
 def _is_invalid_video_audit_response(txt: str) -> tuple[bool, str]:
@@ -4752,7 +4817,26 @@ async def audit_video_frames_on_gemini(
         rcount = await resps.count()
         if rcount > before_resp_count and not generating:
             await page.wait_for_timeout(1500)
-            txt = (await resps.nth(rcount - 1).inner_text()).strip()
+            extracted = await page.evaluate(
+                """() => {
+                    const nodes = Array.from(document.querySelectorAll('model-response, message-content'));
+                    const last = nodes[nodes.length - 1];
+                    if (!last) return '';
+                    const pre = last.querySelector('pre code, .code-container pre, code-block pre');
+                    const statusMatch = (last.innerText || '').match(/\\b(VISUAL_PASS|VISUAL_GLITCH)\\b/i);
+                    if (pre && (pre.innerText || '').trim().length > 20) {
+                        const codeTxt = (pre.innerText || '').trim();
+                        if (statusMatch && !codeTxt.toUpperCase().includes(statusMatch[1].toUpperCase())) {
+                            return statusMatch[1].toUpperCase() + '\\n' + codeTxt;
+                        }
+                        return codeTxt;
+                    }
+                    const clone = last.cloneNode(true);
+                    clone.querySelectorAll('button, mat-icon, [aria-label*="Copy" i], .code-block-decoration').forEach(el => el.remove());
+                    return (clone.innerText || '').trim();
+                }"""
+            )
+            txt = clean_gemini_audit_dom_text(extracted or (await resps.nth(rcount - 1).inner_text()).strip())
             if txt:
                 received_txt = txt
                 break
@@ -4903,7 +4987,26 @@ async def analyze_reference_frames_on_gemini(
         rcount = await resps.count()
         if rcount > before_resp_count and not generating:
             await page.wait_for_timeout(1500)
-            txt = (await resps.nth(rcount - 1).inner_text()).strip()
+            extracted = await page.evaluate(
+                """() => {
+                    const nodes = Array.from(document.querySelectorAll('model-response, message-content'));
+                    const last = nodes[nodes.length - 1];
+                    if (!last) return '';
+                    const pre = last.querySelector('pre code, .code-container pre, code-block pre');
+                    const statusMatch = (last.innerText || '').match(/\\b(VISUAL_PASS|VISUAL_GLITCH)\\b/i);
+                    if (pre && (pre.innerText || '').trim().length > 20) {
+                        const codeTxt = (pre.innerText || '').trim();
+                        if (statusMatch && !codeTxt.toUpperCase().includes(statusMatch[1].toUpperCase())) {
+                            return statusMatch[1].toUpperCase() + '\\n' + codeTxt;
+                        }
+                        return codeTxt;
+                    }
+                    const clone = last.cloneNode(true);
+                    clone.querySelectorAll('button, mat-icon, [aria-label*="Copy" i], .code-block-decoration').forEach(el => el.remove());
+                    return (clone.innerText || '').trim();
+                }"""
+            )
+            txt = clean_gemini_audit_dom_text(extracted or (await resps.nth(rcount - 1).inner_text()).strip())
             if txt:
                 received_txt = txt
                 break
@@ -5452,10 +5555,11 @@ async def run_render_pipeline(
                         f"Tidak mengirim laporan FLOW_VIDEO_QA_CHECK palsu ke QA."
                     )
                 else:
+                    audit_range_lbl = get_video_audit_range_label(vid_path)
                     qa_content = (
                         f"[FLOW_VIDEO_QA_CHECK] Status Awal Gemini: {audit_status}\n"
                         f"Video: {public_urls.get('video') or vid_path}\n"
-                        f"Grid Audit Frame (00:00-00:07): {public_urls.get('audit_frames') or audit_grid_path}\n\n"
+                        f"Grid Audit Frame ({audit_range_lbl}): {public_urls.get('audit_frames') or audit_grid_path}\n\n"
                         f"Hasil Audit Visual:\n{audit_report}"
                     )
                     post_to_muse_bridge(

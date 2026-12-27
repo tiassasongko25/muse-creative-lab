@@ -37,6 +37,8 @@ import {
   triggerFlowStudioPipeline,
   resolveTaskIdFromMessage,
   parseProposalMetadata,
+  isFlowRenderTriggeredForTask,
+  markFlowRenderTriggered,
 } from "../lib/bridge";
 import { parseAttachments } from "../lib/attachments";
 import { ROLE_AVATARS } from "../lib/avatars";
@@ -66,6 +68,32 @@ function formatRupiah(val) {
   const num = Number(val || 0);
   if (!num || Number.isNaN(num)) return "Harga cek di Shopee";
   return `Rp ${num.toLocaleString("id-ID")}`;
+}
+
+function sanitizeHistoricalAuditArtifacts(text) {
+  if (!text || typeof text !== "string") return text;
+  if (!/Copy path/i.test(text) && !/05_video_audit_frames/i.test(text)) return text;
+  return text
+    .split(/\r?\n/)
+    .filter((ln) => {
+      const t = ln.trim();
+      if (/^(?:JSON|Tree|Code|Copy path|Copy code)$/i.test(t)) return false;
+      if (/^\.?\s*05_video_audit_frames\S*(?:\s*\+\s*\d+)?$/i.test(t)) return false;
+      return true;
+    })
+    .join("\n")
+    .replace(/\n([a-zA-Z0-9_]+)\n:\n/g, "\n$1: ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function isValidImageAssetFilename(val) {
+  if (!val || typeof val !== "string") return false;
+  const clean = val.trim().split("?")[0];
+  if (!clean || /^(?:-|none|null|undefined|candid_auto|hands_only|text_concrete)$/i.test(clean)) {
+    return false;
+  }
+  return /\.(?:png|jpe?g|webp|gif)$/i.test(clean);
 }
 
 function isCleanThumbUrl(url) {
@@ -129,7 +157,7 @@ function extractStructuredMessage(m) {
         ? JSON.stringify(metaObj, null, 2)
         : "";
 
-  return { cleanText: textWithoutJson, meta: metaObj, rawJsonText };
+  return { cleanText: sanitizeHistoricalAuditArtifacts(textWithoutJson), meta: metaObj, rawJsonText };
 }
 
 function ProductCardsGrid({ items, isEnriched, isGeneralRoom = false }) {
@@ -309,12 +337,19 @@ function RenderAssetsGrid({ meta, taskId, rawBody, onPreviewImage }) {
     baseName(safeMeta.environment_asset) ||
     (String(rawBody || "").match(/Environment=([^,\n]+)/i)?.[1] || "").trim();
 
-  const resolvedUrls = { ...explicitUrls };
+  const resolvedUrls = {};
+  for (const [k, u] of Object.entries(explicitUrls)) {
+    if (typeof u !== "string" || !u.startsWith("http")) continue;
+    if ((k === "character" || k === "environment") && !isValidImageAssetFilename(baseName(u))) {
+      continue;
+    }
+    resolvedUrls[k] = u;
+  }
   if (taskId) {
-    if (!resolvedUrls.character && charFile && charFile !== "-") {
+    if (!resolvedUrls.character && isValidImageAssetFilename(charFile)) {
       resolvedUrls.character = buildStorageUrl(charFile);
     }
-    if (!resolvedUrls.environment && envFile && envFile !== "-") {
+    if (!resolvedUrls.environment && isValidImageAssetFilename(envFile)) {
       resolvedUrls.environment = buildStorageUrl(envFile);
     }
     const knownSlots = [
@@ -337,7 +372,7 @@ function RenderAssetsGrid({ meta, taskId, rawBody, onPreviewImage }) {
     { key: "product_set", label: "Product Set", fname: "01_product_set.png" },
     { key: "storyboard", label: "Storyboard 9:16", fname: "02_storyboard.png" },
     { key: "first_frame", label: "First Frame", fname: "03_first_frame.png" },
-    { key: "audit_frames", label: "Audit Frames (00:00-00:07)", fname: "05_video_audit_frames.png" },
+    { key: "audit_frames", label: "Audit Frames Video", fname: "05_video_audit_frames.png" },
   ].filter((s) => typeof resolvedUrls[s.key] === "string" && resolvedUrls[s.key].startsWith("http"));
 
   const videoUrl =
@@ -603,22 +638,45 @@ function AttachmentList({ items }) {
   );
 }
 
-function ApprovalActions({ m, decision, onDecide }) {
+function ApprovalActions({ m, decision, onDecide, stage = "pre_render", autoLockedLabel = "" }) {
   const [choice, setChoice] = useState(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
+  const stageTitle =
+    stage === "final_publish"
+      ? "Approval 2: Siap Publish Final"
+      : "Approval 1: Izin Render (Flow Studio)";
+
   if (decision) {
+    const label = decisionLabel(decision);
+    const isApproved = label === "Setuju";
     const noteMatch = (decision.body || "").match(/Catatan:\s*([\s\S]*)$/i);
     return (
-      <div className="mt-3 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-2 text-xs text-[#16533F]">
-        <p>
-          Keputusan {OWNER_DISPLAY_NAME}: <strong>{decisionLabel(decision)}</strong>
-        </p>
+      <div className="mt-3 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-2.5 text-xs text-[#16533F]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold text-[#1A1917]">{stageTitle}</span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#1E6B52] px-2.5 py-0.5 text-[11px] font-bold text-white">
+            <span>{isApproved ? "Sudah Disetujui ✓" : label}</span>
+          </span>
+        </div>
         {noteMatch && noteMatch[1].trim() && (
           <p className="mt-1 text-[#33312D]">Catatan: {noteMatch[1].trim()}</p>
         )}
+      </div>
+    );
+  }
+
+  if (autoLockedLabel) {
+    return (
+      <div className="mt-3 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-2.5 text-xs text-[#16533F]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold text-[#1A1917]">{stageTitle}</span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#1E6B52] px-2.5 py-0.5 text-[11px] font-bold text-white">
+            <span>{autoLockedLabel}</span>
+          </span>
+        </div>
       </div>
     );
   }
@@ -644,7 +702,12 @@ function ApprovalActions({ m, decision, onDecide }) {
 
   return (
     <div className="mt-3 rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3">
-      <p className="mb-2 text-xs font-semibold text-[#78350F]">Keputusan {OWNER_DISPLAY_NAME}</p>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-bold text-[#78350F]">{stageTitle}</p>
+        <span className="rounded-full bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
+          Keputusan {OWNER_DISPLAY_NAME}
+        </span>
+      </div>
       <div className="flex flex-wrap gap-2">
         {options.map((o) => (
           <button
@@ -941,6 +1004,7 @@ export default function MessageBubble({
       projectType,
     });
     if (res.ok) {
+      markFlowRenderTriggered(resolvedTaskId);
       setFlowState({ busy: false, note: res.message, err: "" });
     } else {
       setFlowState({ busy: false, note: "", err: res.error || "Gagal memicu Flow Studio." });
@@ -959,6 +1023,48 @@ export default function MessageBubble({
   const showApproval = isOwnerApprovalRequest(m);
   const showProposal = isProposalMessage(m);
   const decision = showApproval || showProposal ? findDecision(allMessages, m.id) : null;
+
+  let approvalStage = "pre_render";
+  let autoLockedLabel = "";
+  if (showApproval) {
+    const roomMsgs = resolvedTaskId
+      ? (allMessages || []).filter((rm) => String(rm.task_id || "").trim() === resolvedTaskId)
+      : [];
+    const firstVideoMsg = roomMsgs.find((rm) => {
+      const rb = String(rm.body || "");
+      const rmeta = rm.metadata && typeof rm.metadata === "object" ? rm.metadata : null;
+      return (
+        (/FLOW_RENDER_READY/i.test(rb) && (!rmeta || rmeta.video_saved !== false)) ||
+        /FLOW_VIDEO_QA_CHECK/i.test(rb)
+      );
+    });
+    const firstVideoId = firstVideoMsg ? firstVideoMsg.id : 0;
+    const isPostRender =
+      (firstVideoId > 0 && m.id > firstVideoId) ||
+      /video\s+final|04_video\.mp4|FLOW_VIDEO_QA_CHECK|siap\s+publish/i.test(rawTrimmed);
+    approvalStage = isPostRender ? "final_publish" : "pre_render";
+
+    if (!decision) {
+      const sameStageApproved = roomMsgs.some((rm) => {
+        if (rm.sender !== "Owner") return false;
+        const rb = String(rm.body || "");
+        if (!/\[KEPUTUSAN:/i.test(rb) || !/\bSETUJU\b/i.test(rb)) return false;
+        if (/TIDAK\s+SETUJU|PERLU\s+PENYESUAIAN/i.test(rb)) return false;
+        return isPostRender ? firstVideoId > 0 && rm.id > firstVideoId : firstVideoId === 0 || rm.id < firstVideoId;
+      });
+      if (sameStageApproved) {
+        autoLockedLabel = "Sudah Disetujui ✓";
+      } else if (!isPostRender) {
+        const flowStarted =
+          firstVideoId > 0 ||
+          isFlowRenderTriggeredForTask(resolvedTaskId) ||
+          roomMsgs.some((rm) => /\[RUN_FLOW_RENDER:|FLOW_VISUAL_ASSETS_READY/i.test(String(rm.body || "")));
+        if (flowStarted) {
+          autoLockedLabel = "Render Sudah Berjalan ✓";
+        }
+      }
+    }
+  }
 
   const pick = isOwner ? null : (emoji, mine) => onReact(m, emoji, mine);
 
@@ -1073,7 +1179,15 @@ export default function MessageBubble({
           </pre>
         </details>
       )}
-      {showApproval && <ApprovalActions m={m} decision={decision} onDecide={onDecideApproval} />}
+      {showApproval && (
+        <ApprovalActions
+          m={m}
+          decision={decision}
+          onDecide={onDecideApproval}
+          stage={approvalStage}
+          autoLockedLabel={autoLockedLabel}
+        />
+      )}
       {showProposal && (
         <ProposalActions
           m={m}
@@ -1214,9 +1328,9 @@ export default function MessageBubble({
                 QA Lolos
               </span>
             )}
-            {isAlert && !decision && (
+            {isAlert && !decision && !autoLockedLabel && (
               <span className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#78350F]">
-                Perlu Approval
+                {approvalStage === "final_publish" ? "Approval 2: Publish" : "Approval 1: Render"}
               </span>
             )}
           </div>

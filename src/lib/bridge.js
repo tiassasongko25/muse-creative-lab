@@ -18,6 +18,37 @@ export const LAST_SEEN_KEY = "bridge_last_seen_v3";
 export const UI_PREFS_KEY = "bridge_ui_prefs_v3";
 export const STUDIO_CONFIG_KEY = "mcl_studio_config_v4";
 export const FOLDER_OVERRIDES_KEY = "mcl_folder_overrides_v1";
+export const RENDER_TRIGGERED_TASKS_KEY = "mcl_render_triggered_tasks_v1";
+
+export function getFlowRenderTriggeredSet() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RENDER_TRIGGERED_TASKS_KEY) || "[]");
+    return new Set(Array.isArray(arr) ? arr.map((x) => String(x || "").trim()).filter(Boolean) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function isFlowRenderTriggeredForTask(taskId) {
+  if (!taskId) return false;
+  return getFlowRenderTriggeredSet().has(String(taskId).trim());
+}
+
+export function markFlowRenderTriggered(taskId) {
+  const clean = String(taskId || "").trim();
+  if (!clean || clean.toLowerCase() === "general") return;
+  try {
+    const set = getFlowRenderTriggeredSet();
+    set.add(clean);
+    const list = Array.from(set).slice(-120);
+    localStorage.setItem(RENDER_TRIGGERED_TASKS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("mcl:flow-triggered", { detail: { taskId: clean } }));
+  }
+}
 
 export const PROJECT_FOLDERS = [
   {
@@ -758,6 +789,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         hasEnriched: false,
         isOwnerApproved: false,
         hasPendingApproval: false,
+        renderReadyMsgId: 0,
         lastMessage: null,
         titleSnippet: "",
         trackLabel: "Affiliate UGC",
@@ -779,10 +811,12 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       } else {
         p.isRendered = true;
         p.isIncomplete = false;
+        if (!p.renderReadyMsgId) p.renderReadyMsgId = m.id;
       }
     } else if (/FLOW_VIDEO_QA_CHECK/i.test(rawBody)) {
       p.isRendered = true;
       p.isIncomplete = false;
+      if (!p.renderReadyMsgId) p.renderReadyMsgId = m.id;
     }
     if (/FLOW_VISUAL_ASSETS_READY/i.test(rawBody)) {
       p.hasVisualBoard = true;
@@ -830,7 +864,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         p.roleFirstTime[m.sender] = m.created_at;
       }
     }
-    if (isApprovalMessage(m) && !findDecision(messages, m.id)) {
+    if (isOwnerApprovalRequest(m) && !findDecision(messages, m.id)) {
       p.hasPendingApproval = true;
     }
     if (isDoneMessage(m)) {
@@ -899,9 +933,15 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       } else if (dbStatus === "flow_video_qa_review") {
         stageKey = "flow_video_qa_review";
         stageLabel = "Audit Video QA";
-      } else if (p.isRendered || dbStatus === "completed" || dbStatus === "flow_render_ready") {
+      } else if (
+        p.isRendered ||
+        dbStatus === "completed" ||
+        dbStatus === "flow_render_ready" ||
+        dbStatus === "ready_to_publish" ||
+        dbLastEvent === "OWNER_PUBLISH_APPROVED"
+      ) {
         stageKey = "rendered";
-        stageLabel = "Rendered";
+        stageLabel = dbLastEvent === "OWNER_PUBLISH_APPROVED" ? "Siap Publish ✓" : "Rendered";
       } else if (p.hasVisualBoard || dbLastEvent === "FLOW_VISUAL_ASSETS_READY") {
         stageKey = "rendering";
         stageLabel = "Visual Board Siap • Rendering";
@@ -971,6 +1011,7 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       return {
         ...p,
         dbStatus,
+        dbLastEvent,
         projectType,
         folderLabel: folderMeta.label,
         monetizationModel,
@@ -1041,23 +1082,131 @@ export function computeAlerts(messages, projects, dismissedSet, options = {}) {
   const { agentsPaused = false } = options || {};
   const alerts = [];
   const now = Date.now();
+  const projMap = new Map((projects || []).map((p) => [p.id, p]));
+  const triggeredSet = getFlowRenderTriggeredSet();
+
+  const roomState = new Map();
+  messages.forEach((m) => {
+    const tid = isProjectTaskId(m.task_id) ? m.task_id.trim() : "";
+    if (!tid) return;
+    if (!roomState.has(tid)) {
+      roomState.set(tid, {
+        renderReadyMsgId: 0,
+        flowStartedMsgId: 0,
+        hasPreRenderSetuju: false,
+        hasPostRenderSetuju: false,
+      });
+    }
+    const st = roomState.get(tid);
+    const b = String(m.body || "");
+    const meta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+    if (
+      (/FLOW_RENDER_READY/i.test(b) && (!meta || meta.video_saved !== false)) ||
+      /FLOW_VIDEO_QA_CHECK/i.test(b)
+    ) {
+      if (!st.renderReadyMsgId) st.renderReadyMsgId = m.id;
+    }
+    if (/\[RUN_FLOW_RENDER:|FLOW_VISUAL_ASSETS_READY/i.test(b)) {
+      if (!st.flowStartedMsgId) st.flowStartedMsgId = m.id;
+    }
+    if (
+      m.sender === "Owner" &&
+      /\[KEPUTUSAN:/i.test(b) &&
+      /\bSETUJU\b/i.test(b) &&
+      !/TIDAK\s+SETUJU|PERLU\s+PENYESUAIAN/i.test(b)
+    ) {
+      if (st.renderReadyMsgId > 0 && m.id > st.renderReadyMsgId) {
+        st.hasPostRenderSetuju = true;
+      } else {
+        st.hasPreRenderSetuju = true;
+      }
+    }
+  });
+
+  const pendingApprovalByRoom = new Map();
 
   messages.forEach((m) => {
-    if (!isApprovalMessage(m)) return;
+    // HANYA buat alert tindakan Owner untuk pesan yang recipient === "Owner"
+    if (!isOwnerApprovalRequest(m)) return;
     const key = `msg-${m.id}`;
     if (dismissedSet.has(key)) return;
     if (findDecision(messages, m.id)) return;
+
+    const projId = isProjectTaskId(m.task_id) ? m.task_id.trim() : null;
+    if (projId) {
+      const proj = projMap.get(projId);
+      const dbSt = String(proj?.dbStatus || "").trim().toLowerCase();
+      const dbLe = String(proj?.dbLastEvent || "").trim().toUpperCase();
+      const st = roomState.get(projId) || {
+        renderReadyMsgId: 0,
+        flowStartedMsgId: 0,
+        hasPreRenderSetuju: false,
+        hasPostRenderSetuju: false,
+      };
+
+      // Abaikan proyek yang sudah selesai penuh / dibatalkan / publish disetujui
+      if (
+        dbSt === "cancelled" ||
+        dbSt === "ready_to_publish" ||
+        dbLe === "OWNER_PUBLISH_APPROVED" ||
+        dbLe === "OWNER_REJECTED" ||
+        st.hasPostRenderSetuju
+      ) {
+        return;
+      }
+
+      const isPostRenderMsg =
+        (st.renderReadyMsgId > 0 && m.id > st.renderReadyMsgId) ||
+        /video\s+final|04_video\.mp4|FLOW_VIDEO_QA_CHECK|siap\s+publish/i.test(String(m.body || ""));
+
+      // Jika FLOW_RENDER_READY (video_saved: true) sudah masuk atau render sudah berjalan, anggap seluruh alert pra-render selesai
+      if (!isPostRenderMsg) {
+        if (
+          proj?.isRendered ||
+          st.renderReadyMsgId > 0 ||
+          st.flowStartedMsgId > 0 ||
+          st.hasPreRenderSetuju ||
+          triggeredSet.has(projId) ||
+          ["completed", "flow_render_ready", "flow_video_qa_review", "rendering"].includes(dbSt) ||
+          dbLe === "OWNER_APPROVED"
+        ) {
+          return;
+        }
+      }
+
+      if (proj?.isDone && (dbSt === "completed" || dbSt === "cancelled") && !isPostRenderMsg) {
+        return;
+      }
+
+      const stageTag = isPostRenderMsg ? "Approval Final Publish" : "Approval Izin Render";
+      pendingApprovalByRoom.set(projId, {
+        key,
+        type: "approval",
+        projectId: projId,
+        agent: m.sender,
+        title: `${stageTag} ${OWNER_DISPLAY_NAME} dari ${m.sender} (${projId})`,
+        desc: (m.body || "").slice(0, 150),
+        timeIso: m.created_at,
+        msgId: m.id,
+      });
+      return;
+    }
+
     alerts.push({
       key,
       type: "approval",
-      projectId: isProjectTaskId(m.task_id) ? m.task_id.trim() : null,
+      projectId: null,
       agent: m.sender,
-      title: `Perlu Approval ${OWNER_DISPLAY_NAME} dari ${m.sender}${m.task_id ? ` (${m.task_id})` : ""}`,
+      title: `Perlu Approval ${OWNER_DISPLAY_NAME} dari ${m.sender}`,
       desc: (m.body || "").slice(0, 150),
       timeIso: m.created_at,
       msgId: m.id,
     });
   });
+
+  for (const al of pendingApprovalByRoom.values()) {
+    alerts.push(al);
+  }
 
   // Jangan tampilkan alarm watchdog stall saat Mode Hibernasi aktif
   if (!agentsPaused) {
@@ -1215,6 +1364,7 @@ export async function triggerScoutDiscover({ keyword, limit = 20, taskId = null,
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      markFlowRenderTriggered(cleanTid);
       const data = await res.json().catch(() => ({}));
       return {
         ok: true,
@@ -1255,6 +1405,7 @@ export async function triggerQaApproveEnrich({ taskId = null, approvedProducts =
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      markFlowRenderTriggered(cleanTid);
       const data = await res.json().catch(() => ({}));
       return {
         ok: true,
@@ -1314,6 +1465,7 @@ export async function triggerFlowStudioPipeline({
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      markFlowRenderTriggered(cleanTid);
       const data = await res.json().catch(() => ({}));
       return {
         ok: true,
@@ -1345,6 +1497,7 @@ export async function triggerGenerateAsset({ type = "character", description = "
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      markFlowRenderTriggered(cleanTid);
       const data = await res.json().catch(() => ({}));
       const folderLabel = cleanType === "character" ? "Assets\\Character-Set" : "Assets\\Environment-Set";
       return {
@@ -1448,8 +1601,8 @@ export async function buildSupervisorSnapshot({ messages = [], projects = [], ta
   for (const p of targetProjects) {
     listedIds.add(p.id);
     const dbRow = dbTaskMap.get(p.id);
-    const stepDurations = (p.stepDurations || [])
-      .map((s) => `${s.label}: ${s.durationLabel || "-"}`)
+    const stepDurations = (p.stepTimings || [])
+      .map((s) => `${s.role || s.label || "-"}: ${s.durationLabel || "-"}`)
       .join(", ");
     const dbStatus = dbRow ? `${dbRow.status}${dbRow.last_event ? ` (${dbRow.last_event})` : ""}` : "-";
     taskLines.push(
@@ -1859,6 +2012,7 @@ export async function triggerTikTokScout({
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      markFlowRenderTriggered(cleanTid);
       const data = await res.json().catch(() => ({}));
       return { ok: true, mode: "local", ...data };
     }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play, Monitor, EyeOff } from "lucide-react";
+import { Menu, RefreshCw, AlertTriangle, X, OctagonX, Moon, Play, Monitor, EyeOff, Bell } from "lucide-react";
 import {
   supabase,
   APP_NAME,
@@ -13,6 +13,8 @@ import {
   formatTimeWIB,
   isStatusMessage,
   isReactionMessage,
+  isOwnerApprovalRequest,
+  findDecision,
   cleanBody,
   computeProjects,
   computeAlerts,
@@ -104,6 +106,7 @@ export default function App() {
   const [pendingProposal, setPendingProposal] = useState(null);
   const [studioConfig, setStudioConfig] = useState(() => loadStudioConfig());
   const [trendRefCount, setTrendRefCount] = useState(0);
+  const [flowTriggerTick, setFlowTriggerTick] = useState(0);
 
   const notifiedKeysRef = useRef(new Set());
   const initialLoadDoneRef = useRef(false);
@@ -179,8 +182,8 @@ export default function App() {
     [messages, tasksMap, folderOverrides]
   );
   const alerts = useMemo(
-    () => computeAlerts(messages, projects, dismissedAlerts, { agentsPaused }),
-    [messages, projects, dismissedAlerts, agentsPaused]
+    () => computeAlerts(messages, projects, dismissedAlerts, { agentsPaused, flowTriggerTick }),
+    [messages, projects, dismissedAlerts, agentsPaused, flowTriggerTick]
   );
 
   const monitorCount = useMemo(() => {
@@ -320,14 +323,60 @@ export default function App() {
     });
   }, [projects]);
 
-  // Trigger Push Notifications, Sound, & In-App Toasts for new alerts
+  // Sinkronisasi otomatis saat Owner klik "Kirim ke Flow Studio": kunci kartu approval pra-render di ruang tersebut
+  useEffect(() => {
+    const onFlowTriggered = async (ev) => {
+      const tid = String(ev?.detail?.taskId || "").trim();
+      setFlowTriggerTick((n) => n + 1);
+      if (!tid) return;
+      setToasts((prev) => prev.filter((t) => t.projectId !== tid));
+      if (!sessionStorage.getItem(TOKEN_KEY)) return;
+      const pendingPre = messages.filter(
+        (m) =>
+          String(m.task_id || "").trim() === tid &&
+          isOwnerApprovalRequest(m) &&
+          !findDecision(messages, m.id) &&
+          !/video\s+final|04_video\.mp4|FLOW_VIDEO_QA_CHECK/i.test(String(m.body || ""))
+      );
+      if (pendingPre.length > 0) {
+        const latestPre = pendingPre[pendingPre.length - 1];
+        await postBridgeMessage(
+          latestPre.sender,
+          `[KEPUTUSAN: ${tid}] [RE: #${latestPre.id}] SETUJU. Catatan: Render langsung dijalankan via Flow Studio.`,
+          tid
+        );
+        loadAll();
+      }
+    };
+    window.addEventListener("mcl:flow-triggered", onFlowTriggered);
+    return () => window.removeEventListener("mcl:flow-triggered", onFlowTriggered);
+  }, [messages, loadAll]);
+
+  // Auto-dismiss 1 toast aktif setelah 6 detik & bersihkan toast yang sudah tidak aktif di alerts
+  useEffect(() => {
+    const activeKeys = new Set(alerts.map((a) => a.key));
+    setToasts((prev) => {
+      const valid = prev.filter((t) => activeKeys.has(t.key));
+      return valid.length === prev.length ? prev : valid.slice(-1);
+    });
+  }, [alerts]);
+
+  useEffect(() => {
+    if (toasts.length === 0) return undefined;
+    const timer = setTimeout(() => {
+      setToasts([]);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [toasts]);
+
+  // Trigger Push Notifications, Sound, & Maks 1 In-App Toast (6 detik) untuk alert baru
   useEffect(() => {
     let playedAlertThisBatch = false;
+    let newestToast = null;
     alerts.forEach((al) => {
       if (notifiedKeysRef.current.has(al.key)) return;
       notifiedKeysRef.current.add(al.key);
-
-      setToasts((prev) => [...prev, al]);
+      newestToast = al;
 
       if (!playedAlertThisBatch && initialLoadDoneRef.current && soundEnabledRef.current) {
         playAlertSound();
@@ -355,6 +404,9 @@ export default function App() {
         }
       }
     });
+    if (newestToast) {
+      setToasts([newestToast]);
+    }
   }, [alerts, pushEnabled]);
 
   const handleTogglePush = async () => {
@@ -722,14 +774,29 @@ export default function App() {
           <span>Menu</span>
         </button>
         <strong className="truncate px-2 text-sm font-extrabold">{mobileTitle}</strong>
-        <button
-          type="button"
-          onClick={loadAll}
-          aria-label="Muat ulang"
-          className="inline-flex min-h-10 items-center rounded-md border border-[#E4E1DA] px-2.5 text-xs font-medium"
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleSwitchView("approvals")}
+            aria-label={`Notifikasi Approval (${alerts.length})`}
+            className="relative inline-flex min-h-10 min-w-10 items-center justify-center rounded-md border border-[#E4E1DA] px-2.5 text-xs font-medium"
+          >
+            <Bell className="h-4 w-4 text-[#1A1917]" />
+            {alerts.length > 0 && (
+              <span className="absolute -top-1 -right-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-[#D97706] px-1 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
+                {alerts.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={loadAll}
+            aria-label="Muat ulang"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-md border border-[#E4E1DA] px-2.5 text-xs font-medium"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </button>
+        </div>
       </header>
 
       <Sidebar
@@ -790,6 +857,30 @@ export default function App() {
               />
               <span>
                 {activeBgJobLabel || `Studio BG: ${workersHealth?.onlineCount || 0}/${workersHealth?.totalCount || 4}`}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleSwitchView("approvals")}
+              title={`Daftar Approval Aktif (${alerts.length})`}
+              aria-label={`Notifikasi Approval (${alerts.length})`}
+              className={`relative inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                alerts.length > 0
+                  ? "border-[#D97706] bg-[#FFFBEB] text-[#78350F] hover:bg-[#FEF3C7]"
+                  : "border-[#E4E1DA] bg-[#F7F6F2] text-[#5E5A53] hover:bg-[#ECE9E2]"
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Notifikasi</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+                  alerts.length > 0 ? "bg-[#D97706] text-white" : "bg-[#E4E1DA] text-[#5E5A53]"
+                }`}
+              >
+                {alerts.length}
               </span>
             </button>
           </div>
@@ -986,38 +1077,38 @@ export default function App() {
         </main>
       </div>
 
-      {/* In-App Floating Toasts */}
-      {toasts.length > 0 && (
+      {/* In-App Floating Toast (Maksimal 1 terbaru, auto-dismiss 6 detik, z-20/z-30 aman di bawah Sidebar mobile z-40) */}
+      {toasts.length > 0 && !mobileMenuOpen && (
         <div
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2.5"
+          className="fixed right-4 bottom-4 z-20 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2 lg:z-30"
         >
-          {toasts.slice(-3).map((t) => (
+          {toasts.slice(-1).map((t) => (
             <div
               key={t.key}
-              className="rounded-lg border border-[#D97706] bg-white p-3.5 shadow-lg"
+              className="rounded-xl border border-[#D97706] bg-white p-3.5 shadow-lg"
             >
-              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-[#78350F]">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-semibold text-[#78350F]">
                 <span>PERLU TINDAKAN {OWNER_DISPLAY_NAME.toUpperCase()}</span>
                 <button
                   type="button"
-                  onClick={() => setToasts((prev) => prev.filter((item) => item.key !== t.key))}
+                  onClick={() => setToasts([])}
                   aria-label="Tutup notifikasi"
-                  className="rounded p-0.5 text-[#5E5A53] hover:bg-[#F1EFE9]"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[#5E5A53] hover:bg-[#F1EFE9]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
               <p className="text-sm font-bold text-[#1A1917]">{t.title}</p>
-              <p className="mt-0.5 text-xs text-[#5E5A53]">{t.desc}</p>
+              <p className="mt-0.5 line-clamp-2 text-xs text-[#5E5A53]">{t.desc}</p>
               <button
                 type="button"
                 onClick={() => {
                   if (t.projectId) handleOpenProject(t.projectId);
                   else handleSwitchView("approvals");
-                  setToasts((prev) => prev.filter((item) => item.key !== t.key));
+                  setToasts([]);
                 }}
-                className="mt-2.5 min-h-8 rounded-md bg-[#1A1917] px-3 py-1 text-xs font-semibold text-white hover:bg-[#33312D]"
+                className="mt-2.5 min-h-9 rounded-md bg-[#1A1917] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#33312D]"
               >
                 {t.projectId ? `Buka #${t.projectId}` : "Lihat Detail"}
               </button>
