@@ -2310,12 +2310,17 @@ async def run_stage2_enrich_for_eksekusi(
             return False
         return True
 
-    def strip_tn_suffix(u: str) -> str:
+    def normalize_shopee_image_url(u: str) -> str:
+        """Hapus akhiran resize mini Shopee (@resize_w24_nl.webp) dan _tn agar resolusi penuh & bebas duplikat."""
         if not u:
             return ""
-        base, *rest = u.split("?", 1)
-        cleaned = re.sub(r"_tn(?=@|\.[a-z0-9]+|$)", "", base, flags=re.IGNORECASE)
+        base, *rest = u.strip().split("?", 1)
+        cleaned = re.sub(r"@resize_w\d+_nl(?:\.[a-z0-9]+)?", "", base, flags=re.IGNORECASE)
+        cleaned = re.sub(r"_tn(?=@|\.[a-z0-9]+|$)", "", cleaned, flags=re.IGNORECASE)
         return f"{cleaned}?{rest[0]}" if rest else cleaned
+
+    def strip_tn_suffix(u: str) -> str:
+        return normalize_shopee_image_url(u)
 
     candidates_thumb_map: dict[int, str] = {}
     cand_file = Path("shopee_candidates.json")

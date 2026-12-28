@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-28 22:14 WIB
+- **Terakhir diperbarui:** 2026-12-28 22:25 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -68,6 +68,11 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
 
 ### 2026-12-28
+- **Fix Production Terpadu: `/select-product-image`, Preview Drive Nyata, Auto-Sync Produk, TikTok Auto-Chain `automotive`, & Guard Regresi Approval 2 (`flow_studio_scrapling.py`, `shopee_scout_scrapling.py`, `tiktok_scout_scrapling.py`, `bridge/index.ts`, `bridge.js`, `MessageBubble.jsx`):**
+  - `flow_studio_scrapling.py`: Fix `NameError` pada `POST /select-product-image` (pakai `httpx`/fallback `Request`/`urlopen` + strip `@resize_w\d+_nl\.\w+` & `_tn` + validasi PIL + tulis `.product_image_locked_by_owner` + hapus `01_product_set.png` lama + kembalikan `width`, `height`, `bytes`, `saved_at`), tambah `GET /project-product-image?task_id=...`, dan tambah `_sync_selected_product_raw_image()` di awal `/render-pipeline`.
+  - `src/lib/bridge.js` & `src/components/MessageBubble.jsx`: Tambah `getProjectProductImageUrl()`, batasi `ProductPhotoPicker` khusus pada **Approval 1: Izin Render** `affiliate`, isolasi galeri HANYA untuk produk terpilih + strip `@resize_w24_nl.webp`, tampilkan pratinjau live **Aktif di Drive**, dan hanya pindahkan badge `Aktif` + tampilkan dimensi/KB setelah HTTP 200 `{ ok: true }`.
+  - `shopee_scout_scrapling.py`: Tambah `normalize_shopee_image_url()` menghapus `@resize_w\d+_nl` & `_tn` sebelum evaluasi dan sebelum simpan ke `shopee_enriched_eksekusi.json`.
+  - `tiktok_scout_scrapling.py` & `supabase/functions/bridge/index.ts` (deployed): Nonaktifkan Auto-Chain pada `SHOPEE_ENRICHED_FOR_EKSEKUSI` (ganti ke pesan kurasi `Manager -> Eksekusi`), tambah kategori `"automotive"`, dan cegah regresi status `completed`/`published -> awaiting_owner_approval` pada Approval 2 pasca-render (`last_event: AWAITING_FINAL_PUBLISH_APPROVAL`).
 - **Autonomous Multi-Shot Renderer (1–4 Klip = 8–32 dtk) + Auto-VO Indonesia (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
   - Upgrade `extract_prompts_from_draft()` mendukung `DURASI_MODE` (`8S_1CLIP`..`32S_4CLIPS`), `FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO`, `VOICE_GENDER` (`wanita`|`pria`), `scene_first_frames` (`[SCENE 1..4 FIRST FRAME]`), `scene_flow_prompts` (`[SCENE 1..4 FLOW]`), dan `vo_segments` (`VO SCENE 1..4` / `Naskah VO`) secara backward-compatible dengan draf 1-klip lama.
   - Loop Multi-Shot di `/render-pipeline`: generate `03_first_frame_s1..sN.png` via Hybrid Engine + Smart Resume `[SKIP]` + Hard-Stop per scene; render `04_clip_s1..sN.mp4` di Google Flow + Smart Resume `[SKIP]` per klip; dan `build_auto_vo_and_stitch_video()` (Auto-VO `edge-tts` `id-ID-GadisNeural`/`id-ID-ArdiNeural` `rate=+6%` + FFmpeg stitcher normalisasi 30fps/aac48kHz + trim 0.2s hard-cut + audio mixing ambient 0.38 & VO 1.0 + cadangan `04_video_ambient_only.mp4`).

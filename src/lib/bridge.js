@@ -1823,6 +1823,12 @@ export async function retryFlowStage({
   }
 }
 
+export function getProjectProductImageUrl(taskId, cacheBust = 0) {
+  const cleanTid = String(taskId || "").trim();
+  if (!cleanTid) return "";
+  return `${LOCAL_FLOW_URL}/project-product-image?task_id=${encodeURIComponent(cleanTid)}&t=${cacheBust || Date.now()}`;
+}
+
 export async function selectProjectProductImage({
   taskId,
   imageUrl = "",

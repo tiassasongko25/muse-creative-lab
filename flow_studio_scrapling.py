@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from scrapling.fetchers import AsyncRemoteSession
@@ -5792,6 +5792,84 @@ async def run_analyze_reference_frames(
     return result
 
 
+def _normalize_shopee_img_url(url: str) -> str:
+    """Bersihkan akhiran resize mini Shopee (@resize_w24_nl.webp, _tn) agar mengunduh resolusi penuh."""
+    if not url:
+        return ""
+    base, *rest = url.strip().split("?", 1)
+    cleaned = re.sub(r"@resize_w\d+_nl(?:\.[a-z0-9]+)?", "", base, flags=re.IGNORECASE)
+    cleaned = re.sub(r"_tn(?=@|\.[a-z0-9]+|$)", "", cleaned, flags=re.IGNORECASE)
+    return f"{cleaned}?{rest[0]}" if rest else cleaned
+
+
+def _sync_selected_product_raw_image(out_dir: Path, raw_draft: str, product_hint: str) -> None:
+    """Auto-sync 00_product_raw.jpg ke produk yang benar-benar dipilih Eksekusi/Manager (kecuali sudah dikunci Owner)."""
+    lock_file = out_dir / ".product_image_locked_by_owner"
+    if lock_file.exists():
+        print("[*] [ProductSync] Foto produk sudah dikunci Owner (.product_image_locked_by_owner), melewati auto-sync.")
+        return
+    enriched_json = out_dir / "shopee_enriched_eksekusi.json"
+    if not enriched_json.exists():
+        return
+    try:
+        data = json.loads(enriched_json.read_text(encoding="utf-8"))
+        products = data.get("products") if isinstance(data, dict) else None
+        if not isinstance(products, list) or len(products) <= 1:
+            return
+    except Exception:
+        return
+
+    haystack = f"{product_hint or ''}\n{raw_draft or ''}".lower()
+    hint_words = [w for w in re.findall(r"[a-z0-9]{3,}", (product_hint or "").lower()) if w not in ("produk", "shopee", "yang", "untuk", "dengan", "dan")]
+    best_idx = -1
+    best_score = 0
+
+    for idx, prod in enumerate(products):
+        if not isinstance(prod, dict):
+            continue
+        score = 0
+        item_id = str(prod.get("item_id") or "").strip()
+        p_url = str(prod.get("product_url") or "").strip().lower()
+        title = str(prod.get("title") or prod.get("name") or "").strip()
+        title_low = title.lower()
+        if item_id and item_id in haystack:
+            score += 100
+        if p_url and p_url.split("?")[0] in haystack:
+            score += 100
+        if title_low and title_low[:32] in haystack:
+            score += 60
+        if hint_words and title_low:
+            overlap = sum(1 for w in hint_words if w in title_low)
+            score += overlap * 8
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+
+    if best_idx < 0 or best_score < 16:
+        return
+
+    src_cand = out_dir / f"00_product_{best_idx + 1}_raw.jpg"
+    dst_raw = out_dir / "00_product_raw.jpg"
+    if not src_cand.exists() or src_cand.stat().st_size < 2048:
+        return
+
+    try:
+        src_bytes = src_cand.read_bytes()
+        dst_bytes = dst_raw.read_bytes() if dst_raw.exists() else b""
+        if src_bytes != dst_bytes:
+            dst_raw.write_bytes(src_bytes)
+            old_ps = out_dir / "01_product_set.png"
+            if old_ps.exists():
+                try:
+                    old_ps.unlink()
+                except Exception:
+                    pass
+            title_lbl = str(products[best_idx].get("title") or products[best_idx].get("name") or f"Produk #{best_idx + 1}")[:70]
+            print(f"[+] [ProductSync] 00_product_raw.jpg diselaraskan ke Produk #{best_idx + 1} ({title_lbl})")
+    except Exception as exc_ps:
+        print(f"[*] [ProductSync] Gagal menyelaraskan foto produk: {exc_ps}")
+
+
 # ==============================================================================
 # ENDPOINT 2: PIPELINE LENGKAP 11-PANEL -> STORYBOARD -> FIRST FRAME -> FLOW
 # ==============================================================================
@@ -6081,6 +6159,7 @@ async def run_render_pipeline(
         results["environment_asset"] = str(env_path) if env_path else env_mode.upper()
 
         # Cek Smart Resume & aturan per mode untuk 01_product_set.png
+        _sync_selected_product_raw_image(out_dir, raw_draft, product_hint)
         need_prod_set = False
         use_product_ref = False
         if mode == "animation":
@@ -6778,6 +6857,28 @@ async def run_daemon() -> None:
                     )
                 except Exception as exc_q:
                     self._send_json(500, {"ok": False, "error": str(exc_q)})
+            elif route == "/project-product-image":
+                qs = parse_qs(urlparse(self.path).query)
+                req_tid = str((qs.get("task_id") or [""])[0]).strip()
+                if not req_tid:
+                    self._send_json(400, {"ok": False, "error": "task_id wajib diisi"})
+                    return
+                clean_tid_req = sanitize_name(req_tid)
+                img_path = CONFIG["output_root"] / clean_tid_req / "00_product_raw.jpg"
+                if not img_path.exists() or img_path.stat().st_size < 1024:
+                    self._send_json(404, {"ok": False, "error": "00_product_raw.jpg belum ada di Drive."})
+                    return
+                try:
+                    img_bytes = img_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(img_bytes)))
+                    self.end_headers()
+                    self.wfile.write(img_bytes)
+                except (ConnectionAbortedError, BrokenPipeError):
+                    pass
             elif route == "/assets":
                 self._send_json(200, {"ok": True, "assets": list_asset_stocks()})
             elif route == "/logs":
@@ -7140,29 +7241,51 @@ async def run_daemon() -> None:
 
                 try:
                     raw_bytes: bytes = b""
+                    source_label = "upload_base64"
                     if image_b64:
                         b64_clean = image_b64.split(",", 1)[1] if "," in image_b64 and image_b64.lower().startswith("data:") else image_b64
                         raw_bytes = base64.b64decode(b64_clean)
                     else:
-                        req_dl = urllib.request.Request(
-                            image_url,
-                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-                        )
-                        with urllib.request.urlopen(req_dl, timeout=20) as resp_dl:
-                            raw_bytes = resp_dl.read()
+                        clean_url = _normalize_shopee_img_url(image_url)
+                        source_label = clean_url
+                        dl_headers = {
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                            "Referer": "https://shopee.co.id/",
+                        }
+                        try:
+                            import httpx  # type: ignore
+
+                            with httpx.Client(timeout=15.0, follow_redirects=True, headers=dl_headers) as hcli:
+                                r_dl = hcli.get(clean_url)
+                                r_dl.raise_for_status()
+                                raw_bytes = r_dl.content
+                        except ImportError:
+                            req_dl = Request(clean_url, headers=dl_headers)
+                            with urlopen(req_dl, timeout=15) as resp_dl:
+                                raw_bytes = resp_dl.read()
 
                     if len(raw_bytes) < 2048:
                         self._send_json(400, {"ok": False, "error": f"Ukuran gambar terlalu kecil ({len(raw_bytes)} bytes)"})
                         return
 
-                    try:
-                        from io import BytesIO
-                        from PIL import Image  # type: ignore
+                    from io import BytesIO
+                    from PIL import Image  # type: ignore
 
-                        with Image.open(BytesIO(raw_bytes)) as pil_im:
-                            pil_im.convert("RGB").save(target_raw, "JPEG", quality=92)
+                    with Image.open(BytesIO(raw_bytes)) as pil_im:
+                        rgb_im = pil_im.convert("RGB")
+                        img_w, img_h = rgb_im.size
+                        rgb_im.save(target_raw, "JPEG", quality=92)
+
+                    saved_at = datetime.now().isoformat()
+                    lock_file = proj_dir / ".product_image_locked_by_owner"
+                    try:
+                        lock_file.write_text(
+                            json.dumps({"saved_at": saved_at, "source": source_label}, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
                     except Exception:
-                        target_raw.write_bytes(raw_bytes)
+                        pass
 
                     old_prod_set = proj_dir / "01_product_set.png"
                     removed_prod_set = False
@@ -7176,7 +7299,7 @@ async def run_daemon() -> None:
                     saved_size = target_raw.stat().st_size
                     print(
                         f"[+] [POST /select-product-image] Foto produk baru disimpan: {target_raw} "
-                        f"({saved_size} bytes, removed_product_set={removed_prod_set})"
+                        f"({img_w}x{img_h}, {saved_size} bytes, locked=True, removed_product_set={removed_prod_set})"
                     )
                     self._send_json(
                         200,
@@ -7184,7 +7307,10 @@ async def run_daemon() -> None:
                             "ok": True,
                             "task_id": req_tid,
                             "saved_path": str(target_raw),
+                            "width": img_w,
+                            "height": img_h,
                             "bytes": saved_size,
+                            "saved_at": saved_at,
                             "removed_product_set": removed_prod_set,
                         },
                     )

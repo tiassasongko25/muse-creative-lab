@@ -49,6 +49,7 @@ import {
   triggerFlowStudioPipeline,
   retryFlowStage,
   selectProjectProductImage,
+  getProjectProductImageUrl,
   resolveTaskIdFromMessage,
   parseProposalMetadata,
   isFlowRenderTriggeredForTask,
@@ -654,38 +655,80 @@ function AttachmentList({ items }) {
   );
 }
 
-function extractEnrichedGalleryImages(messages = [], taskId = "", fallbackProducts = []) {
-  const urls = [];
+function cleanShopeeGalleryUrls(urls = []) {
+  const out = [];
   const seen = new Set();
-  const pushUrl = (u) => {
-    const s = String(u || "").trim();
-    if (!s || !s.startsWith("http") || seen.has(s)) return;
-    seen.add(s);
-    urls.push(s);
-  };
-  if (Array.isArray(fallbackProducts) && fallbackProducts.length > 0) {
-    fallbackProducts.forEach((p) => {
-      if (Array.isArray(p?.gallery_images)) p.gallery_images.forEach(pushUrl);
-      if (p?.thumbnail_url) pushUrl(p.thumbnail_url);
-    });
+  for (const raw of urls || []) {
+    const s = String(raw || "").trim();
+    if (!s || !s.startsWith("http")) continue;
+    const [base, query] = s.split("?");
+    const cleanBase = base
+      .replace(/@resize_w\d+_nl(?:\.[a-z0-9]+)?/gi, "")
+      .replace(/_tn(?=@|\.[a-z0-9]+|$)/gi, "");
+    const cleanUrl = query ? `${cleanBase}?${query}` : cleanBase;
+    if (seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+    out.push(cleanUrl);
   }
-  if (urls.length === 0 && taskId && Array.isArray(messages)) {
-    const cleanTid = String(taskId).trim();
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const msg = messages[i];
-      if (!msg || String(msg.task_id || "").trim() !== cleanTid) continue;
-      const meta = msg.metadata && typeof msg.metadata === "object" ? msg.metadata : null;
-      const prods = Array.isArray(meta?.products) ? meta.products : [];
-      if (prods.length > 0) {
-        prods.forEach((p) => {
-          if (Array.isArray(p?.gallery_images)) p.gallery_images.forEach(pushUrl);
-          if (p?.thumbnail_url) pushUrl(p.thumbnail_url);
-        });
-        if (urls.length > 0) break;
-      }
+  return out;
+}
+
+function extractSelectedProductGallery(messages = [], taskId = "", contextText = "") {
+  const cleanTid = String(taskId || "").trim();
+  if (!cleanTid || !Array.isArray(messages)) {
+    return { productTitle: "", galleryImages: [] };
+  }
+  const roomMsgs = messages.filter((msg) => msg && String(msg.task_id || "").trim() === cleanTid);
+  let enrichedProducts = [];
+  for (let i = roomMsgs.length - 1; i >= 0; i -= 1) {
+    const meta = roomMsgs[i].metadata && typeof roomMsgs[i].metadata === "object" ? roomMsgs[i].metadata : null;
+    if (Array.isArray(meta?.products) && meta.products.length > 0) {
+      enrichedProducts = meta.products;
+      break;
     }
   }
-  return urls.slice(0, 6);
+  if (enrichedProducts.length === 0) {
+    return { productTitle: "", galleryImages: [] };
+  }
+
+  // Kumpulkan petunjuk produk terpilih dari kartu Approval 1 + draf Eksekusi terakhir + kurasi Manager terakhir
+  const draftMsg = findLatestEksekusiDraft(roomMsgs, cleanTid);
+  const managerCurMsg = [...roomMsgs]
+    .reverse()
+    .find((rm) => rm.sender === "Manager" && /eksekusi/i.test(String(rm.recipient || "")));
+  const combinedHint = [contextText, draftMsg?.body || "", managerCurMsg?.body || ""].join("\n").toLowerCase();
+
+  let chosenProd = enrichedProducts[0];
+  let bestScore = -1;
+  for (const prod of enrichedProducts) {
+    if (!prod || typeof prod !== "object") continue;
+    let score = 0;
+    const itemId = String(prod.item_id || "").trim();
+    const pUrl = String(prod.product_url || "").split("?")[0].toLowerCase();
+    const title = String(prod.title || prod.name || "").trim();
+    const titleLow = title.toLowerCase();
+    if (itemId && combinedHint.includes(itemId)) score += 100;
+    if (pUrl && pUrl.length > 12 && combinedHint.includes(pUrl)) score += 100;
+    if (titleLow && combinedHint.includes(titleLow.slice(0, 28))) score += 60;
+    const titleWords = titleLow
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !["yang", "untuk", "dengan", "dan", "murah", "promo", "original", "cod"].includes(w));
+    for (const w of titleWords.slice(0, 8)) {
+      if (combinedHint.includes(w)) score += 5;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      chosenProd = prod;
+    }
+  }
+
+  const rawUrls = [];
+  if (Array.isArray(chosenProd?.gallery_images)) rawUrls.push(...chosenProd.gallery_images);
+  if (chosenProd?.thumbnail_url) rawUrls.push(chosenProd.thumbnail_url);
+  return {
+    productTitle: String(chosenProd?.title || chosenProd?.name || "").trim(),
+    galleryImages: cleanShopeeGalleryUrls(rawUrls).slice(0, 6),
+  };
 }
 
 function extractFlowPromptFromDraft(draftText = "") {
@@ -698,9 +741,12 @@ function extractFlowPromptFromDraft(draftText = "") {
   return "";
 }
 
-function ProductPhotoPicker({ taskId, galleryImages = [] }) {
-  const [activeUrl, setActiveUrl] = useState(galleryImages[0] || "");
+function ProductPhotoPicker({ taskId, galleryImages = [], productTitle = "" }) {
+  const [activeUrl, setActiveUrl] = useState("");
   const [customThumb, setCustomThumb] = useState("");
+  const [refreshKey, setRefreshKey] = useState(() => Date.now());
+  const [drivePreviewErr, setDrivePreviewErr] = useState(false);
+  const [savedInfo, setSavedInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -710,16 +756,24 @@ function ProductPhotoPicker({ taskId, galleryImages = [] }) {
     if (busy || !url) return;
     setBusy(true);
     setErr("");
+    setSavedInfo("");
     const res = await selectProjectProductImage({ taskId, imageUrl: url });
     setBusy(false);
-    if (res.ok) {
+    if (res.ok && res.data?.ok !== false) {
       setActiveUrl(url);
       setCustomThumb("");
+      setDrivePreviewErr(false);
+      setRefreshKey(Date.now());
+      const w = res.data?.width || 0;
+      const h = res.data?.height || 0;
+      const kb = Math.max(1, Math.round(Number(res.data?.bytes || 0) / 1024));
+      const infoTxt = w && h ? `Tersimpan di Drive: ${w}x${h} px (${kb} KB)` : `Tersimpan di Drive (${kb} KB)`;
+      setSavedInfo(infoTxt);
       window.dispatchEvent(
         new CustomEvent("mcl:toast", {
           detail: {
             title: `Foto Produk Diperbarui (#${taskId})`,
-            desc: "Foto produk 00_product_raw.jpg diperbarui — siap render bersih!",
+            desc: `${infoTxt} — siap render bersih!`,
             projectId: taskId,
           },
         })
@@ -739,16 +793,24 @@ function ProductPhotoPicker({ taskId, galleryImages = [] }) {
       if (!dataUrl) return;
       setBusy(true);
       setErr("");
+      setSavedInfo("");
       const res = await selectProjectProductImage({ taskId, imageBase64: dataUrl });
       setBusy(false);
-      if (res.ok) {
+      if (res.ok && res.data?.ok !== false) {
         setCustomThumb(dataUrl);
         setActiveUrl("__custom__");
+        setDrivePreviewErr(false);
+        setRefreshKey(Date.now());
+        const w = res.data?.width || 0;
+        const h = res.data?.height || 0;
+        const kb = Math.max(1, Math.round(Number(res.data?.bytes || 0) / 1024));
+        const infoTxt = w && h ? `Tersimpan di Drive: ${w}x${h} px (${kb} KB)` : `Tersimpan di Drive (${kb} KB)`;
+        setSavedInfo(infoTxt);
         window.dispatchEvent(
           new CustomEvent("mcl:toast", {
             detail: {
               title: `Foto Produk Diunggah (#${taskId})`,
-              desc: "Foto produk 00_product_raw.jpg diperbarui — siap render bersih!",
+              desc: `${infoTxt} — siap render bersih!`,
               projectId: taskId,
             },
           })
@@ -760,17 +822,50 @@ function ProductPhotoPicker({ taskId, galleryImages = [] }) {
     reader.readAsDataURL(file);
   }
 
+  const driveImgUrl = getProjectProductImageUrl(taskId, refreshKey);
+
   return (
     <div className="mt-2.5 rounded-lg border border-[#DCECE3] bg-[#FAF9F6] px-3 py-2.5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-bold text-[#1A1917]">
-          Foto Produk untuk Render (Klik untuk ganti)
-        </span>
-        {busy && <span className="text-[10px] font-semibold text-[#1E6B52]">Menyimpan...</span>}
+        <div className="min-w-0">
+          <span className="block text-[11px] font-bold text-[#1A1917]">
+            Foto Produk untuk Render (Klik untuk ganti)
+          </span>
+          {productTitle && (
+            <span className="block truncate text-[10px] font-medium text-[#5E5A53]" title={productTitle}>
+              Produk terpilih: {productTitle}
+            </span>
+          )}
+        </div>
+        {busy && <span className="text-[10px] font-semibold text-[#1E6B52]">Menyimpan ke Drive...</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {/* Pratinjau file nyata 00_product_raw.jpg dari Drive lokal (:8766) */}
+        <div className="flex items-center gap-2 border-r border-[#E4E1DA] pr-2.5">
+          <div className="relative h-12 w-12 min-h-[44px] min-w-[44px] shrink-0 overflow-hidden rounded-lg border-2 border-[#1E6B52] bg-white">
+            {drivePreviewErr ? (
+              <div className="flex h-full w-full items-center justify-center bg-[#EDF5F1] px-1 text-center text-[8px] font-bold text-[#16533F]">
+                Drive Lokal
+              </div>
+            ) : (
+              <img
+                src={driveImgUrl}
+                alt="Aktif di Drive"
+                onError={() => setDrivePreviewErr(true)}
+                className="h-full w-full object-cover"
+              />
+            )}
+            <span className="absolute inset-x-0 bottom-0 bg-[#1E6B52]/95 py-0.5 text-center text-[7px] font-bold text-white">
+              Drive
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold leading-tight text-[#16533F]">
+            Aktif di<br />Drive
+          </span>
+        </div>
+
         {galleryImages.slice(0, 6).map((url, idx) => {
-          const isActive = activeUrl ? activeUrl === url : idx === 0;
+          const isActive = activeUrl === url;
           return (
             <button
               key={`${url}-${idx}`}
@@ -813,6 +908,7 @@ function ProductPhotoPicker({ taskId, galleryImages = [] }) {
           />
         </label>
       </div>
+      {savedInfo && <p className="mt-1.5 text-[11px] font-semibold text-[#16533F]">{savedInfo}</p>}
       {err && <p className="mt-1.5 text-[11px] font-medium text-[#991B1B]">{err}</p>}
     </div>
   );
@@ -1129,10 +1225,10 @@ function ApprovalActions({
   }
 
   const targetTidForPicker = taskId || resolveTaskIdFromMessage(m.task_id, m.body);
-  const pickerGallery =
+  const pickerData =
     stage === "pre_render" && projectType === "affiliate"
-      ? extractEnrichedGalleryImages(allMessages, targetTidForPicker)
-      : [];
+      ? extractSelectedProductGallery(allMessages, targetTidForPicker, m.body)
+      : { productTitle: "", galleryImages: [] };
 
   return (
     <div className="mt-3 rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3">
@@ -1142,9 +1238,13 @@ function ApprovalActions({
           Keputusan {OWNER_DISPLAY_NAME}
         </span>
       </div>
-      {pickerGallery.length > 0 && (
+      {pickerData.galleryImages.length > 0 && (
         <div className="mb-2.5">
-          <ProductPhotoPicker taskId={targetTidForPicker} galleryImages={pickerGallery} />
+          <ProductPhotoPicker
+            taskId={targetTidForPicker}
+            galleryImages={pickerData.galleryImages}
+            productTitle={pickerData.productTitle}
+          />
         </div>
       )}
       <div className="flex flex-wrap gap-2">
@@ -1570,12 +1670,6 @@ export default function MessageBubble({
           items={productItems}
           isEnriched={isEnrichedReady}
           isGeneralRoom={isGeneralTask}
-        />
-      )}
-      {isEnrichedReady && resolvedTaskId && projectType === "affiliate" && (
-        <ProductPhotoPicker
-          taskId={resolvedTaskId}
-          galleryImages={extractEnrichedGalleryImages(allMessages, resolvedTaskId, productItems)}
         />
       )}
       {showRenderAssets && (

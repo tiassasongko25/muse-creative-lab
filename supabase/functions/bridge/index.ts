@@ -108,6 +108,7 @@ function buildRoleGuidance(
 
 function detectCategoryFromProductName(text: string): string {
   const low = String(text || "").toLowerCase();
+  if (/motor|jok|handgrip|spion|helm|plat\s+nomor|knalpot|lampu\s+motor|otomotif|mobil|stang|velg|ban\s+motor/.test(low)) return "automotive";
   if (/sepatu|sandal|sneaker|loafer|boots|heels|footwear|selop/.test(low)) return "footwear";
   if (/\b(?:tanktop|tank top|daster|outer|celana|rok|blouse|dress|kemeja|kaos|cardigan|hoodie|sweater|kulot|gamis|hijab|baju|atasan|jaket|tas|dompet|fashion)\b/.test(low)) return "fashion";
   if (/serum|sunscreen|skincare|toner|moisturizer|lip|cushion|parfum|sabun|facial|cream/.test(low)) return "skincare";
@@ -1760,8 +1761,45 @@ Deno.serve(async (req) => {
       recipient === "Owner" &&
       /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(finalBody)
     ) {
-      nextTaskStatus = "awaiting_owner_approval";
-      nextTaskEvent = "AWAITING_OWNER_APPROVAL";
+      // Cegah regresi status completed/published -> awaiting_owner_approval pada Approval 2 pasca-render
+      const { data: existingTask } = await supabase
+        .from("tasks")
+        .select("status, last_event")
+        .eq("task_id", targetStateTid)
+        .maybeSingle();
+      const curSt = String(existingTask?.status || "").toLowerCase();
+      const curEv = String(existingTask?.last_event || "").toUpperCase();
+      let alreadyRendered =
+        curSt === "completed" ||
+        curSt === "published" ||
+        curEv === "FLOW_RENDER_READY" ||
+        curEv === "OWNER_PUBLISH_APPROVED";
+      if (!alreadyRendered) {
+        const { data: renderRows } = await supabase
+          .from("messages")
+          .select("id, metadata")
+          .eq("task_id", targetStateTid)
+          .ilike("body", "%FLOW_RENDER_READY%")
+          .limit(5);
+        if (
+          Array.isArray(renderRows) &&
+          renderRows.some(
+            (r) =>
+              r?.metadata &&
+              typeof r.metadata === "object" &&
+              (r.metadata as Record<string, unknown>).video_saved === true,
+          )
+        ) {
+          alreadyRendered = true;
+        }
+      }
+      if (alreadyRendered) {
+        nextTaskStatus = curSt === "published" ? "published" : "completed";
+        nextTaskEvent = "AWAITING_FINAL_PUBLISH_APPROVAL";
+      } else {
+        nextTaskStatus = "awaiting_owner_approval";
+        nextTaskEvent = "AWAITING_OWNER_APPROVAL";
+      }
     } else if (/\[RUN_FLOW_RENDER:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i.test(finalBody)) {
       const mRun = finalBody.match(/\[RUN_FLOW_RENDER:\s*(PROJECT-[A-Za-z0-9._-]+)\]/i);
       if (mRun) targetStateTid = mRun[1].trim();

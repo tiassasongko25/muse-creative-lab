@@ -260,6 +260,8 @@ FASHION_CATEGORY_RE = re.compile(
 
 def detect_product_category(text: str) -> str:
     low = (text or "").lower()
+    if any(k in low for k in ("motor", "jok", "handgrip", "spion", "helm", "plat nomor", "knalpot", "lampu motor", "otomotif", "mobil", "stang", "velg", "ban motor")):
+        return "automotive"
     if any(k in low for k in ("sepatu", "sandal", "sneaker", "loafer", "boots", "heels", "footwear", "selop")):
         return "footwear"
     if FASHION_CATEGORY_RE.search(low):
@@ -276,7 +278,11 @@ def detect_product_category(text: str) -> str:
 def extract_core_keywords(product_name: str, max_words: int = 4) -> str:
     cleaned = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", product_name or "")
     cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", cleaned)
-    stop = {"dan", "yang", "untuk", "dengan", "murah", "promo", "gratis", "cod", "terlaris", "original", "ori", "new", "terbaru", "free", "bisa", "pria", "wanita"}
+    stop = {
+        "dan", "yang", "untuk", "dengan", "murah", "termurah", "promo", "gratis", "cod",
+        "terlaris", "original", "ori", "new", "terbaru", "free", "bisa", "pria", "wanita",
+        "anti", "best", "seller", "ready", "stok", "stock", "diskon", "sale", "hot",
+    }
     words = [w for w in cleaned.split() if len(w) > 2 and w.lower() not in stop]
     if not words:
         words = [w for w in cleaned.split() if len(w) > 1]
@@ -1722,25 +1728,30 @@ async def supabase_tiktok_poller() -> None:
                         await BATCH_QUEUE.put({"keyword": kw, "max_videos": 2, "task_id": tid})
                     continue
 
-                # Trigger 2: Auto-Chain saat SHOPEE_ENRICHED_FOR_EKSEKUSI
-                ev_type = str(meta.get("event_type") or "").upper()
-                if (ev_type == "SHOPEE_ENRICHED_FOR_EKSEKUSI" or "[SHOPEE_ENRICHED_FOR_EKSEKUSI]" in body.upper()) and tid not in AUTO_CHAINED_TASKS:
-                    PROCESSED_MESSAGE_IDS.add(mid)
-                    AUTO_CHAINED_TASKS.add(tid)
-                    products = meta.get("products") or []
-                    prod_name = ""
-                    if isinstance(products, list) and products and isinstance(products[0], dict):
-                        prod_name = str(products[0].get("name") or products[0].get("title") or "")
-                    if not prod_name:
-                        m_prod = re.search(r"Produk:\s*([^\n]+)", body)
-                        prod_name = m_prod.group(1).strip() if m_prod else ""
-                    if prod_name:
+                # Trigger 2: Auto-Chain AMAN HANYA pada pesan kurasi Manager -> Eksekusi di #PROJECT-...
+                # (Auto-chain pada SHOPEE_ENRICHED_FOR_EKSEKUSI dinonaktifkan karena Manager belum memilih produk final)
+                recipient_low = str(m.get("recipient") or "").strip().lower()
+                if (
+                    sender.lower() == "manager"
+                    and recipient_low == "eksekusi"
+                    and tid.upper().startswith("PROJECT-")
+                    and tid not in AUTO_CHAINED_TASKS
+                ):
+                    m_curated = re.search(
+                        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?(?:Produk\s+Terpilih|PRODUCT|Produk\s+Final|Produk)(?:\*\*)?\s*:\s*([^\n]+)",
+                        body,
+                        flags=re.IGNORECASE,
+                    )
+                    prod_name = m_curated.group(1).strip().strip("*`") if m_curated else ""
+                    if prod_name and len(prod_name) >= 4:
+                        PROCESSED_MESSAGE_IDS.add(mid)
+                        AUTO_CHAINED_TASKS.add(tid)
                         cat = detect_product_category(prod_name)
                         if not _has_fresh_reference_in_bridge(cat):
                             core_kw = extract_core_keywords(prod_name, max_words=4)
                             print(
-                                f"[+] [Auto-Chain] SHOPEE_ENRICHED_FOR_EKSEKUSI ({tid}) belum punya referensi segar (<7h) "
-                                f"untuk kategori '{cat}' -> antre TikTok Scout '{core_kw}'."
+                                f"[+] [Auto-Chain] Kurasi Manager -> Eksekusi ({tid}) produk '{prod_name[:50]}' "
+                                f"belum punya referensi segar (<7h) kategori '{cat}' -> antre TikTok Scout '{core_kw}'."
                             )
                             if BATCH_QUEUE is not None:
                                 await BATCH_QUEUE.put({"keyword": core_kw, "product_category": cat, "max_videos": 2, "task_id": tid})
