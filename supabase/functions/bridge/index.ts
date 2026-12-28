@@ -89,19 +89,19 @@ function buildRoleGuidance(
       ? "Mode ANIMATION (3D Pixar/CGI, 60fps, tanpa #affiliate dan tanpa gaya iPhone/vlog)."
       : pt === "short"
         ? "Mode SHORT (drama komedi keluarga 9:16 raw iPhone 18 Pro, dukung multi-cast, produk opsional jika endorse)."
-        : "Mode AFFILIATE V2 (Real-TikTok Adaptive Engine: optik HP ~26mm deep focus tanpa DSLR bokeh, TIDAK harus selalu dialog — utamakan FORMAT_AUDIO: SILENT_ACTION_BROLL atau HANDS_ONLY_POV bila lebih natural & anti-AI; boleh memakai ENVIRONMENT: TEXT_CONCRETE: <ruang nyata Indonesia> dan CHARACTER: HANDS_ONLY atau CANDID_AUTO: <orang Indonesia biasa> tanpa terpaksa memakai stok IKEA/salon lama; wajib #affiliate).";
+        : "Mode AFFILIATE V2 + ATURAN-017 (Real-TikTok Adaptive Engine: optik HP ~26mm deep focus tanpa DSLR bokeh; dukung DURASI_MODE: 8S_1CLIP | 16S_2CLIPS | 24S_3CLIPS | 32S_4CLIPS dan FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO sebagai default review informatif, atau SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK; boleh memakai ENVIRONMENT: TEXT_CONCRETE: <ruang nyata Indonesia> dan CHARACTER: HANDS_ONLY atau CANDID_AUTO: <orang Indonesia biasa> tanpa terpaksa memakai stok IKEA/salon lama; wajib #affiliate).";
 
   if (r === "manager") {
-    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, cek task.render_completed & task.pending_approval_stage (JANGAN menagih ulang approval pra-render jika render_completed=true atau last_event=OWNER_PUBLISH_APPROVED), kunci 1 konsep/produk + rekomendasikan FORMAT_AUDIO (SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) & framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, cek task.render_completed & task.pending_approval_stage (JANGAN menagih ulang approval pra-render jika render_completed=true atau last_event=OWNER_PUBLISH_APPROVED), kunci 1 konsep/produk + rekomendasikan DURASI_MODE (8S_1CLIP/16S_2CLIPS/24S_3CLIPS/32S_4CLIPS) & FORMAT_AUDIO (AMBIENT_PLUS_AUTO_VO / SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) + framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
   }
   if (r === "rnd") {
-    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle, rekomendasi FORMAT_AUDIO, & 3 hook aksi fisik berbasis fakta.${refHint}`;
+    return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle, rekomendasi DURASI_MODE & FORMAT_AUDIO, & 3 hook aksi fisik berbasis fakta.${refHint}`;
   }
   if (r === "eksekusi") {
-    return `${modeHint} Eksekusi V2: wajib tulis FORMAT_AUDIO: (SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK), boleh pakai CHARACTER: HANDS_ONLY / CANDID_AUTO: dan ENVIRONMENT: TEXT_CONCRETE:, pisahkan BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B (Prompt First Frame tunggal bersih), dan BAGIAN 3 (Prompt Google Flow dengan interaksi fisik produk konkret + blok Audio: tegas, TANPA kata hyper-realistic/photorealistic/8k/iPhone 18 Pro/ProRes/Rec.709/shallow depth of field/bokeh/filmic warmth), kirim ke QA.${refHint}`;
+    return `${modeHint} Eksekusi V2 (ATURAN-017): wajib tulis FORMAT_AUDIO: (AMBIENT_PLUS_AUTO_VO | SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK) dan opsional DURASI_MODE: (8S_1CLIP..32S_4CLIPS) + VOICE_GENDER: (wanita|pria), boleh pakai CHARACTER: HANDS_ONLY / CANDID_AUTO: dan ENVIRONMENT: TEXT_CONCRETE:, pisahkan BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B atau [SCENE 1..N FIRST FRAME] (Prompt First Frame tunggal bersih), dan BAGIAN 3 atau [SCENE 1..N FLOW] (Prompt Google Flow dengan interaksi fisik produk konkret + blok Audio: tegas, TANPA kata hyper-realistic/photorealistic/8k/iPhone 18 Pro/ProRes/Rec.709/shallow depth of field/bokeh/filmic warmth), kirim ke QA.${refHint}`;
   }
   if (r === "qa") {
-    return `${modeHint} QA V2: audit kelayakan produk, pastikan FORMAT_AUDIO + BAGIAN 2B + blok Audio: di BAGIAN 3 patuh standar V2 (bebas istilah DSLR/bokeh/AI sintetis, framing cocok dengan fisik produk, ada aksi sentuh/gerak produk nyata), sebelum mengembalikan ke Manager.${refHint}`;
+    return `${modeHint} QA V2 (ATURAN-017): audit kelayakan produk, pastikan FORMAT_AUDIO (termasuk AMBIENT_PLUS_AUTO_VO) + BAGIAN 2B/[SCENE 1 FIRST FRAME] + blok Audio: di BAGIAN 3/[SCENE 1 FLOW] patuh standar V2 (bebas istilah DSLR/bokeh/AI sintetis, framing cocok dengan fisik produk, ada aksi sentuh/gerak produk nyata), sebelum mengembalikan ke Manager.${refHint}`;
   }
   return `${modeHint} Ikuti estafet Manager -> RnD -> Eksekusi -> QA dan tunggu persetujuan Owner sebelum render/publish.${refHint}`;
 }
@@ -1395,44 +1395,47 @@ Deno.serve(async (req) => {
           );
         }
 
-        // Guard V2 #1: Wajib ada baris FORMAT_AUDIO: (SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK)
+        // Guard V2 #1: Wajib ada baris FORMAT_AUDIO: (AMBIENT_PLUS_AUTO_VO | SILENT_ACTION_BROLL | HANDS_ONLY_POV | CASUAL_NATIVE_TALK)
         const fmtAudioMatch = rawText.match(
           /(?:^|\n)\s*[-*]?\s*(?:\*\*)?FORMAT_AUDIO(?:\*\*)?\s*:\s*`?\*?([A-Z_]+)\*?`?/i,
         );
         const formatAudioVal = fmtAudioMatch ? fmtAudioMatch[1].trim().toUpperCase() : "";
         if (
-          !["SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "CASUAL_NATIVE_TALK"].includes(
-            formatAudioVal,
-          )
+          ![
+            "AMBIENT_PLUS_AUTO_VO",
+            "SILENT_ACTION_BROLL",
+            "HANDS_ONLY_POV",
+            "CASUAL_NATIVE_TALK",
+          ].includes(formatAudioVal)
         ) {
           return json(
             {
               ok: false,
               error:
-                "Guard V2 #1: Draf AFFILIATE wajib mencantumkan baris 'FORMAT_AUDIO: SILENT_ACTION_BROLL', 'HANDS_ONLY_POV', atau 'CASUAL_NATIVE_TALK'.",
+                "Guard V2 #1: Draf AFFILIATE wajib mencantumkan baris 'FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO', 'SILENT_ACTION_BROLL', 'HANDS_ONLY_POV', atau 'CASUAL_NATIVE_TALK'.",
               resolution:
-                "Tambahkan baris 'FORMAT_AUDIO: SILENT_ACTION_BROLL' (atau HANDS_ONLY_POV / CASUAL_NATIVE_TALK sesuai kebutuhan produk) di bagian metadata aset draf Eksekusi.",
+                "Tambahkan baris 'FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO' (atau SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK sesuai kebutuhan produk) di bagian metadata aset draf Eksekusi.",
             },
             400,
           );
         }
 
-        // Guard V2 #2: Wajib ada BAGIAN 2B (Prompt First Frame terpisah) DAN BAGIAN 3 dengan blok Audio: eksplisit
+        // Guard V2 #2: Wajib ada BAGIAN 2B / [SCENE 1 FIRST FRAME] DAN BAGIAN 3 / [SCENE 1 FLOW] dengan blok Audio: eksplisit
         const hasBagian2B =
-          /(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b)/i.test(
+          /(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:BAGIAN\s*2\s*B\b|PROMPT\s+(?:GEMINI\s+)?FIRST\s+FRAME\b|\[?SCENE\s*1\s*[-—: ]*FIRST\s*FRAME\b)/i.test(
             rawText,
           );
         const bagian3Match = rawText.match(
-          /(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|$)/i,
+          /(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:BAGIAN\s*3\b[^\n]*|PROMPT\s+GOOGLE\s+FLOW[^\n]*|\[?SCENE\s*1\s*[-—: ]*FLOW[^\n]*)\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*\*)?(?:BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|$)/i,
         );
         if (!hasBagian2B || !bagian3Match) {
           return json(
             {
               ok: false,
               error:
-                "Guard V2 #2: Draf AFFILIATE wajib memiliki 'BAGIAN 2B' (Prompt First Frame tunggal bersih terpisah dari Storyboard) dan 'BAGIAN 3' (Prompt Google Flow).",
+                "Guard V2 #2: Draf AFFILIATE wajib memiliki 'BAGIAN 2B' (atau '[SCENE 1 FIRST FRAME]') dan 'BAGIAN 3' (atau '[SCENE 1 FLOW]').",
               resolution:
-                "Pisahkan prompt menjadi BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B (Prompt First Frame foto tunggal 9:16 mentah), dan BAGIAN 3 (Prompt Google Flow).",
+                "Pisahkan prompt menjadi BAGIAN 2 (Storyboard 3 frame vertikal 9:16), BAGIAN 2B / [SCENE 1..N FIRST FRAME] (Prompt First Frame tunggal bersih), dan BAGIAN 3 / [SCENE 1..N FLOW] (Prompt Google Flow).",
             },
             400,
           );
@@ -1458,6 +1461,7 @@ Deno.serve(async (req) => {
         }
 
         if (
+          formatAudioVal === "AMBIENT_PLUS_AUTO_VO" ||
           formatAudioVal === "SILENT_ACTION_BROLL" ||
           formatAudioVal === "HANDS_ONLY_POV"
         ) {

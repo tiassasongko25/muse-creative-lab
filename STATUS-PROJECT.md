@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-28 22:02 WIB
+- **Terakhir diperbarui:** 2026-12-28 22:14 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -68,6 +68,10 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
 
 ### 2026-12-28
+- **Autonomous Multi-Shot Renderer (1–4 Klip = 8–32 dtk) + Auto-VO Indonesia (`flow_studio_scrapling.py`, `supabase/functions/bridge/index.ts`):**
+  - Upgrade `extract_prompts_from_draft()` mendukung `DURASI_MODE` (`8S_1CLIP`..`32S_4CLIPS`), `FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO`, `VOICE_GENDER` (`wanita`|`pria`), `scene_first_frames` (`[SCENE 1..4 FIRST FRAME]`), `scene_flow_prompts` (`[SCENE 1..4 FLOW]`), dan `vo_segments` (`VO SCENE 1..4` / `Naskah VO`) secara backward-compatible dengan draf 1-klip lama.
+  - Loop Multi-Shot di `/render-pipeline`: generate `03_first_frame_s1..sN.png` via Hybrid Engine + Smart Resume `[SKIP]` + Hard-Stop per scene; render `04_clip_s1..sN.mp4` di Google Flow + Smart Resume `[SKIP]` per klip; dan `build_auto_vo_and_stitch_video()` (Auto-VO `edge-tts` `id-ID-GadisNeural`/`id-ID-ArdiNeural` `rate=+6%` + FFmpeg stitcher normalisasi 30fps/aac48kHz + trim 0.2s hard-cut + audio mixing ambient 0.38 & VO 1.0 + cadangan `04_video_ambient_only.mp4`).
+  - Memperbarui `role_guidance` (ATURAN-017) dan Guard V2 #1/#2 di `supabase/functions/bridge/index.ts` (deployed) agar menerima `AMBIENT_PLUS_AUTO_VO` dan blok `[SCENE 1 FIRST FRAME]` / `[SCENE 1 FLOW]`.
 - **Resolusi Model Dinamis `Neon`, Full-Size PNG, Portrait Guard & Diagnostik Fallback (`gemini_http_engine.py`, `flow_studio_scrapling.py`):**
   - Resolusi model HTTP kini memanggil `client.list_models()` (cached & dicetak sekali ke log) dengan prioritas default `GEMINI_HTTP_MODEL=neon` (`neon -> carbon -> pro -> default`).
   - Unduhan gambar HTTP memakai `full_size=True`, konversi ulang bersih ke format PNG valid via `PIL.Image` (mencegah bytes JPEG berkedok `.png`), menyertakan dimensi `WxH` + `bytes` pada log, dan menolak otomatis hasil landscape (`WRONG_ASPECT_RATIO`) saat `require_portrait=True` (mis. `03_first_frame.png`) agar jatuh ke Nyawa 2 (Patchright Chrome 9:16).

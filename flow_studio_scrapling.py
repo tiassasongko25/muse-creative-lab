@@ -257,7 +257,7 @@ def sanitize_affiliate_organic_prompt(prompt_text: str) -> str:
 
 def normalize_format_audio(raw_val: str | None, char_spec: str = "") -> str:
     val = re.sub(r"[^A-Z_]", "", (raw_val or "").strip().upper())
-    if val in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "CASUAL_NATIVE_TALK"):
+    if val in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "CASUAL_NATIVE_TALK", "AMBIENT_PLUS_AUTO_VO"):
         return val
     if "HANDS_ONLY" in (char_spec or "").upper():
         return "HANDS_ONLY_POV"
@@ -292,7 +292,7 @@ def enforce_flow_audio_lock(
     low = txt.lower()
     has_dialogue = _has_valid_quoted_dialogue(txt)
 
-    if fmt in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV") or not has_dialogue:
+    if fmt in ("SILENT_ACTION_BROLL", "HANDS_ONLY_POV", "AMBIENT_PLUS_AUTO_VO") or not has_dialogue:
         if "strictly no spoken dialogue" not in low or "no giggling" not in low:
             txt = f"{txt.rstrip()}{SILENT_AUDIO_LOCK_BLOCK}"
         return txt
@@ -1300,6 +1300,7 @@ def sync_project_assets_to_storage(
     vid_path: Path | None = None,
     audit_grid_path: Path | None = None,
     extra_char_paths: list[Path] | None = None,
+    extra_first_frame_paths: list[Path] | None = None,
     existing_urls: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Unggah aset proyek yang belum ada di cache existing_urls ke bucket 'project-assets/<TASK_ID>/'."""
@@ -1316,6 +1317,10 @@ def sync_project_assets_to_storage(
         for idx, extra_cp in enumerate(extra_char_paths, start=2):
             if extra_cp and extra_cp != char_path:
                 mapping.append((f"character_{idx}", extra_cp, extra_cp.name))
+    if extra_first_frame_paths:
+        for idx, extra_ff in enumerate(extra_first_frame_paths, start=1):
+            if extra_ff and extra_ff.exists():
+                mapping.append((f"first_frame_s{idx}", extra_ff, extra_ff.name))
     urls: dict[str, str] = dict(existing_urls or {})
     for key_name, path_obj, fname in mapping:
         if urls.get(key_name):
@@ -1682,6 +1687,124 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
     else:
         first_frame_prompt = ""
 
+    # 3) Multi-Shot Parser (1-4 Scene First Frames, 1-4 Scene Flow Prompts, DURASI_MODE, VOICE_GENDER, VO Segments)
+    scene_ff_raw_matches = re.findall(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?\[?SCENE\s*([1-4])\s*[-—: ]*FIRST\s*FRAME[^\n\]]*\]?(?:\*{1,3})?\s*:?\s*\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:\[?SCENE\s*[1-4]\b|BAGIAN\s*3\b|PROMPT\s+GOOGLE\s+FLOW\b|BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    scene_first_frames: list[str] = []
+    if scene_ff_raw_matches:
+        seen_sff: dict[int, str] = {}
+        for s_idx_str, s_body in scene_ff_raw_matches:
+            s_idx = int(s_idx_str)
+            cleaned_s = _strip_single_code_fence(s_body)
+            if cleaned_s and s_idx not in seen_sff:
+                seen_sff[s_idx] = build_v2_direct_first_frame_prompt(
+                    cleaned_s,
+                    mode=mode,
+                    char_inline_desc=char_inline_desc if char_mode in ("hands_only", "candid_auto") else "",
+                    env_inline_desc=env_inline_desc if env_mode == "text_concrete" else "",
+                )
+        for s_k in sorted(seen_sff.keys())[:4]:
+            scene_first_frames.append(seen_sff[s_k])
+    if not scene_first_frames and first_frame_prompt:
+        scene_first_frames = [first_frame_prompt]
+    if not first_frame_prompt and scene_first_frames:
+        first_frame_prompt = scene_first_frames[0]
+
+    scene_fl_raw_matches = re.findall(
+        r"(?:^|\n)\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?\[?SCENE\s*([1-4])\s*[-—: ]*FLOW[^\n\]]*\]?(?:\*{1,3})?\s*:?\s*\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:\[?SCENE\s*[1-4]\b|BAGIAN\s*4\b|CAPTION\s*(?:&|DAN)?\s*HASHTAG|Mohon\s+audit|Catatan\s+untuk\s+QA))|\Z)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    scene_flow_prompts: list[str] = []
+    if scene_fl_raw_matches:
+        seen_sfl: dict[int, str] = {}
+        for s_idx_str, s_body in scene_fl_raw_matches:
+            s_idx = int(s_idx_str)
+            cleaned_fl = _strip_single_code_fence(s_body)
+            if cleaned_fl and s_idx not in seen_sfl:
+                seen_sfl[s_idx] = cleaned_fl
+        for s_k in sorted(seen_sfl.keys())[:4]:
+            scene_flow_prompts.append(seen_sfl[s_k])
+    if not scene_flow_prompts and flow_prompt:
+        scene_flow_prompts = [flow_prompt]
+    if not flow_prompt and scene_flow_prompts:
+        flow_prompt = scene_flow_prompts[0]
+
+    dur_match = re.search(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?DURASI_MODE(?:\*\*)?\s*:\s*`?\*?([A-Z0-9_]+)\*?`?",
+        text,
+        flags=re.IGNORECASE,
+    )
+    raw_dur_mode = dur_match.group(1).strip().upper() if dur_match else ""
+    clip_n_detected = max(1, min(4, len(scene_flow_prompts) or 1))
+    auto_dur_map = {1: "8S_1CLIP", 2: "16S_2CLIPS", 3: "24S_3CLIPS", 4: "32S_4CLIPS"}
+    durasi_mode = (
+        raw_dur_mode
+        if raw_dur_mode in ("8S_1CLIP", "16S_2CLIPS", "24S_3CLIPS", "32S_4CLIPS")
+        else auto_dur_map[clip_n_detected]
+    )
+
+    vg_match = re.search(
+        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?VOICE_GENDER(?:\*\*)?\s*:\s*`?\*?([A-Za-z]+)\*?`?",
+        text,
+        flags=re.IGNORECASE,
+    )
+    raw_vg = vg_match.group(1).strip().lower() if vg_match else ""
+    if raw_vg in ("pria", "male", "laki", "cowok"):
+        voice_gender = "pria"
+    elif raw_vg in ("wanita", "female", "perempuan", "cewek"):
+        voice_gender = "wanita"
+    else:
+        hint_all = f"{prod_match.group(1) if prod_match else ''} {text[:600]}".lower()
+        male_kw = ("otomotif", "motor", "mobil", "helm", "oli", "gadget", "elektronik", "powerbank", "tws", "earbuds", "laptop", "bor listrik", "obeng", "jaket pria", "sepatu pria")
+        voice_gender = "pria" if any(k in hint_all for k in male_kw) else "wanita"
+
+    # Ekstrak segmen VO bersih (VO SCENE 1..4 atau Naskah VO di BAGIAN 1)
+    def _clean_vo_line(s: str) -> str:
+        c = (s or "").strip()
+        c = re.sub(r"\[[^\]]*(?:00:\d\d|\d+\s*(?:detik|dtk|s))[^\]]*\]", "", c, flags=re.IGNORECASE)
+        c = re.sub(r"\([^)]*(?:00:\d\d|\d+\s*(?:detik|dtk|s))[^)]*\)", "", c, flags=re.IGNORECASE)
+        c = re.sub(r"[*`]+", "", c).strip()
+        c = c.strip(' "\'“”‘’')
+        c = re.sub(r"\s+", " ", c).strip()
+        return c
+
+    vo_segments: list[str] = []
+    vo_scene_matches = re.findall(
+        r"(?:^|\n)\s*(?:[-*|]\s*)?(?:\*\*)?VO\s+SCENE\s*([1-4])[^\n:]*:\s*(.+)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if vo_scene_matches:
+        seen_vo: dict[int, str] = {}
+        for s_idx_str, s_line in vo_scene_matches:
+            s_idx = int(s_idx_str)
+            cl = _clean_vo_line(s_line)
+            if cl and s_idx not in seen_vo:
+                seen_vo[s_idx] = cl
+        for k in sorted(seen_vo.keys())[:4]:
+            vo_segments.append(seen_vo[k])
+    else:
+        m_b1 = re.search(
+            r"(?:^|\n)\s*(?:#+\s*)?(?:\*{1,3})?BAGIAN\s*1\b[^\n]*\n([\s\S]+?)(?=(?:\n\s*(?:#+\s*)?(?:\*{1,3})?BAGIAN\s*2\b)|\Z)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if m_b1:
+            b1_txt = m_b1.group(1)
+            vo_lines = re.findall(
+                r"(?:^|\n)\s*(?:[-*|]\s*)?(?:\*\*)?(?:Naskah\s+VO|VO\s*(?:Hook|Body|CTA|\d+)?)(?:\*\*)?[^\n:]*:\s*(.+)",
+                b1_txt,
+                flags=re.IGNORECASE,
+            )
+            for vl in vo_lines[:4]:
+                cl = _clean_vo_line(vl)
+                if cl and len(cl) >= 8:
+                    vo_segments.append(cl)
+
     missing_keys = [
         k
         for k, v in (
@@ -1695,7 +1818,7 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
         found_headers = [
             ln.strip()[:110]
             for ln in text.splitlines()
-            if re.match(r"^\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN|PROMPT)\b", ln, flags=re.IGNORECASE)
+            if re.match(r"^\s*(?:#+\s*)?(?:[-*]\s*)?(?:\*{1,3})?(?:BAGIAN|PROMPT|\[?SCENE)\b", ln, flags=re.IGNORECASE)
         ][:12]
         print(
             f"[!] [Parser Diagnostik] Field kosong={missing_keys} | "
@@ -1707,6 +1830,11 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
         "bagian_2b_raw": bagian_2b_prompt,
         "first_frame_prompt": first_frame_prompt,
         "flow_prompt": flow_prompt,
+        "durasi_mode": durasi_mode,
+        "voice_gender": voice_gender,
+        "scene_first_frames": scene_first_frames,
+        "scene_flow_prompts": scene_flow_prompts,
+        "vo_segments": vo_segments,
         "format_audio": format_audio,
         "character_spec": char_spec_joined,
         "character_mode": char_mode,
@@ -4903,6 +5031,252 @@ def get_video_audit_range_label(video_path: Path) -> str:
     return f"{end_round // 60:02d}:00-{end_round // 60:02d}:{end_round % 60:02d}"
 
 
+def _probe_media_info(media_path: Path) -> dict[str, Any]:
+    """Baca durasi, dimensi, dan keberadaan stream audio via ffprobe (fallback cv2)."""
+    info: dict[str, Any] = {"duration": 0.0, "width": 720, "height": 1280, "has_audio": False}
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin and media_path.exists():
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "quiet",
+                    "-print_format",
+                    "json",
+                    "-show_format",
+                    "-show_streams",
+                    str(media_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                fmt = data.get("format") or {}
+                if fmt.get("duration"):
+                    info["duration"] = float(fmt["duration"])
+                for st in data.get("streams") or []:
+                    ct = st.get("codec_type")
+                    if ct == "video":
+                        if st.get("width"):
+                            info["width"] = int(st["width"])
+                        if st.get("height"):
+                            info["height"] = int(st["height"])
+                        if not info["duration"] and st.get("duration"):
+                            info["duration"] = float(st["duration"])
+                    elif ct == "audio":
+                        info["has_audio"] = True
+                return info
+        except Exception:
+            pass
+    try:
+        import cv2  # type: ignore
+
+        cap = cv2.VideoCapture(str(media_path))
+        if cap.isOpened():
+            fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 720)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1280)
+            cap.release()
+            info["width"] = w
+            info["height"] = h
+            info["duration"] = frames / fps if fps > 0 and frames > 0 else 8.0
+    except Exception:
+        pass
+    return info
+
+
+async def build_auto_vo_and_stitch_video(
+    project_dir: Path,
+    clip_paths: list[Path],
+    vo_segments: list[str],
+    format_audio: str,
+    voice_gender: str = "wanita",
+) -> dict[str, Any]:
+    """
+    Tahap A: Generate 04_vo_audio.mp3 via edge-tts (id-ID-GadisNeural / id-ID-ArdiNeural, rate=+6%).
+    Tahap B: FFmpeg Multi-Clip Stitcher (normalisasi resolusi/30fps/aac48kHz + trim 0.2s ekor non-akhir)
+             + Audio Mixing (ambient 0.38 + VO 1.0 dynaudnorm) -> 04_video.mp4 (+ cadangan 04_video_ambient_only.mp4).
+    """
+    valid_clips = [p for p in clip_paths if p and p.exists() and p.stat().st_size > 20_000]
+    out_video = project_dir / "04_video.mp4"
+    if not valid_clips:
+        return {"ok": False, "video_path": out_video, "duration_sec": 0.0, "clip_count": 0, "has_auto_vo": False}
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    vo_audio_path = project_dir / "04_vo_audio.mp3"
+    has_auto_vo = False
+
+    # Tahap A: Generate Audio VO (edge-tts) bila AMBIENT_PLUS_AUTO_VO + vo_segments tersedia
+    clean_segs = [s.strip() for s in (vo_segments or []) if s and s.strip()]
+    if format_audio == "AMBIENT_PLUS_AUTO_VO" and clean_segs:
+        voice_name = "id-ID-ArdiNeural" if voice_gender == "pria" else "id-ID-GadisNeural"
+        print(f"[*] [Auto-VO] Membuat audio VO Indonesia ({voice_name}, rate=+6%, {len(clean_segs)} segmen)...")
+        try:
+            import edge_tts  # type: ignore
+
+            if len(clean_segs) == 1 or not ffmpeg_bin:
+                full_text = ". ".join(clean_segs)
+                comm = edge_tts.Communicate(full_text, voice_name, rate="+6%")
+                await comm.save(str(vo_audio_path))
+            else:
+                seg_files: list[Path] = []
+                for idx, seg_txt in enumerate(clean_segs, start=1):
+                    sf = project_dir / f"_tmp_vo_s{idx}.mp3"
+                    comm = edge_tts.Communicate(seg_txt, voice_name, rate="+6%")
+                    await comm.save(str(sf))
+                    if sf.exists() and sf.stat().st_size > 500:
+                        seg_files.append(sf)
+                if len(seg_files) == 1:
+                    vo_audio_path.write_bytes(seg_files[0].read_bytes())
+                elif len(seg_files) >= 2:
+                    cmd_vo = [ffmpeg_bin, "-y"]
+                    for sf in seg_files:
+                        cmd_vo.extend(["-i", str(sf)])
+                    cmd_vo.extend(["-f", "lavfi", "-t", "0.35", "-i", "anullsrc=r=48000:cl=stereo"])
+                    sil_idx = len(seg_files)
+                    parts_in = []
+                    for idx in range(len(seg_files)):
+                        parts_in.append(f"[{idx}:a]")
+                        if idx < len(seg_files) - 1:
+                            parts_in.append(f"[{sil_idx}:a]")
+                    total_in = len(parts_in)
+                    filt_vo = f"{''.join(parts_in)}concat=n={total_in}:v=0:a=1[aout]"
+                    cmd_vo.extend(["-filter_complex", filt_vo, "-map", "[aout]", "-c:a", "libmp3lame", "-b:a", "128k", str(vo_audio_path)])
+                    subprocess.run(cmd_vo, capture_output=True, text=True, timeout=45, check=False)
+                for sf in seg_files:
+                    try:
+                        sf.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+            if vo_audio_path.exists() and vo_audio_path.stat().st_size > 2000:
+                vo_info = _probe_media_info(vo_audio_path)
+                has_auto_vo = True
+                print(f"[+] [Auto-VO] Audio VO siap: {vo_audio_path.name} ({vo_info['duration']:.1f}s, {vo_audio_path.stat().st_size} bytes)")
+        except Exception as exc_vo:
+            print(f"[!] [Auto-VO] Gagal generate TTS ({exc_vo}), lanjutkan dengan audio ambient asli.")
+            has_auto_vo = False
+
+    # Tahap B: FFmpeg Multi-Clip Stitcher
+    base_video = valid_clips[0]
+    if len(valid_clips) >= 2 and ffmpeg_bin:
+        stitched_raw = project_dir / "04_video_stitched_raw.mp4"
+        first_info = _probe_media_info(valid_clips[0])
+        target_w = first_info["width"] or 720
+        target_h = first_info["height"] or 1280
+        # Pastikan dimensi genap untuk libx264
+        target_w = target_w - (target_w % 2)
+        target_h = target_h - (target_h % 2)
+
+        norm_files: list[Path] = []
+        for idx, cp in enumerate(valid_clips, start=1):
+            c_info = _probe_media_info(cp)
+            c_dur = c_info["duration"] or 8.0
+            trim_dur = max(1.0, c_dur - 0.2) if idx < len(valid_clips) else c_dur
+            nf = project_dir / f"_tmp_norm_s{idx}.mp4"
+            cmd_norm = [ffmpeg_bin, "-y", "-i", str(cp)]
+            if not c_info["has_audio"]:
+                cmd_norm.extend(["-f", "lavfi", "-t", f"{trim_dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"])
+            vf_norm = (
+                f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p"
+            )
+            cmd_norm.extend(["-t", f"{trim_dur:.3f}", "-vf", vf_norm])
+            if c_info["has_audio"]:
+                cmd_norm.extend(["-map", "0:v:0", "-map", "0:a:0"])
+            else:
+                cmd_norm.extend(["-map", "0:v:0", "-map", "1:a:0"])
+            cmd_norm.extend([
+                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                "-shortest", str(nf),
+            ])
+            proc_n = subprocess.run(cmd_norm, capture_output=True, text=True, timeout=90, check=False)
+            if proc_n.returncode == 0 and nf.exists() and nf.stat().st_size > 20_000:
+                norm_files.append(nf)
+
+        if len(norm_files) >= 2:
+            concat_txt = project_dir / "_tmp_concat.txt"
+            concat_txt.write_text(
+                "\n".join(f"file '{str(nf.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for nf in norm_files),
+                encoding="utf-8",
+            )
+            proc_c = subprocess.run(
+                [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(stitched_raw)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            try:
+                concat_txt.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if proc_c.returncode == 0 and stitched_raw.exists() and stitched_raw.stat().st_size > 50_000:
+                base_video = stitched_raw
+                print(f"[+] [FFmpeg Stitch] {len(norm_files)} klip digabung rapat -> {stitched_raw.name} ({stitched_raw.stat().st_size} bytes)")
+        for nf in norm_files:
+            try:
+                nf.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    # Audio Mixing (Ambient 0.38 + VO 1.0 dynaudnorm) -> 04_video.mp4
+    if has_auto_vo and ffmpeg_bin and vo_audio_path.exists():
+        ambient_backup = project_dir / "04_video_ambient_only.mp4"
+        try:
+            shutil.copy2(base_video, ambient_backup)
+        except Exception:
+            pass
+        base_info = _probe_media_info(base_video)
+        tmp_mixed = project_dir / "_tmp_mixed_04_video.mp4"
+        if base_info["has_audio"]:
+            filt_mix = "[0:a]volume=0.38[amb];[1:a]dynaudnorm,volume=1.0[vo];[amb][vo]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+        else:
+            filt_mix = "[1:a]dynaudnorm,volume=1.0[aout]"
+        cmd_mix = [
+            ffmpeg_bin, "-y",
+            "-i", str(base_video),
+            "-i", str(vo_audio_path),
+            "-filter_complex", filt_mix,
+            "-map", "0:v:0",
+            "-map", "[aout]",
+            "-c:v", "copy",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+            "-shortest", str(tmp_mixed),
+        ]
+        proc_m = subprocess.run(cmd_mix, capture_output=True, text=True, timeout=60, check=False)
+        if proc_m.returncode == 0 and tmp_mixed.exists() and tmp_mixed.stat().st_size > 50_000:
+            shutil.move(str(tmp_mixed), str(out_video))
+            print(f"[+] [FFmpeg Mix] Audio ambient (0.38) + Auto-VO (1.0) -> {out_video.name} (backup: {ambient_backup.name})")
+        else:
+            print(f"[!] [FFmpeg Mix] Gagal campur audio VO ({(proc_m.stderr or '')[-180:]}), memakai audio ambient asli.")
+            has_auto_vo = False
+            if base_video.resolve() != out_video.resolve():
+                shutil.copy2(base_video, out_video)
+            try:
+                tmp_mixed.unlink(missing_ok=True)
+            except Exception:
+                pass
+    else:
+        if base_video.resolve() != out_video.resolve():
+            shutil.copy2(base_video, out_video)
+
+    final_info = _probe_media_info(out_video)
+    return {
+        "ok": out_video.exists() and out_video.stat().st_size > 20_000,
+        "video_path": out_video,
+        "duration_sec": round(float(final_info["duration"] or (8.0 * len(valid_clips))), 1),
+        "clip_count": len(valid_clips),
+        "has_auto_vo": has_auto_vo,
+    }
+
+
 def extract_video_audit_grid(video_path: Path, out_grid_path: Path) -> bool:
     """Ekstrak frame adaptif merata sepanjang durasi video aktual (8 frame 4x2 untuk <=8.5s, 10 frame 5x2 untuk >=9s)."""
     if not video_path.exists() or video_path.stat().st_size < 10_000:
@@ -5450,8 +5824,50 @@ async def run_render_pipeline(
     else:
         ff_prompt = adapt_prompt_for_project_type(raw_ff_source, mode)
     format_audio = parsed.get("format_audio", "SILENT_ACTION_BROLL")
+    durasi_mode = parsed.get("durasi_mode", "8S_1CLIP")
+    voice_gender = parsed.get("voice_gender", "wanita")
+    vo_segments: list[str] = list(parsed.get("vo_segments") or [])
     fl_prompt_base = adapt_prompt_for_project_type(flow_prompt.strip() or parsed["flow_prompt"], mode)
     fl_prompt = enforce_flow_audio_lock(fl_prompt_base, format_audio=format_audio, project_type=mode)
+
+    # Multi-Shot prompts (1..4 scene, 100% backward-compatible untuk draf 1-klip lama)
+    raw_scene_ffs: list[str] = list(parsed.get("scene_first_frames") or [])
+    raw_scene_fls: list[str] = list(parsed.get("scene_flow_prompts") or [])
+    if flow_prompt.strip():
+        raw_scene_fls = [flow_prompt.strip()]
+    if first_frame_prompt.strip():
+        raw_scene_ffs = [first_frame_prompt.strip()]
+
+    scene_fl_prompts: list[str] = []
+    for sfl in raw_scene_fls[:4]:
+        if sfl and sfl.strip():
+            scene_fl_prompts.append(
+                enforce_flow_audio_lock(
+                    adapt_prompt_for_project_type(sfl.strip(), mode),
+                    format_audio=format_audio,
+                    project_type=mode,
+                )
+            )
+    if not scene_fl_prompts and fl_prompt:
+        scene_fl_prompts = [fl_prompt]
+
+    scene_ff_prompts: list[str] = []
+    for sff in raw_scene_ffs[:4]:
+        if sff and sff.strip():
+            if mode == "affiliate":
+                clean_sff = sanitize_affiliate_organic_prompt(sff.strip())
+                if clean_sff and "generate a single clean vertical 9:16" not in clean_sff.lower():
+                    clean_sff = f"{AFFILIATE_FF_V2_PREFIX}\n{clean_sff}"
+                scene_ff_prompts.append(clean_sff)
+            else:
+                scene_ff_prompts.append(adapt_prompt_for_project_type(sff.strip(), mode))
+    if not scene_ff_prompts and ff_prompt:
+        scene_ff_prompts = [ff_prompt]
+    # Samakan jumlah First Frame dengan jumlah scene Flow (fallback ke ff_prompt pertama bila kurang)
+    num_scenes = max(1, min(4, len(scene_fl_prompts) or 1))
+    while len(scene_ff_prompts) < num_scenes and ff_prompt:
+        scene_ff_prompts.append(ff_prompt)
+
     char_spec = parsed["character_spec"]
     char_mode = parsed.get("character_mode", "stock_file")
     env_spec = parsed["environment_spec"]
@@ -5460,8 +5876,9 @@ async def run_render_pipeline(
     has_bagian_2b = bool(parsed.get("bagian_2b_raw"))
 
     print(
-        f"[*] [Engine V2 Config] FORMAT_AUDIO={format_audio} | CHAR_MODE={char_mode} ({char_spec[:48] or '-'}) | "
-        f"ENV_MODE={env_mode} ({env_spec[:48] or '-'}) | BAGIAN_2B={'DIRECT' if has_bagian_2b else 'FALLBACK_SCENE1'}"
+        f"[*] [Engine V2 Config] DURASI_MODE={durasi_mode} (N={num_scenes}) | FORMAT_AUDIO={format_audio} | "
+        f"VOICE_GENDER={voice_gender} (VO={len(vo_segments)} seg) | CHAR_MODE={char_mode} ({char_spec[:40] or '-'}) | "
+        f"ENV_MODE={env_mode} ({env_spec[:40] or '-'}) | BAGIAN_2B={'DIRECT' if has_bagian_2b else 'FALLBACK_SCENE1'}"
     )
 
     out_dir = CONFIG["output_root"] / clean_tid
@@ -5705,13 +6122,37 @@ async def run_render_pipeline(
             print("[!] [SKIP-WARN] 02_storyboard.png dilewati karena sb_prompt kosong dari draf Eksekusi.")
 
         need_ff = False
-        if has_valid_file(ff_path):
-            print(f"[SKIP] {ff_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
-            results["first_frame_saved"] = True
-        elif ff_prompt:
-            need_ff = True
+        scene_ff_paths: list[Path] = []
+        if num_scenes == 1:
+            scene_ff_paths = [ff_path]
+            if has_valid_file(ff_path):
+                print(f"[SKIP] {ff_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+                results["first_frame_saved"] = True
+            elif ff_prompt:
+                need_ff = True
+            else:
+                print("[!] [SKIP-WARN] 03_first_frame.png dilewati karena ff_prompt kosong dari draf Eksekusi.")
         else:
-            print("[!] [SKIP-WARN] 03_first_frame.png dilewati karena ff_prompt kosong dari draf Eksekusi.")
+            scene_ff_paths = [out_dir / f"03_first_frame_s{i}.png" for i in range(1, num_scenes + 1)]
+            # Sinkronkan 03_first_frame.png <-> 03_first_frame_s1.png bila salah satu sudah ada
+            if has_valid_file(ff_path) and not has_valid_file(scene_ff_paths[0]):
+                try:
+                    shutil.copy2(ff_path, scene_ff_paths[0])
+                except Exception:
+                    pass
+            elif has_valid_file(scene_ff_paths[0]) and not has_valid_file(ff_path):
+                try:
+                    shutil.copy2(scene_ff_paths[0], ff_path)
+                except Exception:
+                    pass
+            missing_sff = [p for p in scene_ff_paths if not has_valid_file(p)]
+            if not missing_sff:
+                print(f"[SKIP] Seluruh {num_scenes} First Frame Multi-Shot (03_first_frame_s1..s{num_scenes}.png) sudah tersedia.")
+                results["first_frame_saved"] = True
+            elif scene_ff_prompts:
+                need_ff = True
+            else:
+                print("[!] [SKIP-WARN] First Frame Multi-Shot dilewati karena prompt kosong.")
 
         # (a) & (c): GEMINI GAMBAR HYBRID 2-NYAWA (Nyawa 1: HTTP Engine -> Nyawa 2: Patchright Chrome)
         if not abort_reason and (need_prod_set or need_sb or need_ff):
@@ -5807,37 +6248,93 @@ async def run_render_pipeline(
                         generated_any_img = True
 
                 if not abort_reason and need_ff:
-                    if generated_any_img:
-                        cool_s = random.uniform(7.0, 10.0)
-                        print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 03_first_frame.png...")
-                        await asyncio.sleep(cool_s)
-                    ok_ff, lim_ff = await generate_image_asset_hybrid(
-                        prompt_text=ff_prompt,
-                        out_path=ff_path,
-                        label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Candid Raw)",
-                        attach_files=ff_ref_sheets,
-                        aspect_ratio="9:16",
-                        require_portrait_9_16=True,
-                        task_id=task_id or clean_tid,
-                        fallback_url=CONFIG["gemini_url"],
-                        force_regenerate=force_regenerate,
-                    )
-                    results["first_frame_saved"] = ok_ff
-                    if lim_ff:
-                        results["first_frame_saved"] = False
-                        failed_stage = "quota_limit"
-                        abort_reason = "Kuota gambar harian Gemini habis saat membuat 03_first_frame.png"
-                        results["gemini_error_reason"] = abort_reason
-                    elif (not ok_ff) or (not ff_path.exists()) or ff_path.stat().st_size <= 10_240:
-                        results["first_frame_saved"] = False
-                        if LAST_GEMINI_ERROR.get("reason"):
-                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
-                        failed_stage = "first_frame"
-                        abort_reason = f"03_first_frame.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
-                        print(
-                            f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
-                            f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
+                    if num_scenes == 1:
+                        if generated_any_img:
+                            cool_s = random.uniform(7.0, 10.0)
+                            print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 03_first_frame.png...")
+                            await asyncio.sleep(cool_s)
+                        ok_ff, lim_ff = await generate_image_asset_hybrid(
+                            prompt_text=ff_prompt,
+                            out_path=ff_path,
+                            label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Candid Raw)",
+                            attach_files=ff_ref_sheets,
+                            aspect_ratio="9:16",
+                            require_portrait_9_16=True,
+                            task_id=task_id or clean_tid,
+                            fallback_url=CONFIG["gemini_url"],
+                            force_regenerate=force_regenerate,
                         )
+                        results["first_frame_saved"] = ok_ff
+                        if lim_ff:
+                            results["first_frame_saved"] = False
+                            failed_stage = "quota_limit"
+                            abort_reason = "Kuota gambar harian Gemini habis saat membuat 03_first_frame.png"
+                            results["gemini_error_reason"] = abort_reason
+                        elif (not ok_ff) or (not ff_path.exists()) or ff_path.stat().st_size <= 10_240:
+                            results["first_frame_saved"] = False
+                            if LAST_GEMINI_ERROR.get("reason"):
+                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                            failed_stage = "first_frame"
+                            abort_reason = f"03_first_frame.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                            print(
+                                f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                                f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
+                            )
+                    else:
+                        all_ff_ok = True
+                        for s_idx in range(1, num_scenes + 1):
+                            target_sff_path = scene_ff_paths[s_idx - 1]
+                            if has_valid_file(target_sff_path):
+                                print(f"[SKIP] {target_sff_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+                                if s_idx == 1 and not has_valid_file(ff_path):
+                                    try:
+                                        shutil.copy2(target_sff_path, ff_path)
+                                    except Exception:
+                                        pass
+                                continue
+                            if generated_any_img:
+                                cool_s = random.uniform(7.0, 10.0)
+                                print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum {target_sff_path.name}...")
+                                await asyncio.sleep(cool_s)
+                            s_refs = list(ff_ref_sheets)
+                            if s_idx >= 2 and use_product_ref and prod_set_path.exists() and prod_set_path not in s_refs:
+                                s_refs.append(prod_set_path)
+                            s_prompt_txt = scene_ff_prompts[s_idx - 1] if (s_idx - 1) < len(scene_ff_prompts) else ff_prompt
+                            ok_sff, lim_sff = await generate_image_asset_hybrid(
+                                prompt_text=s_prompt_txt,
+                                out_path=target_sff_path,
+                                label=f"[First Frame Scene {s_idx}/{num_scenes}] [{mode}] (Single 9:16 Candid Raw)",
+                                attach_files=s_refs,
+                                aspect_ratio="9:16",
+                                require_portrait_9_16=True,
+                                task_id=task_id or clean_tid,
+                                fallback_url=CONFIG["gemini_url"],
+                                force_regenerate=force_regenerate,
+                            )
+                            if lim_sff:
+                                all_ff_ok = False
+                                failed_stage = "quota_limit"
+                                abort_reason = f"Kuota gambar harian Gemini habis saat membuat {target_sff_path.name}"
+                                results["gemini_error_reason"] = abort_reason
+                                break
+                            if (not ok_sff) or (not target_sff_path.exists()) or target_sff_path.stat().st_size <= 10_240:
+                                all_ff_ok = False
+                                if LAST_GEMINI_ERROR.get("reason"):
+                                    results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                                failed_stage = f"first_frame_s{s_idx}"
+                                abort_reason = f"{target_sff_path.name} gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                                print(
+                                    f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                                    f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
+                                )
+                                break
+                            generated_any_img = True
+                            if s_idx == 1:
+                                try:
+                                    shutil.copy2(target_sff_path, ff_path)
+                                except Exception:
+                                    pass
+                        results["first_frame_saved"] = all_ff_ok
             except Exception as exc_gp:
                 print(f"[!] [ERROR] Exception pada tahap gambar hybrid: {exc_gp}\n{traceback.format_exc()}")
                 results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
@@ -5858,6 +6355,7 @@ async def run_render_pipeline(
                 vid_path=None,
                 audit_grid_path=None,
                 extra_char_paths=char_paths[1:] if len(char_paths) > 1 else None,
+                extra_first_frame_paths=scene_ff_paths if num_scenes >= 2 else None,
             )
             if cached_public_urls:
                 pre_files = [f.name for f in sorted(out_dir.iterdir()) if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
@@ -5899,33 +6397,104 @@ async def run_render_pipeline(
 
         if abort_reason:
             print(f"[!] [Google Flow] Dilewati karena Fail-Safe Hard-Stop aktif: {abort_reason}")
-        elif fl_prompt:
-            print(f"[*] [Google Flow] Memulai render video (fl_prompt={len(fl_prompt)} char, first_frame={'ADA' if ff_path.exists() else 'TIDAK ADA'})...")
+        elif scene_fl_prompts:
             prod_extra = prod_set_path if (use_product_ref and prod_set_path.exists()) else None
             extra_refs = [p for p in (prod_extra, *char_paths, env_path) if p and p.exists()]
+            rendered_clips: list[Path] = []
+            results["durasi_mode"] = durasi_mode
+            results["clip_count"] = num_scenes
+            results["has_auto_vo"] = False
+            results["duration_sec"] = 0.0
 
-            async def flow_action(page):
-                nonlocal browser_grid_done
-                try:
-                    results["video_saved"] = await generate_video_on_flow(
-                        page,
-                        flow_prompt=fl_prompt,
-                        first_frame_path=ff_path if ff_path.exists() else None,
-                        out_video_path=vid_path,
-                        extra_ingredients=extra_refs,
-                        format_audio=format_audio,
-                        project_type=mode,
-                    )
-                    if not results["video_saved"] and LAST_FLOW_ERROR.get("reason"):
-                        results["flow_error_reason"] = LAST_FLOW_ERROR["reason"]
-                    if results["video_saved"] and vid_path.exists():
-                        if not extract_video_audit_grid(vid_path, audit_grid_path):
-                            browser_grid_done = await capture_video_audit_grid_from_browser(page, audit_grid_path)
-                except Exception as exc_fl:
-                    print(f"[!] [ERROR] Exception pada flow_action: {exc_fl}\n{traceback.format_exc()}")
-                    results["flow_error_reason"] = f"EXCEPTION: {exc_fl}"
+            if num_scenes == 1:
+                raw_single_clip = out_dir / "04_video_raw.mp4" if (format_audio == "AMBIENT_PLUS_AUTO_VO" and vo_segments) else vid_path
+                if (not force_regenerate) and raw_single_clip.exists() and raw_single_clip.stat().st_size > 100_000:
+                    print(f"[SKIP] {raw_single_clip.name} sudah tersedia (> 100 KB), memakai file lokal.")
+                    rendered_clips.append(raw_single_clip)
+                else:
+                    print(f"[*] [Google Flow] Memulai render video 1/1 ({durasi_mode} | fl_prompt={len(scene_fl_prompts[0])} char, first_frame={'ADA' if ff_path.exists() else 'TIDAK ADA'})...")
 
-            await run_flow_with_stealth_cdp(cdp_url, CONFIG["flow_url"], flow_action)
+                    async def flow_action_single(page):
+                        nonlocal browser_grid_done
+                        try:
+                            ok_v = await generate_video_on_flow(
+                                page,
+                                flow_prompt=scene_fl_prompts[0],
+                                first_frame_path=ff_path if ff_path.exists() else None,
+                                out_video_path=raw_single_clip,
+                                extra_ingredients=extra_refs,
+                                format_audio=format_audio,
+                                project_type=mode,
+                            )
+                            if ok_v and raw_single_clip.exists():
+                                rendered_clips.append(raw_single_clip)
+                            elif LAST_FLOW_ERROR.get("reason"):
+                                results["flow_error_reason"] = LAST_FLOW_ERROR["reason"]
+                        except Exception as exc_fl:
+                            print(f"[!] [ERROR] Exception pada flow_action: {exc_fl}\n{traceback.format_exc()}")
+                            results["flow_error_reason"] = f"EXCEPTION: {exc_fl}"
+
+                    await run_flow_with_stealth_cdp(cdp_url, CONFIG["flow_url"], flow_action_single)
+            else:
+                all_clips_ok = True
+                for s_idx in range(1, num_scenes + 1):
+                    clip_p = out_dir / f"04_clip_s{s_idx}.mp4"
+                    s_ff_p = scene_ff_paths[s_idx - 1] if (s_idx - 1) < len(scene_ff_paths) else ff_path
+                    if (not force_regenerate) and clip_p.exists() and clip_p.stat().st_size > 100_000:
+                        print(f"[SKIP] [Google Flow] {clip_p.name} sudah tersedia (> 100 KB), memakai klip lokal (hemat kredit Flow).")
+                        rendered_clips.append(clip_p)
+                        continue
+
+                    print(f"[*] [Google Flow] Multi-Shot {s_idx}/{num_scenes} ({durasi_mode}) | FirstFrame={s_ff_p.name}...")
+                    clip_ok = False
+
+                    async def flow_action_multi(page, _fp=scene_fl_prompts[s_idx - 1], _ff=s_ff_p, _out=clip_p):
+                        nonlocal clip_ok
+                        try:
+                            clip_ok = await generate_video_on_flow(
+                                page,
+                                flow_prompt=_fp,
+                                first_frame_path=_ff if _ff.exists() else None,
+                                out_video_path=_out,
+                                extra_ingredients=extra_refs,
+                                format_audio=format_audio,
+                                project_type=mode,
+                            )
+                            if not clip_ok and LAST_FLOW_ERROR.get("reason"):
+                                results["flow_error_reason"] = LAST_FLOW_ERROR["reason"]
+                        except Exception as exc_fl:
+                            print(f"[!] [ERROR] Exception pada Multi-Shot {s_idx}/{num_scenes}: {exc_fl}\n{traceback.format_exc()}")
+                            results["flow_error_reason"] = f"EXCEPTION: {exc_fl}"
+
+                    await run_flow_with_stealth_cdp(cdp_url, CONFIG["flow_url"], flow_action_multi)
+                    if clip_ok and clip_p.exists() and clip_p.stat().st_size > 50_000:
+                        rendered_clips.append(clip_p)
+                    else:
+                        all_clips_ok = False
+                        failed_stage = f"video_s{s_idx}"
+                        abort_reason = f"Klip Multi-Shot {s_idx}/{num_scenes} ({clip_p.name}) gagal dirender di Google Flow ({results.get('flow_error_reason') or 'error Flow'})."
+                        print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}")
+                        break
+
+                if not all_clips_ok:
+                    rendered_clips = []
+
+            if len(rendered_clips) == num_scenes:
+                stitch_res = await build_auto_vo_and_stitch_video(
+                    project_dir=out_dir,
+                    clip_paths=rendered_clips,
+                    vo_segments=vo_segments,
+                    format_audio=format_audio,
+                    voice_gender=voice_gender,
+                )
+                results["video_saved"] = bool(stitch_res.get("ok"))
+                results["duration_sec"] = stitch_res.get("duration_sec", 0.0)
+                results["clip_count"] = stitch_res.get("clip_count", num_scenes)
+                results["has_auto_vo"] = bool(stitch_res.get("has_auto_vo", False))
+                if results["video_saved"] and vid_path.exists():
+                    extract_video_audit_grid(vid_path, audit_grid_path)
+            else:
+                results["video_saved"] = False
         else:
             print("[!] [SKIP-WARN] Google Flow dilewati karena fl_prompt kosong dari draf Eksekusi.")
 
@@ -6003,7 +6572,8 @@ async def run_render_pipeline(
                     audit_range_lbl = get_video_audit_range_label(vid_path)
                     qa_content = (
                         f"[FLOW_VIDEO_QA_CHECK] Status Awal Gemini: {audit_status}\n"
-                        f"Video: {public_urls.get('video') or vid_path}\n"
+                        f"Video: {public_urls.get('video') or vid_path} "
+                        f"(Durasi: {results.get('duration_sec', 0)}s | Klip: {results.get('clip_count', 1)} | Auto-VO: {'YA' if results.get('has_auto_vo') else 'TIDAK'})\n"
                         f"Grid Audit Frame ({audit_range_lbl}): {public_urls.get('audit_frames') or audit_grid_path}\n\n"
                         f"Hasil Audit Visual:\n{audit_report}"
                     )
@@ -6018,6 +6588,10 @@ async def run_render_pipeline(
                             "video_path": str(vid_path),
                             "audit_grid_path": str(audit_grid_path),
                             "product_set_path": str(prod_set_path) if prod_set_path.exists() else "",
+                            "duration_sec": results.get("duration_sec", 0.0),
+                            "clip_count": results.get("clip_count", 1),
+                            "has_auto_vo": bool(results.get("has_auto_vo", False)),
+                            "durasi_mode": results.get("durasi_mode", durasi_mode),
                             "public_urls": public_urls,
                             "audit_report": audit_report,
                         },
