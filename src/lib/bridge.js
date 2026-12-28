@@ -1904,6 +1904,70 @@ export async function fetchGeminiQuota() {
   }
 }
 
+export async function scrapeMuseUsage(role = "semua") {
+  const isAll = String(role || "").toLowerCase() === "semua";
+  const timeoutMs = isAll ? 40000 : 25000;
+  try {
+    const res = await fetch(`${MUSE_WATCHER_URL}/scrape-usage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return { ok: true, data };
+    }
+    return {
+      ok: false,
+      status: data.status || "",
+      error: data.error || `Gagal memindai limit ${role} (HTTP ${res.status})`,
+      data,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: "offline",
+      error: "Worker Muse Watcher (:8767) sedang offline di PC lokal.",
+    };
+  }
+}
+
+export async function fetchLocalUsageCache() {
+  try {
+    const res = await fetch(`${MUSE_WATCHER_URL}/usage-cache`, {
+      method: "GET",
+      signal: AbortSignal.timeout(2500),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return { ok: true, agents: data.agents || {}, updated_at: data.updated_at || null };
+    }
+    return { ok: false, agents: {} };
+  } catch {
+    return { ok: false, agents: {} };
+  }
+}
+
+export async function fetchCloudUsageSnapshot() {
+  try {
+    const token = getSavedToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${BRIDGE_URL}/usage-snapshot`, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return { ok: true, agents: data.agents || {}, updated_at: data.updated_at || null };
+    }
+    return { ok: false, agents: {} };
+  } catch {
+    return { ok: false, agents: {} };
+  }
+}
+
 export async function triggerGenerateAsset({ type = "character", description = "", filename = "" }) {
   const cleanType = type === "environment" ? "environment" : "character";
   const cleanDesc = (description || "").trim();

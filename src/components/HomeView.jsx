@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -15,6 +15,8 @@ import {
   Layers,
   ShoppingBag,
   Sparkles,
+  Check,
+  Monitor,
 } from "lucide-react";
 import {
   APP_NAME,
@@ -22,10 +24,15 @@ import {
   AGENTS,
   PROJECT_FOLDERS,
   UI_PREFS_KEY,
+  MUSE_WATCHER_URL,
   formatTimeWIB,
   formatDateTimeWIB,
   extractAgentTelemetry,
   isUgcDraftMessage,
+  scrapeMuseUsage,
+  fetchLocalUsageCache,
+  fetchCloudUsageSnapshot,
+  controlWorkerBrowser,
 } from "../lib/bridge";
 import { ROLE_AVATARS, HOME_MUSE_POOL } from "../lib/avatars";
 import ProjectTimelineChart from "./ProjectTimelineChart";
@@ -62,6 +69,134 @@ export default function HomeView({
 }) {
   const [prefs, setPrefs] = useState(loadUiPrefs);
   const [expandedSkills, setExpandedSkills] = useState({});
+  const [usageMap, setUsageMap] = useState({});
+  const [scrapingRoles, setScrapingRoles] = useState({});
+  const [scrapingAll, setScrapingAll] = useState(false);
+  const [flashSuccess, setFlashSuccess] = useState({});
+  const [scrapeErrors, setScrapeErrors] = useState({});
+
+  function mergeNewerUsage(prev, incoming) {
+    if (!incoming || typeof incoming !== "object") return prev;
+    const next = { ...prev };
+    for (const [role, entry] of Object.entries(incoming)) {
+      if (!entry || typeof entry !== "object") continue;
+      const curTs = next[role]?.scraped_at ? new Date(next[role].scraped_at).getTime() : 0;
+      const newTs = entry.scraped_at ? new Date(entry.scraped_at).getTime() : 0;
+      if (!next[role] || newTs >= curTs) {
+        next[role] = entry;
+      }
+    }
+    return next;
+  }
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([fetchCloudUsageSnapshot(), fetchLocalUsageCache()]).then(([cloudRes, localRes]) => {
+      if (!alive) return;
+      setUsageMap((prev) => {
+        let merged = prev;
+        if (cloudRes?.ok && cloudRes.agents) merged = mergeNewerUsage(merged, cloudRes.agents);
+        if (localRes?.ok && localRes.agents) merged = mergeNewerUsage(merged, localRes.agents);
+        return merged;
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  function triggerSuccessFlash(roleList) {
+    const addObj = {};
+    roleList.forEach((r) => {
+      addObj[r] = true;
+    });
+    setFlashSuccess((prev) => ({ ...prev, ...addObj }));
+    setTimeout(() => {
+      setFlashSuccess((prev) => {
+        const next = { ...prev };
+        roleList.forEach((r) => {
+          delete next[r];
+        });
+        return next;
+      });
+    }, 1250);
+  }
+
+  async function handleScrapeSingleRole(role) {
+    if (scrapingRoles[role] || scrapingAll) return;
+    setScrapingRoles((prev) => ({ ...prev, [role]: true }));
+    setScrapeErrors((prev) => {
+      const next = { ...prev };
+      delete next[role];
+      return next;
+    });
+    try {
+      const res = await scrapeMuseUsage(role);
+      if (res.ok && res.data?.data) {
+        setUsageMap((prev) => mergeNewerUsage(prev, { [role]: res.data.data }));
+        triggerSuccessFlash([role]);
+      } else {
+        setScrapeErrors((prev) => ({
+          ...prev,
+          [role]: {
+            message: res.error || "Gagal memindai limit.",
+            needsLogin: res.status === "needs_login",
+          },
+        }));
+      }
+    } finally {
+      setScrapingRoles((prev) => ({ ...prev, [role]: false }));
+    }
+  }
+
+  async function handleScrapeAllRoles() {
+    if (scrapingAll) return;
+    setScrapingAll(true);
+    const busyAll = {};
+    AGENTS.forEach((a) => {
+      busyAll[a.name] = true;
+    });
+    setScrapingRoles(busyAll);
+    setScrapeErrors({});
+    try {
+      const res = await scrapeMuseUsage("semua");
+      if (res.ok && res.data?.results) {
+        const updates = {};
+        const succeeded = [];
+        const errs = {};
+        for (const [r, val] of Object.entries(res.data.results)) {
+          if (val?.ok && val.data) {
+            updates[r] = val.data;
+            succeeded.push(r);
+          } else {
+            errs[r] = {
+              message: val?.error || "Gagal memindai limit.",
+              needsLogin: val?.status === "needs_login",
+            };
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          setUsageMap((prev) => mergeNewerUsage(prev, updates));
+          triggerSuccessFlash(succeeded);
+        }
+        if (Object.keys(errs).length > 0) {
+          setScrapeErrors(errs);
+        }
+      } else {
+        const fallbackErr = {};
+        AGENTS.forEach((a) => {
+          fallbackErr[a.name] = {
+            message: res.error || "Worker :8767 sedang offline.",
+            needsLogin: res.status === "needs_login",
+          };
+        });
+        setScrapeErrors(fallbackErr);
+      }
+    } finally {
+      setScrapingAll(false);
+      setScrapingRoles({});
+    }
+  }
 
   function toggleSection(key) {
     setPrefs((prev) => {
@@ -264,9 +399,23 @@ export default function HomeView({
               )}
               <span id="sec-agents">Kru Kreatif Agen Muse (4 Peran)</span>
             </button>
-            <span className="text-xs text-[#7A756C]">
-              {prefs.agentsOpen ? "Klik judul untuk melipat" : "Dilipat • Klik judul untuk membuka"}
-            </span>
+            <div className="flex items-center gap-2.5">
+              {prefs.agentsOpen && (
+                <button
+                  type="button"
+                  disabled={scrapingAll}
+                  onClick={handleScrapeAllRoles}
+                  title="Pindai limit Settings semua 4 akun Muse (0% token LLM)"
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#C3DFD2] bg-[#EDF5F1] px-3 py-1.5 text-xs font-semibold text-[#16533F] transition-colors hover:bg-[#DCEEE4] disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${scrapingAll ? "animate-spin" : ""}`} />
+                  <span>{scrapingAll ? "Memindai Semua..." : "Refresh Semua"}</span>
+                </button>
+              )}
+              <span className="hidden text-xs text-[#7A756C] sm:inline">
+                {prefs.agentsOpen ? "Klik judul untuk melipat" : "Dilipat • Klik judul untuk membuka"}
+              </span>
+            </div>
           </div>
 
           {prefs.agentsOpen && (
@@ -276,20 +425,51 @@ export default function HomeView({
                 const lastMsg = agMsgs.length ? agMsgs[agMsgs.length - 1] : null;
                 const hasAlert = alerts.some((a) => a.agent === ag.name);
                 const tel = extractAgentTelemetry(messages, ag.name);
+                const liveUsage = usageMap[ag.name] || null;
+                const isScraping = Boolean(scrapingRoles[ag.name]);
+                const isFlashed = Boolean(flashSuccess[ag.name]);
+                const errObj = scrapeErrors[ag.name] || null;
                 const avatarSrc = ROLE_AVATARS[ag.name];
 
-                const usedPct = Number.isFinite(tel.usedPct) ? tel.usedPct : 0;
-                const leftPct = Number.isFinite(tel.leftPct) ? tel.leftPct : null;
-                // Token bar: assume 31B free grant baseline if numericB <= 31, else 100%
-                const tokenFillPct =
-                  Number.isFinite(tel.tokenNumericB) && tel.tokenNumericB > 0
-                    ? Math.max(4, Math.min(100, Math.round((tel.tokenNumericB / 31) * 100)))
+                const hasLive = liveUsage && liveUsage.weekly_used_percent !== null && liveUsage.weekly_used_percent !== undefined;
+                const usedPct = hasLive
+                  ? Number(liveUsage.weekly_used_percent)
+                  : Number.isFinite(tel.usedPct)
+                    ? tel.usedPct
                     : 0;
+                const hasUsedPct = hasLive || tel.usedPct !== null;
+                const leftPct = hasLive
+                  ? Number(liveUsage.weekly_remaining_percent ?? Math.max(0, 100 - usedPct))
+                  : Number.isFinite(tel.leftPct)
+                    ? tel.leftPct
+                    : null;
+                const resetNoteDisplay = hasLive
+                  ? liveUsage.weekly_reset_short || liveUsage.weekly_reset_raw || tel.resetNote
+                  : tel.resetNote;
+                const tokenLeftDisplay = hasLive
+                  ? liveUsage.additional_tokens_left || "Belum terpakai"
+                  : tel.tokenLeftLabel;
+                const tokenNumericParsed = (() => {
+                  const m = String(tokenLeftDisplay || "").match(/(\d+(?:[.,]\d+)?)\s*B/i);
+                  return m ? parseFloat(m[1].replace(",", ".")) : tel.tokenNumericB;
+                })();
+                const tokenFillPct =
+                  Number.isFinite(tokenNumericParsed) && tokenNumericParsed > 0
+                    ? Math.max(4, Math.min(100, Math.round((tokenNumericParsed / 31) * 100)))
+                    : 0;
+                const scrapedTimeLabel =
+                  hasLive && liveUsage.scraped_at
+                    ? `Settings • ${formatTimeWIB(liveUsage.scraped_at)} WIB`
+                    : "";
 
                 return (
                   <article
                     key={ag.name}
-                    className="flex flex-col justify-between rounded-2xl border border-[#E4E1DA] bg-white p-5 transition-colors hover:border-[#CFCBC2]"
+                    className={`flex flex-col justify-between rounded-2xl border bg-white p-5 transition-all duration-300 ${
+                      isFlashed
+                        ? "border-[#1E6B52] ring-2 ring-[#1E6B52]/25"
+                        : "border-[#E4E1DA] hover:border-[#CFCBC2]"
+                    }`}
                   >
                     <div>
                       <div className="flex items-start gap-4">
@@ -304,25 +484,52 @@ export default function HomeView({
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h4 className="text-[17px] font-bold text-[#1A1917]">{ag.name}</h4>
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                                hasAlert
-                                  ? "bg-[#FEF3C7] text-[#78350F]"
-                                  : lastMsg
-                                    ? "bg-[#EDF5F1] text-[#1E6B52]"
-                                    : "bg-[#F1EFE9] text-[#5E5A53]"
-                              }`}
-                            >
-                              {hasAlert ? "Perlu Cek" : lastMsg ? "Siaga" : "Belum Aktif"}
-                            </span>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <h4 className="truncate text-[17px] font-bold text-[#1A1917]">{ag.name}</h4>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  hasAlert
+                                    ? "bg-[#FEF3C7] text-[#78350F]"
+                                    : lastMsg
+                                      ? "bg-[#EDF5F1] text-[#1E6B52]"
+                                      : "bg-[#F1EFE9] text-[#5E5A53]"
+                                }`}
+                              >
+                                {hasAlert ? "Perlu Cek" : lastMsg ? "Siaga" : "Belum Aktif"}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isScraping || scrapingAll}
+                                onClick={() => handleScrapeSingleRole(ag.name)}
+                                title={`Refresh limit ${ag.name} dari Settings Muse (0% token)`}
+                                aria-label={`Refresh limit ${ag.name}`}
+                                className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors disabled:opacity-60 ${
+                                  isFlashed
+                                    ? "border-[#1E6B52] bg-[#EDF5F1] text-[#1E6B52]"
+                                    : "border-[#E4E1DA] bg-[#FAF9F6] text-[#5E5A53] hover:border-[#1E6B52] hover:text-[#1E6B52]"
+                                }`}
+                              >
+                                {isFlashed ? (
+                                  <Check className="h-3.5 w-3.5" />
+                                ) : (
+                                  <RefreshCw className={`h-3.5 w-3.5 ${isScraping ? "animate-spin text-[#1E6B52]" : ""}`} />
+                                )}
+                              </button>
+                            </div>
                           </div>
 
                           <p className="text-xs font-semibold text-[#1E6B52]">{ag.division}</p>
-                          <span className="mt-1 inline-block rounded bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-medium text-[#5E5A53]">
-                            Fokus: {ag.specialty}
-                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-block rounded bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-medium text-[#5E5A53]">
+                              Fokus: {ag.specialty}
+                            </span>
+                            {isScraping && (
+                              <span className="inline-block animate-pulse rounded bg-[#EDF5F1] px-2 py-0.5 text-[10px] font-semibold text-[#1E6B52]">
+                                Memindai...
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -334,62 +541,101 @@ export default function HomeView({
                         <div>
                           <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-[#1A1917]">Limit Mingguan</span>
-                            {tel.usedPct !== null ? (
-                              <span className="font-mono text-[11px] font-semibold text-[#1A1917]">
+                            {hasUsedPct ? (
+                              <span
+                                className={`font-mono text-[11px] font-semibold text-[#1A1917] ${
+                                  isScraping ? "animate-pulse opacity-60" : ""
+                                }`}
+                              >
                                 {usedPct}% terpakai • Sisa {leftPct}%
                               </span>
                             ) : (
                               <span className="font-mono text-[11px] text-[#7A756C]">
-                                Belum dilaporkan (-)
+                                Belum dipindai (-)
                               </span>
                             )}
                           </div>
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                          <div
+                            className={`h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA] ${
+                              isScraping ? "animate-pulse" : ""
+                            }`}
+                          >
                             <div
-                              style={{ width: `${tel.usedPct !== null ? Math.max(usedPct, 2) : 0}%` }}
-                              className={`bar-animate-in h-full rounded-full transition-all duration-700 ease-out ${
+                              style={{ width: `${hasUsedPct ? Math.max(usedPct, 2) : 0}%` }}
+                              className={`h-full rounded-full transition-all duration-500 ease-out ${
                                 usedPct >= 80
                                   ? "bg-[#D97706]"
                                   : "bg-[#1E6B52]"
                               }`}
                             />
                           </div>
-                          <p
-                            title={tel.resetNote ? `Jadwal reset: ${tel.resetNote}` : ""}
-                            className="mt-1 min-h-[15px] truncate font-mono text-[10px] text-[#7A756C]"
-                          >
-                            {tel.resetNote ? `Jadwal reset: ${tel.resetNote}` : "\u00A0"}
-                          </p>
+                          <div className="mt-1 flex items-center justify-between gap-2">
+                            <p
+                              title={resetNoteDisplay ? `Jadwal reset: ${resetNoteDisplay}` : ""}
+                              className="min-h-[15px] truncate font-mono text-[10px] text-[#7A756C]"
+                            >
+                              {resetNoteDisplay ? `Jadwal reset: ${resetNoteDisplay}` : "\u00A0"}
+                            </p>
+                            {scrapedTimeLabel && (
+                              <span className="shrink-0 font-mono text-[10px] font-medium text-[#1E6B52]">
+                                {scrapedTimeLabel}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {/* Billion Token Balance Bar */}
                         <div className="border-t border-[#E4E1DA] pt-2.5">
                           <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-[#1A1917]">Cadangan Token</span>
-                            <span className="font-mono text-[11px] font-semibold text-[#1E6B52]">
-                              {tel.tokenLeftLabel === "Belum terpakai"
+                            <span
+                              className={`font-mono text-[11px] font-semibold text-[#1E6B52] ${
+                                isScraping ? "animate-pulse opacity-60" : ""
+                              }`}
+                            >
+                              {tokenLeftDisplay === "Belum terpakai"
                                 ? "Belum terpakai"
-                                : tel.tokenLeftLabel !== "-"
-                                  ? `Tersisa ${tel.tokenLeftLabel}`
+                                : tokenLeftDisplay !== "-"
+                                  ? `Tersisa ${tokenLeftDisplay}`
                                   : "-"}
                             </span>
                           </div>
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                          <div
+                            className={`h-2 w-full overflow-hidden rounded-full bg-[#E4E1DA] ${
+                              isScraping ? "animate-pulse" : ""
+                            }`}
+                          >
                             <div
                               style={{
                                 width:
-                                  tel.tokenLeftLabel === "Belum terpakai"
+                                  tokenLeftDisplay === "Belum terpakai"
                                     ? "100%"
-                                    : `${tel.tokenLeftLabel !== "-" ? Math.max(tokenFillPct, 100) : 0}%`,
+                                    : `${tokenLeftDisplay !== "-" ? Math.max(tokenFillPct, 100) : 0}%`,
                               }}
-                              className={`bar-animate-in h-full rounded-full transition-all duration-700 ease-out ${
-                                tel.tokenLeftLabel === "Belum terpakai"
+                              className={`h-full rounded-full transition-all duration-500 ease-out ${
+                                tokenLeftDisplay === "Belum terpakai"
                                   ? "bg-[#D1CEC7]"
                                   : "bg-[#2B7A5E]"
                               }`}
                             />
                           </div>
                         </div>
+
+                        {errObj && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FCA5A5] bg-[#FEE2E2] px-2.5 py-1.5 text-[11px] font-medium text-[#991B1B]">
+                            <span className="min-w-0 flex-1">{errObj.message}</span>
+                            {errObj.needsLogin && (
+                              <button
+                                type="button"
+                                onClick={() => controlWorkerBrowser(MUSE_WATCHER_URL, "show-browser", ag.name)}
+                                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded bg-[#991B1B] px-2 py-1 text-[10px] font-bold text-white hover:bg-[#7F1D1D]"
+                              >
+                                <Monitor className="h-3 w-3" />
+                                <span>Buka Chrome</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Installed Skills (max 4 default + interactive +N lainnya) */}

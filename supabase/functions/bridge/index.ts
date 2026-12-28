@@ -431,6 +431,62 @@ Deno.serve(async (req) => {
     });
   }
 
+  // 1b) Route Snapshot Limit Akun Muse (public.app_settings, key = muse_usage_snapshot)
+  if (req.method === "GET" && path.endsWith("/usage-snapshot")) {
+    const { data: row } = await supabase
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", "muse_usage_snapshot")
+      .maybeSingle();
+    const val = (row?.value && typeof row.value === "object")
+      ? (row.value as Record<string, unknown>)
+      : {};
+    return json({
+      ok: true,
+      agents: val,
+      updated_at: row?.updated_at ?? null,
+    });
+  }
+
+  if (req.method === "POST" && path.endsWith("/usage-snapshot")) {
+    const body = await req.json().catch(() => ({}));
+    const { data: existing } = await supabase
+      .from("app_settings")
+      .select("value")
+      .eq("key", "muse_usage_snapshot")
+      .maybeSingle();
+    const merged: Record<string, unknown> =
+      existing?.value && typeof existing.value === "object"
+        ? { ...(existing.value as Record<string, unknown>) }
+        : {};
+
+    if (body.agents && typeof body.agents === "object") {
+      for (const [k, v] of Object.entries(body.agents as Record<string, unknown>)) {
+        if (k && v && typeof v === "object") {
+          merged[k] = v;
+        }
+      }
+    } else if (typeof body.role === "string" && body.role.trim() && body.data && typeof body.data === "object") {
+      merged[body.role.trim()] = body.data;
+    } else {
+      return json({ ok: false, error: "Payload wajib berisi { role, data } atau { agents: {...} }." }, 400);
+    }
+
+    const nowIso = new Date().toISOString();
+    const { error: upErr } = await supabase.from("app_settings").upsert(
+      {
+        key: "muse_usage_snapshot",
+        value: merged,
+        updated_at: nowIso,
+      },
+      { onConflict: "key" },
+    );
+    if (upErr) {
+      return json({ ok: false, error: upErr.message }, 500);
+    }
+    return json({ ok: true, agents: merged, updated_at: nowIso });
+  }
+
   // 1b) Route Bank Memori Referensi Visual Viral (public.viral_prompt_references)
   if (req.method === "GET" && path.endsWith("/references")) {
     const catParam = (urlObj.searchParams.get("category") ?? "").trim().toLowerCase();

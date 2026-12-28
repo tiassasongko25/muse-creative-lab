@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-28 22:25 WIB
+- **Terakhir diperbarui:** 2026-12-28 22:55 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -68,6 +68,10 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
 
 ### 2026-12-28
+- **Refresh Limit Akun Muse 0% Token via Modal Settings (`muse_wake_watcher.py`, `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/components/HomeView.jsx`, `src/components/ChatView.jsx`):**
+  - `muse_wake_watcher.py` (`:8767`): Tambah `POST /scrape-usage` (`Manager|RnD|Eksekusi|QA|semua`, paralel `asyncio.gather` + lock per-role) dan `GET /usage-cache` (`logs/muse_usage_cache.json`). Membuka modal `Settings -> General` di Chrome headless profil Muse (CDP `9224-9227`), mengekstrak `weekly_used_percent`, `weekly_remaining_percent`, `weekly_reset_short`, dan `additional_tokens_left` tanpa memakai token LLM, lalu sync non-blocking ke cloud.
+  - `supabase/functions/bridge/index.ts` (deployed): Tambah `GET/POST /bridge/usage-snapshot` di `public.app_settings` (key `muse_usage_snapshot`) dengan merge per-role.
+  - `src/lib/bridge.js`, `src/components/HomeView.jsx`, & `src/components/ChatView.jsx`: Tambah ikon tombol **Refresh** di pojok kanan atas tiap kartu agen + **Refresh Semua** dengan animasi `animate-spin`/`animate-pulse`, highlight hijau sukses, timestamp `Settings • HH.MM WIB`, pintasan **Buka Chrome** saat `needs_login`, serta menghapus tombol cepat **Cek Limit & Skill** dari `#general`.
 - **Fix Production Terpadu: `/select-product-image`, Preview Drive Nyata, Auto-Sync Produk, TikTok Auto-Chain `automotive`, & Guard Regresi Approval 2 (`flow_studio_scrapling.py`, `shopee_scout_scrapling.py`, `tiktok_scout_scrapling.py`, `bridge/index.ts`, `bridge.js`, `MessageBubble.jsx`):**
   - `flow_studio_scrapling.py`: Fix `NameError` pada `POST /select-product-image` (pakai `httpx`/fallback `Request`/`urlopen` + strip `@resize_w\d+_nl\.\w+` & `_tn` + validasi PIL + tulis `.product_image_locked_by_owner` + hapus `01_product_set.png` lama + kembalikan `width`, `height`, `bytes`, `saved_at`), tambah `GET /project-product-image?task_id=...`, dan tambah `_sync_selected_product_raw_image()` di awal `/render-pipeline`.
   - `src/lib/bridge.js` & `src/components/MessageBubble.jsx`: Tambah `getProjectProductImageUrl()`, batasi `ProductPhotoPicker` khusus pada **Approval 1: Izin Render** `affiliate`, isolasi galeri HANYA untuk produk terpilih + strip `@resize_w24_nl.webp`, tampilkan pratinjau live **Aktif di Drive**, dan hanya pindahkan badge `Aktif` + tampilkan dimensi/KB setelah HTTP 200 `{ ok: true }`.

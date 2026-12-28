@@ -467,18 +467,6 @@ export default function ChatView({
     setScoutMode("asset");
   }
 
-  async function handleQuickCheckTelemetry() {
-    setSending(true);
-    setSendFeedback("Meminta laporan limit & skill ke seluruh agen...");
-    const res = await onSendMessage(
-      "semua",
-      "[OBROLAN] Halo tim, tolong laporan singkat limit mingguan (% terpakai), sisa cadangan token dalam satuan B (mis. 30B atau 31B), jadwal reset ringkas (contoh: 26 Des, 10:15 WIB), dan tulis daftar nama skill aktif dipisah koma saja tanpa catatan kurung atau tanggal ya.",
-      null
-    );
-    setSending(false);
-    setSendFeedback(res.ok ? `Permintaan cek limit & skill terkirim (#${res.id}).` : res.error);
-  }
-
   async function handleQuickRenderAnimation() {
     if (!projectObj) return;
     const latestDraft = [...(projectObj.messages || [])]
@@ -864,15 +852,6 @@ export default function ChatView({
                 >
                   <Flame className="h-3 w-3 text-[#D97706]" />
                   <span>Scout TikTok</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={sending}
-                  onClick={handleQuickCheckTelemetry}
-                  className="inline-flex items-center gap-1 rounded border border-[#E4E1DA] bg-[#F7F6F2] px-2 py-0.5 text-[11px] font-semibold text-[#33312D] hover:bg-[#ECE9E2]"
-                >
-                  <Activity className="h-3 w-3 text-[#1E6B52]" />
-                  <span>Cek Limit &amp; Skill</span>
                 </button>
               </>
             )}

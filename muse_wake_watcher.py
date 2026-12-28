@@ -118,6 +118,362 @@ WAKE_PROMPT_NATURAL = (
     "Halo, ada pesan baru untukmu di bridge. "
     "Tolong jalankan cek bridge sekarang dan proses sesuai tugasmu ya."
 )
+
+USAGE_CACHE_FILE = Path(__file__).resolve().parent / "logs" / "muse_usage_cache.json"
+USAGE_CACHE_LOCK = threading.Lock()
+
+
+def _load_usage_cache() -> dict[str, Any]:
+    with USAGE_CACHE_LOCK:
+        try:
+            if USAGE_CACHE_FILE.exists():
+                data = json.loads(USAGE_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {"agents": {}, "updated_at": ""}
+
+
+def _save_usage_cache(role: str, entry: dict[str, Any]) -> dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with USAGE_CACHE_LOCK:
+        cur: dict[str, Any] = {"agents": {}, "updated_at": now_iso}
+        try:
+            if USAGE_CACHE_FILE.exists():
+                loaded = json.loads(USAGE_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cur = loaded
+        except Exception:
+            pass
+        agents_map = cur.get("agents") if isinstance(cur.get("agents"), dict) else {}
+        agents_map[role] = entry
+        cur["agents"] = agents_map
+        cur["updated_at"] = now_iso
+        try:
+            USAGE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            USAGE_CACHE_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as exc:
+            emit_log(f"Gagal simpan muse_usage_cache.json: {exc}", role=role, level="warn")
+        return cur
+
+
+def _sync_usage_to_bridge_bg(role: str, entry: dict[str, Any]) -> None:
+    """Sinkronisasi non-blocking hasil scrape limit ke Supabase POST /bridge/usage-snapshot."""
+    key = str(CONFIG.get("supabase_key") or "").strip()
+    if not key:
+        return
+    url = f"{CONFIG['supabase_url']}{CONFIG['bridge_function'].rstrip('/')}/usage-snapshot"
+    payload = json.dumps({"role": role, "data": entry}, ensure_ascii=False).encode("utf-8")
+
+    def _worker():
+        try:
+            req = Request(
+                url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": key,
+                    "Authorization": f"Bearer {key}",
+                },
+                method="POST",
+            )
+            with urlopen(req, timeout=12) as resp:
+                resp.read()
+        except Exception as exc:
+            emit_log(f"Sync cloud usage-snapshot {role} tertunda ({exc}).", role=role, level="warn")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+async def scrape_agent_usage(role: str) -> dict[str, Any]:
+    """Buka modal Settings -> General di Chrome headless profil Muse & ekstrak limit mingguan + token tambahan (0% token LLM)."""
+    if role not in AGENT_STATE:
+        return {"ok": False, "role": role, "error": f"Role tidak dikenal: {role}"}
+
+    if role not in AGENT_LOCKS:
+        AGENT_LOCKS[role] = asyncio.Lock()
+
+    async with AGENT_LOCKS[role]:
+        st = AGENT_STATE[role]
+        prev_status = st["status"]
+        port = int(st["cdp_port"])
+        is_cold_start = (prev_status == "idle") or (not is_port_open("127.0.0.1", port))
+        use_headless = False if prev_status == "visible_manual" else CONFIG["headless_default"]
+        emit_log(
+            f"Memindai limit Settings -> General untuk {role} ({'cold-start' if is_cold_start else 'warm'})...",
+            role=role,
+        )
+
+        try:
+            cdp_url = launch_agent_chrome(role, headless=use_headless)
+            result_data: dict[str, Any] | None = None
+            needs_login = False
+            fail_reason = ""
+
+            async with AsyncRemoteSession(cdp_url=cdp_url, new_context=False) as session:
+                async def scrape_action(page):
+                    nonlocal result_data, needs_login, fail_reason
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(1800 if is_cold_start else 900)
+
+                    cur_url = (page.url or "").lower()
+                    if any(k in cur_url for k in ("accounts.google.com", "/login", "/signin", "auth.")):
+                        needs_login = True
+                        return
+
+                    # Cek apakah modal Settings sudah terbuka
+                    dlg_sel = '[data-hatch-settings-dialog="true"], [data-slot="dialog-surface"]'
+                    dlg = page.locator(dlg_sel).first
+                    modal_open = False
+                    try:
+                        modal_open = await dlg.count() > 0 and await dlg.is_visible()
+                    except Exception:
+                        modal_open = False
+
+                    if not modal_open:
+                        # Cek cepat halaman login di body
+                        try:
+                            body_low = (await page.inner_text("body") or "").lower()
+                            if ("sign in" in body_low or "log in" in body_low) and await page.locator("nav, aside, button").count() < 5:
+                                needs_login = True
+                                return
+                        except Exception:
+                            pass
+
+                        # Strategi 1a: Cari tombol Settings langsung di sidebar kiri
+                        opened_via_click = False
+                        try:
+                            direct_set = page.locator(
+                                'button:has-text("Settings"):visible, [role="button"]:has-text("Settings"):visible, a:has-text("Settings"):visible'
+                            ).first
+                            if await direct_set.count() > 0 and await direct_set.is_visible():
+                                await direct_set.click(timeout=3000)
+                                await page.wait_for_timeout(700)
+                                opened_via_click = await dlg.count() > 0 and await dlg.is_visible()
+                        except Exception:
+                            pass
+
+                        # Strategi 1b: Klik tombol menu paling bawah di rail kiri (ikon dua garis '='), lalu klik 'Settings'
+                        if not opened_via_click:
+                            try:
+                                clicked_rail = await page.evaluate(
+                                    """() => {
+                                        const vh = window.innerHeight || 800;
+                                        const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
+                                            .filter(el => {
+                                                const r = el.getBoundingClientRect();
+                                                return r.width >= 16 && r.height >= 16 && r.left < 110 && r.top > vh * 0.55;
+                                            })
+                                            .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+                                        if (btns.length > 0) {
+                                            btns[0].click();
+                                            return true;
+                                        }
+                                        return false;
+                                    }"""
+                                )
+                                if clicked_rail:
+                                    await page.wait_for_timeout(600)
+                                    set_item = page.locator(
+                                        '[role="menuitem"]:has-text("Settings"):visible, button:has-text("Settings"):visible, [role="option"]:has-text("Settings"):visible'
+                                    ).first
+                                    if await set_item.count() > 0 and await set_item.is_visible():
+                                        await set_item.click(timeout=3000)
+                                        await page.wait_for_timeout(600)
+                            except Exception:
+                                pass
+
+                        # Tunggu modal muncul (maks 3.5s dulu sebelum fallback shortcut)
+                        deadline_1 = time.time() + 3.5
+                        while time.time() < deadline_1:
+                            if await dlg.count() > 0 and await dlg.is_visible():
+                                modal_open = True
+                                break
+                            await page.wait_for_timeout(300)
+
+                        # Strategi 2 (fallback): Shortcut keyboard Control+,
+                        if not modal_open:
+                            try:
+                                await page.keyboard.press("Control+,")
+                                deadline_2 = time.time() + 3.0
+                                while time.time() < deadline_2:
+                                    if await dlg.count() > 0 and await dlg.is_visible():
+                                        modal_open = True
+                                        break
+                                    await page.wait_for_timeout(300)
+                            except Exception:
+                                pass
+
+                    if not modal_open:
+                        # Audit daftar tombol di rail kiri untuk diagnosa
+                        try:
+                            rail_btns = await page.evaluate(
+                                """() => Array.from(document.querySelectorAll('button, [role="button"]'))
+                                    .map(el => {
+                                        const r = el.getBoundingClientRect();
+                                        return {
+                                            text: (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 30),
+                                            aria: (el.getAttribute('aria-label') || '').slice(0, 40),
+                                            x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height)
+                                        };
+                                    })
+                                    .filter(b => b.w > 0 && b.h > 0 && b.x < 160)
+                                    .slice(0, 18)"""
+                            )
+                            emit_log(f"Modal Settings {role} gagal dibuka. Rail buttons: {json.dumps(rail_btns, ensure_ascii=False)}", role=role, level="warn")
+                        except Exception:
+                            pass
+                        fail_reason = "Modal Settings tidak berhasil dibuka."
+                        return
+
+                    # Pastikan tab General aktif
+                    try:
+                        gen_btn = dlg.locator('button:has-text("General")').first
+                        if await gen_btn.count() > 0:
+                            is_active = await gen_btn.get_attribute("data-active")
+                            if is_active == "false":
+                                await gen_btn.click(timeout=3000)
+                                await page.wait_for_timeout(500)
+                    except Exception:
+                        pass
+
+                    # Tunggu progressbar muncul di dalam modal (maks 8 detik)
+                    pb_loc = dlg.locator('div[role="progressbar"]')
+                    pb_deadline = time.time() + 8.0
+                    while time.time() < pb_deadline:
+                        if await pb_loc.count() > 0:
+                            break
+                        await page.wait_for_timeout(350)
+
+                    if await pb_loc.count() == 0:
+                        fail_reason = "Progressbar limit tidak muncul di modal Settings -> General."
+                    else:
+                        extracted = await page.evaluate(
+                            """() => {
+                                const dlg = document.querySelector('[data-hatch-settings-dialog="true"], [data-slot="dialog-surface"]');
+                                if (!dlg) return null;
+                                const bars = Array.from(dlg.querySelectorAll('div[role="progressbar"]'));
+                                const out = {
+                                    plan_name: '',
+                                    weekly_used_percent: null,
+                                    weekly_remaining_percent: null,
+                                    weekly_reset_raw: '',
+                                    weekly_reset_short: '',
+                                    additional_used_percent: null,
+                                    additional_raw: '',
+                                    additional_tokens_left: 'Belum terpakai',
+                                };
+
+                                for (const bar of bars) {
+                                    const aria = (bar.getAttribute('aria-label') || '').trim();
+                                    const valNowRaw = bar.getAttribute('aria-valuenow');
+                                    const valNow = valNowRaw !== null && valNowRaw !== '' ? parseInt(valNowRaw, 10) : null;
+
+                                    let row = bar.closest('.py-3');
+                                    if (!row) {
+                                        let cur = bar.parentElement;
+                                        for (let i = 0; i < 5 && cur && cur !== dlg; i++) {
+                                            if (cur.querySelectorAll('span[data-slot="text"]').length >= 2) {
+                                                row = cur;
+                                                break;
+                                            }
+                                            cur = cur.parentElement;
+                                        }
+                                    }
+                                    const textNodes = row ? Array.from(row.querySelectorAll('span[data-slot="text"]')) : [];
+                                    const texts = textNodes.map(n => (n.innerText || n.textContent || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+                                    const rowText = (row ? (row.innerText || '') : '').replace(/\\s+/g, ' ').trim();
+
+                                    const isAdditional = /additional\\s+tokens/i.test(aria) || texts.some(t => /additional\\s+tokens/i.test(t));
+                                    if (isAdditional) {
+                                        let pct = Number.isFinite(valNow) ? valNow : null;
+                                        const pctMatch = rowText.match(/(\\d+)%\\s*used/i);
+                                        if (pct === null && pctMatch) pct = parseInt(pctMatch[1], 10);
+                                        out.additional_used_percent = pct !== null ? Math.max(0, Math.min(100, pct)) : 0;
+                                        const rawLine = texts.find(t => /%\\s*used/i.test(t)) || rowText;
+                                        out.additional_raw = rawLine;
+                                        const tokMatch = rawLine.match(/\\(([^)]*?)\\)/i);
+                                        const inside = tokMatch ? tokMatch[1] : rawLine;
+                                        const nomMatch = inside.match(/(\\d+(?:[.,]\\d+)?\\s*[BMK])\\b/i);
+                                        if (nomMatch) {
+                                            out.additional_tokens_left = nomMatch[1].replace(/\\s+/g, '').toUpperCase();
+                                        }
+                                    } else {
+                                        out.plan_name = aria || (texts[0] || 'Muse Plan');
+                                        let pct = Number.isFinite(valNow) ? valNow : null;
+                                        const pctMatch = rowText.match(/(\\d+)%\\s*used/i);
+                                        if (pct === null && pctMatch) pct = parseInt(pctMatch[1], 10);
+                                        if (pct !== null) {
+                                            const clamped = Math.max(0, Math.min(100, pct));
+                                            out.weekly_used_percent = clamped;
+                                            out.weekly_remaining_percent = Math.max(0, 100 - clamped);
+                                        }
+                                        const resetLine = texts.find(t => /resets/i.test(t)) || '';
+                                        out.weekly_reset_raw = resetLine;
+                                        out.weekly_reset_short = resetLine
+                                            .replace(/^weekly\\s+limit\\s+resets\\s+on\\s+/i, '')
+                                            .replace(/^resets\\s+on\\s+/i, '')
+                                            .replace(/^resets\\s+/i, '')
+                                            .trim();
+                                    }
+                                }
+                                return out;
+                            }"""
+                        )
+                        if isinstance(extracted, dict) and extracted.get("weekly_used_percent") is not None:
+                            result_data = extracted
+                        else:
+                            fail_reason = "Data limit mingguan tidak terbaca dari modal Settings."
+
+                    # Tutup modal agar layar chat kembali bersih
+                    try:
+                        close_btn = dlg.locator('button[aria-label="Close"]').first
+                        if await close_btn.count() > 0 and await close_btn.is_visible():
+                            await close_btn.click(timeout=2000)
+                        else:
+                            await page.keyboard.press("Escape")
+                    except Exception:
+                        try:
+                            await page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+
+                await session.fetch(CONFIG["muse_url"], page_action=scrape_action, network_idle=False)
+
+            st["last_activity_ts"] = time.time()
+            if needs_login:
+                st["status"] = "needs_login"
+                st["last_error"] = "Akun Muse perlu login ulang"
+                return {"ok": False, "role": role, "status": "needs_login", "error": "Akun Muse perlu login ulang"}
+
+            st["status"] = "visible_manual" if prev_status == "visible_manual" else "warm_headless"
+            if not result_data:
+                st["last_error"] = fail_reason or "Gagal scrape modal Settings"
+                return {"ok": False, "role": role, "error": st["last_error"]}
+
+            entry = {
+                **result_data,
+                "role": role,
+                "source": "settings_modal",
+                "scraped_at": datetime.now(timezone.utc).isoformat(),
+            }
+            _save_usage_cache(role, entry)
+            _sync_usage_to_bridge_bg(role, entry)
+            emit_log(
+                f"Usage {role} tersinkron ({entry.get('plan_name')}): {entry.get('weekly_used_percent')}% terpakai, "
+                f"reset {entry.get('weekly_reset_short') or '-'}, cadangan {entry.get('additional_tokens_left')}.",
+                role=role,
+                level="info",
+            )
+            return {"ok": True, "role": role, "data": entry}
+        except Exception as exc:
+            st["last_error"] = str(exc)
+            emit_log(f"Error scrape usage {role}: {exc}", role=role, level="error")
+            return {"ok": False, "role": role, "error": str(exc)}
 WAKE_DEBOUNCE_SEC = float(os.getenv("MUSE_WAKE_DEBOUNCE_SEC", "4"))
 WAKE_COOLDOWN_SEC = float(os.getenv("MUSE_WAKE_COOLDOWN_SEC", "25"))
 
@@ -1121,6 +1477,8 @@ async def run_daemon() -> None:
                         "agents": agents_summary,
                     },
                 )
+            elif route == "/usage-cache":
+                self._send_json(200, {"ok": True, **_load_usage_cache()})
             elif route == "/logs":
                 with LOG_LOCK:
                     items = list(LOG_BUFFER)[-100:]
@@ -1195,7 +1553,41 @@ async def run_daemon() -> None:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
-            if route == "/wake":
+            if route == "/scrape-usage":
+                raw_role = str(body.get("role") or "semua").strip()
+                if raw_role.lower() == "semua":
+                    targets = list(ROLES_ORDER)
+                else:
+                    matched = ROLE_ALIASES.get(raw_role.lower())
+                    if not matched:
+                        self._send_json(400, {"ok": False, "error": "role harus Manager|RnD|Eksekusi|QA|semua"})
+                        return
+                    targets = [matched]
+
+                async def _run_scrape():
+                    if len(targets) == 1:
+                        return await scrape_agent_usage(targets[0])
+                    results_list = await asyncio.gather(*(scrape_agent_usage(r) for r in targets), return_exceptions=True)
+                    agents_out: dict[str, Any] = {}
+                    ok_any = False
+                    for r_name, r_val in zip(targets, results_list):
+                        if isinstance(r_val, Exception):
+                            agents_out[r_name] = {"ok": False, "role": r_name, "error": str(r_val)}
+                        else:
+                            agents_out[r_name] = r_val
+                            if isinstance(r_val, dict) and r_val.get("ok"):
+                                ok_any = True
+                    return {"ok": ok_any, "role": "semua", "results": agents_out, "cache": _load_usage_cache()}
+
+                fut = asyncio.run_coroutine_threadsafe(_run_scrape(), main_loop)
+                try:
+                    timeout_sec = 38 if len(targets) > 1 else 24
+                    res_scrape = fut.result(timeout=timeout_sec)
+                    self._send_json(200 if res_scrape.get("ok") else 400, res_scrape)
+                except Exception as exc_sc:
+                    self._send_json(500, {"ok": False, "error": f"Timeout/error scrape usage: {exc_sc}"})
+
+            elif route == "/wake":
                 raw_role = str(body.get("role") or "semua").strip()
                 if raw_role.lower() == "semua":
                     targets = list(ROLES_ORDER)
