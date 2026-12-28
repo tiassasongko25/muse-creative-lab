@@ -1774,7 +1774,7 @@ def extract_prompts_from_draft(raw_draft: str, project_type: str = "affiliate") 
 
     vo_segments: list[str] = []
     vo_scene_matches = re.findall(
-        r"(?:^|\n)\s*(?:[-*|]\s*)?(?:\*\*)?VO\s+SCENE\s*([1-4])[^\n:]*:\s*(.+)",
+        r"(?:^|\n)\s*(?:[-*|]\s*)?(?:\*\*)?VO\s+SCENE\s*([1-4])(?:\s*(?:\([^)]*\)|\[[^\]]*\]))?[^\n:]*:\s*(.+)",
         text,
         flags=re.IGNORECASE,
     )
