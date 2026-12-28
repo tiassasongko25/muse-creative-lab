@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-27 23:59 WIB
+- **Terakhir diperbarui:** 2026-12-28 21:12 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -44,10 +44,9 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 1. **Shopee Scout (`shopee_scout_scrapling.py`, `:8765` | Chrome `C:\ShopeeScout` CDP `:9222`):**
    - Hidden Native Chrome (Zero-Taskbar Win32), progressive scroll `/discover` (merge API + DOM harga/terjual/rating/stok), antrean aman `[QA_APPROVED_PRODUCTS]`, deduplikasi `[CEK-SHOPEE]` cooldown 300 detik.
    - **Filter Foto Produk Bersih 3 Lapis + Split/Wajah:** Isolasi PDP (`item.images` + `tier_variations`, `docY < 1050`), hard-reject `< 350px` & rasio infografis (`< 0.72` / `> 1.38`), skor CV/PIL (`collage_grid -50`, `split_two_panel -45`, `contains_human_face -35`, `heavy_text_infographic -60`, `white_promo_layout -25`), simpan foto terbaik ke `00_product_raw.jpg` dan cadangan #2 ke `00_product_2_raw.jpg`.
-2. **Flow Studio (`flow_studio_scrapling.py`, `:8766` | Chrome `C:\FlowStudio` CDP `:9223`):**
-   - Patchright CDP stealth + Hidden Native Chrome + Self-Healing DOM (`auto_heal_find_and_click`, `logs/flow_healed_selectors.json`) + `Smart Resume [SKIP]`.
-   - **Hardened Gemini Web (2-Phase Timer):** Mouse park `(120, 120)`, toolbar `Aspect ratio: 9:16`, Fase 1 `STUCK_SPINNER` 65 detik (tanpa false-positive 3 titik biru), Fase 2 `NANO_BANANA_STALL` budget 160 detik (hard-cap 230 detik), eskalasi retry ke `/u/0/app` + tukar foto cadangan + Smart Pause 120 detik (Clean CDP Detach), cooldown `7-10` detik antar gambar, dan **Fail-Safe Hard-Stop** ketat pada `01_product_set`, `02_storyboard`, `03_first_frame`.
-   - **Google Flow (Veo) & Kontrol Tahap:** Dukungan mode `ONE-SHOT` (8d) & `EXTEND` (15d), auto-approve kredit maks 1x/klip, audit frame adaptif `05_video_audit_frames.png` via `cv2`, upload Supabase Storage, `diagnostics` di `debug_ui_tree.json`, `self_heal_stats` di `/health`, serta endpoint `POST /retry-stage`, `POST /select-product-image`, dan `POST /analyze-reference-frames`.
+2. **Flow Studio (`flow_studio_scrapling.py` + `gemini_http_engine.py`, `:8766` | Chrome `C:\FlowStudio` CDP `:9223`):**
+   - **Arsitektur Hybrid 2-Nyawa (Rp 0 API):** **Nyawa 1 (`gemini_http_engine.py`)** memakai `gemini-webapi` HTTP direct (`temporary=True`, JPEG ringan `<= 1280px`), penyimpanan cookie terisolasi `~/.muse-gemini-session/` terkunci `icacls` (auto-harvest full cookie set dari Chrome `:9223`), serta pre-flight daily quota check (cache 60d, fail-open, hard-stop `EXIT_CODE=4` bila `limit_reached`); **Nyawa 2 (Auto-Fallback)** memakai Patchright CDP stealth + Hidden Native Chrome + Self-Healing DOM + Hardened 2-Phase Timer (`STUCK_SPINNER` 65d, `NANO_BANANA_STALL` 160d/230d, `Aspect ratio: 9:16`, Smart Pause 120d).
+   - **Google Flow (Veo), Vision Hybrid & Kontrol Tahap:** Vision teks hybrid (`/analyze-reference-frames` & audit video) bebas artefak DOM, Google Flow `ONE-SHOT` (8d) & `EXTEND` (15d), auto-approve kredit maks 1x/klip, audit frame `05_video_audit_frames.png`, upload Supabase Storage, serta endpoint `GET /gemini-quota`, `POST /refresh-gemini-cookies`, `POST /retry-stage`, dan `POST /select-product-image`.
 3. **Muse Wake Watcher (`muse_wake_watcher.py`, `:8767` | Chrome CDP `:9224–:9227`):**
    - Supabase Realtime WebSocket (`websockets==17.4` di `.venv`) + fallback poll, Smart Context Wake + coalescing 25 detik per-role, Cold-Start Guard & verifikasi DOM nyata, serta `POST /restart-studio` (terproteksi `Origin` + cooldown 15 detik).
 4. **TikTok Scout (`tiktok_scout_scrapling.py`, `:8768` | Chrome `C:\TikTokScout` CDP `:9228`):**
@@ -67,6 +66,12 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 ## 5. Catatan Perubahan Terbaru (`>= 2026-12-26`)
 
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
+
+### 2026-12-28
+- **Arsitektur Hybrid 2-Nyawa untuk Flow Studio (`gemini_http_engine.py`, `flow_studio_scrapling.py`, `src/lib/bridge.js`, `src/components/MonitorView.jsx`, `.gitignore`):**
+  - Membuat modul mandiri `gemini_http_engine.py`: penyimpanan cookie aman di `~/.muse-gemini-session/` (`icacls` Windows, tanpa log nilai cookie), `harvest_cookies_from_flowstudio_cdp(:9223)` untuk full cookie set, `check_daily_quota()` (cache 60d, fail-open aman), `generate_image_http()` (temporary chat, JPEG ringan `<= 1280px`, validasi PIL + exit code `0-5`), dan `analyze_vision_http()`.
+  - Integrasi `GEMINI_IMAGE_DRIVER=hybrid` di `flow_studio_scrapling.py`: pre-flight gate (hard-stop cepat `quota_limit` bila `limit_reached`), `generate_image_asset_hybrid()` (Nyawa 1 HTTP + auto-harvest 1x bila `AUTH_EXPIRED` -> Nyawa 2 auto-fallback Patchright Browser), vision teks hybrid untuk `/analyze-reference-frames` & `audit_video_frames_on_gemini`, upgrade `/health` (`image_driver`, `http_engine_status`, `gemini_quota`), serta endpoint baru `GET /gemini-quota` dan `POST /refresh-gemini-cookies`.
+  - Menambahkan `refreshGeminiCookies()` & `fetchGeminiQuota()` di `bridge.js`, pil `HTTP Hybrid` / `Cookie Perlu Refresh` + progress bar **Kuota Gemini Harian** + tombol **Refresh Cookie** di kartu `:8766` `MonitorView.jsx`, serta pola proteksi cookie di `.gitignore`.
 
 ### 2026-12-27
 - **Kontrol Anti-Macet Webapp & Perampingan Dokumentasi (`bridge.js`, `MessageBubble.jsx`, `ChatView.jsx`, `MonitorView.jsx`, `STATUS-PROJECT.md`, `CHANGELOG-ARCHIVE.md`):**

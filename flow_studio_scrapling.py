@@ -77,6 +77,14 @@ GEMINI_NOTEBOOK_URL = os.getenv(
 )
 GEMINI_TARGET_MODEL = os.getenv("GEMINI_TARGET_MODEL", "Neon")
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "High")
+GEMINI_IMAGE_DRIVER = os.getenv("GEMINI_IMAGE_DRIVER", "hybrid").strip().lower()
+GEMINI_HTTP_MODEL = os.getenv("GEMINI_HTTP_MODEL", "gemini-carbon").strip()
+
+try:
+    import gemini_http_engine as ghttp  # type: ignore
+except Exception as _exc_ghttp:
+    ghttp = None  # type: ignore
+    print(f"[*] Modul gemini_http_engine tidak dimuat ({_exc_ghttp}); memakai mode browser_only.")
 
 CONFIG = {
     "supabase_url": (
@@ -4565,6 +4573,139 @@ async def generate_video_on_flow(
 
 
 # ==============================================================================
+# ==============================================================================
+# HYBRID 2-NYAWA DISPATCHER (NYAWA 1: HTTP ENGINE, NYAWA 2: PATCHRIGHT BROWSER)
+# ==============================================================================
+async def preflight_gemini_http_gate() -> dict[str, Any]:
+    """Pre-flight cookie harvest (bila perlu) & daily quota check sebelum tahap gambar."""
+    if GEMINI_IMAGE_DRIVER == "browser_only" or ghttp is None:
+        return {"ok": True, "skipped": True, "limit_reached": False, "quota": None}
+
+    if not ghttp.has_valid_cookie_set():
+        print("[*] [HTTP_ENGINE] Cookie sesi belum ada — memanen otomatis dari Chrome FlowStudio (:9223)...")
+        cdp_url = ensure_flow_chrome_running()
+        h_res = await ghttp.harvest_cookies_from_flowstudio_cdp(cdp_url)
+        if not h_res.get("ok"):
+            print(f"[*] [HTTP_ENGINE] Panen cookie awal gagal ({h_res.get('error')}); akan fallback ke browser bila perlu.")
+
+    quota = await ghttp.check_daily_quota(force_refresh=False)
+    if quota.get("status") == "auth_expired":
+        print("[*] [HTTP_ENGINE] Cookie kedaluwarsa saat pre-flight — memanen ulang 1x dari Chrome :9223...")
+        cdp_url = ensure_flow_chrome_running()
+        h_res = await ghttp.harvest_cookies_from_flowstudio_cdp(cdp_url)
+        if h_res.get("ok"):
+            quota = await ghttp.check_daily_quota(force_refresh=True)
+
+    if quota.get("status") == "limit_reached":
+        reset_at = quota.get("reset_at") or "-"
+        print(f"[!] [EXIT_CODE=4] [LIMIT_REACHED] Kuota gambar harian Gemini habis (reset: {reset_at})")
+        return {"ok": False, "limit_reached": True, "quota": quota}
+
+    pct_left = quota.get("pct_left")
+    if pct_left is not None and int(pct_left) <= 25:
+        print(
+            f"[!] [QUOTA-WARN] Sisa kuota gambar harian Gemini tinggal {pct_left}% "
+            f"({quota.get('credits_left')}/{quota.get('credits_total')}, reset: {quota.get('reset_at') or '-'})."
+        )
+    return {"ok": True, "limit_reached": False, "quota": quota}
+
+
+async def generate_image_asset_hybrid(
+    prompt_text: str,
+    out_path: Path,
+    label: str,
+    attach_files: list[Path] | None = None,
+    aspect_ratio: str = "9:16",
+    require_portrait_9_16: bool = False,
+    task_id: str | None = None,
+    fallback_url: str | None = None,
+    force_regenerate: bool = False,
+    notify_bridge_on_fail: bool = False,
+) -> tuple[bool, bool]:
+    """
+    Dispatcher Gambar Hybrid 2-Nyawa:
+    - Smart Resume [SKIP] bila file > 10 KB
+    - Nyawa 1: HTTP Engine (gemini-webapi) + auto-harvest 1x bila AUTH_EXPIRED + Hard-Stop bila LIMIT_REACHED
+    - Nyawa 2: Auto-Fallback Patchright Chrome (:9223) Hardened 2-Phase Timer
+    Mengembalikan (saved_ok, limit_reached).
+    """
+    if (not force_regenerate) and out_path.exists() and out_path.stat().st_size > 10_240:
+        print(f"[SKIP] {out_path.name} sudah tersedia (> 10 KB), memakai file lokal.")
+        return True, False
+
+    ref_strs = [str(p) for p in (attach_files or []) if p and Path(p).exists()]
+
+    # Nyawa 1: HTTP Engine
+    if GEMINI_IMAGE_DRIVER in ("hybrid", "http_only") and ghttp is not None:
+        res = await ghttp.generate_image_http(
+            prompt=prompt_text,
+            ref_paths=ref_strs,
+            output_path=str(out_path),
+            aspect_ratio=aspect_ratio,
+            model=GEMINI_HTTP_MODEL,
+            timeout=180,
+        )
+        if res.get("exit_code") == ghttp.EXIT_AUTH_EXPIRED:
+            print(f"[*] [HTTP_ENGINE] AUTH_EXPIRED pada {label} — panen ulang cookie 1x dari Chrome :9223 lalu retry HTTP...")
+            cdp_url = ensure_flow_chrome_running()
+            h_res = await ghttp.harvest_cookies_from_flowstudio_cdp(cdp_url)
+            if h_res.get("ok"):
+                res = await ghttp.generate_image_http(
+                    prompt=prompt_text,
+                    ref_paths=ref_strs,
+                    output_path=str(out_path),
+                    aspect_ratio=aspect_ratio,
+                    model=GEMINI_HTTP_MODEL,
+                    timeout=180,
+                )
+
+        code = int(res.get("exit_code", 5))
+        reason = str(res.get("reason") or "HTTP_PROTOCOL_BROKEN")
+        if res.get("ok") and code == ghttp.EXIT_OK:
+            print(f"[+] [HTTP_ENGINE] Sukses generate {label} via {res.get('model_used')} ({res.get('detail')})")
+            return True, False
+
+        if code == ghttp.EXIT_LIMIT_REACHED:
+            detail_msg = res.get("detail") or "Kuota gambar harian Gemini habis."
+            LAST_GEMINI_ERROR.update({"category": "LIMIT_REACHED", "reason": detail_msg, "snippet": detail_msg[:240]})
+            print(f"[!] [EXIT_CODE=4] [LIMIT_REACHED] {label}: {detail_msg}")
+            return False, True
+
+        if GEMINI_IMAGE_DRIVER == "http_only":
+            detail_msg = f"HTTP_ONLY gagal ({reason}): {res.get('detail') or ''}"
+            LAST_GEMINI_ERROR.update({"category": reason, "reason": detail_msg, "snippet": str(res.get("response_snippet") or "")[:240]})
+            print(f"[!] [HTTP_ENGINE] {detail_msg}")
+            return False, False
+
+        print(
+            f"[!] [FALLBACK_TO_BROWSER] HTTP Engine gagal (exit_code={code}, reason={reason}) "
+            f"— otomatis beralih ke Patchright Chrome :9223..."
+        )
+
+    # Nyawa 2: Auto-Fallback Browser Patchright (:9223)
+    cdp_url = ensure_flow_chrome_running()
+    target_browser_url = fallback_url or CONFIG["gemini_url"]
+    saved_browser = False
+
+    async def _browser_fallback_action(page):
+        nonlocal saved_browser
+        await wait_if_google_login(page, "Gemini Web")
+        await select_gemini_model_hydrogen(page)
+        saved_browser = await generate_image_on_gemini(
+            page,
+            prompt_text=prompt_text,
+            out_path=out_path,
+            label=label,
+            attach_files=attach_files,
+            task_id=task_id,
+            require_portrait_9_16=require_portrait_9_16,
+            notify_bridge_on_fail=notify_bridge_on_fail,
+        )
+
+    await run_gemini_with_stealth_cdp(cdp_url, target_browser_url, _browser_fallback_action)
+    return saved_browser, False
+
+
 # ENDPOINT 1: GENERATE STOK ASET 11-PANEL (CHARACTER / ENVIRONMENT)
 # ==============================================================================
 async def run_generate_asset(
@@ -4592,21 +4733,25 @@ async def run_generate_asset(
         else build_11panel_environment_prompt(description, project_type=mode)
     )
 
-    cdp_url = ensure_flow_chrome_running()
-    saved = False
+    pf = await preflight_gemini_http_gate()
+    if pf.get("limit_reached"):
+        q = pf.get("quota") or {}
+        return {
+            "ok": False,
+            "error": f"LIMIT_REACHED (reset: {q.get('reset_at') or '-'})",
+            "type": kind,
+            "filename": out_path.name,
+            "path": str(out_path),
+            "public_url": "",
+        }
 
-    async def asset_action(page):
-        nonlocal saved
-        await wait_if_google_login(page, "Gemini Web")
-        await select_gemini_model_hydrogen(page)
-        saved = await generate_image_on_gemini(
-            page,
-            prompt_text=prompt,
-            out_path=out_path,
-            label=f"11-Panel {kind.title()} ({out_path.name})",
-        )
-
-    await run_gemini_with_stealth_cdp(cdp_url, CONFIG["asset_notebook_url"], asset_action)
+    saved, _ = await generate_image_asset_hybrid(
+        prompt_text=prompt,
+        out_path=out_path,
+        label=f"11-Panel {kind.title()} ({out_path.name})",
+        aspect_ratio="16:9",
+        fallback_url=CONFIG["asset_notebook_url"],
+    )
 
     public_url = ""
     if saved and out_path.exists():
@@ -5219,6 +5364,37 @@ async def run_analyze_reference_frames(
     sheet = Path(contact_sheet_path)
     if not sheet.exists():
         return {"ok": False, "error": f"File contact sheet tidak ditemukan: {sheet}"}
+
+    # Nyawa 1: Vision Teks Langsung via HTTP (bebas artefak DOM)
+    if GEMINI_IMAGE_DRIVER in ("hybrid", "http_only") and ghttp is not None:
+        prompt = _build_cinematography_vision_prompt(keyword, product_category, caption, views_text)
+        vres = await ghttp.analyze_vision_http(prompt=prompt, image_paths=[str(sheet)], model="gemini-flash", timeout=90)
+        if vres.get("exit_code") == ghttp.EXIT_AUTH_EXPIRED:
+            cdp_url_tmp = ensure_flow_chrome_running()
+            if (await ghttp.harvest_cookies_from_flowstudio_cdp(cdp_url_tmp)).get("ok"):
+                vres = await ghttp.analyze_vision_http(prompt=prompt, image_paths=[str(sheet)], model="gemini-flash", timeout=90)
+        if vres.get("ok") and vres.get("text"):
+            parsed = _extract_json_object_safe(vres["text"])
+            if parsed and ("visual_dna" in parsed or "prompt_blueprint" in parsed):
+                def _clean_v2_http(val: Any) -> Any:
+                    if isinstance(val, str):
+                        return sanitize_affiliate_organic_prompt(val)
+                    if isinstance(val, list):
+                        return [_clean_v2_http(x) for x in val]
+                    if isinstance(val, dict):
+                        return {k: _clean_v2_http(v) for k, v in val.items()}
+                    return val
+
+                print(f"[+] [HTTP_ENGINE] Vision Analyzer sukses via {vres.get('model_used')} ({len(vres['text'])} char).")
+                return {
+                    "ok": True,
+                    "visual_dna": _clean_v2_http(parsed.get("visual_dna") or {}),
+                    "prompt_blueprint": _clean_v2_http(parsed.get("prompt_blueprint") or {}),
+                    "anti_animation_cues": _clean_v2_http(parsed.get("anti_animation_cues") or []),
+                    "raw_text": vres["text"][:1200],
+                }
+        print(f"[!] [FALLBACK_TO_BROWSER] Vision HTTP gagal ({vres.get('reason')}) — beralih ke Patchright Chrome :9223...")
+
     cdp_url = ensure_flow_chrome_running()
     result: dict[str, Any] = {"ok": False, "error": "unknown"}
 
@@ -5378,46 +5554,63 @@ async def run_render_pipeline(
 
         abort_reason = ""
         failed_stage = ""
-        if need_new_char or need_new_env:
-            async def notebook_asset_action(page):
-                nonlocal char_path, char_paths, env_path
-                await wait_if_google_login(page, "Gemini Notebook")
-                await select_gemini_model_hydrogen(page)
 
+        # Pre-Flight Gate (khusus hybrid / http_only): panen cookie bila perlu & cek kuota harian
+        if GEMINI_IMAGE_DRIVER in ("hybrid", "http_only"):
+            pf = await preflight_gemini_http_gate()
+            if pf.get("limit_reached"):
+                q = pf.get("quota") or {}
+                failed_stage = "quota_limit"
+                abort_reason = f"Kuota gambar harian Gemini habis (reset: {q.get('reset_at') or '-'})"
+                results["gemini_error_reason"] = abort_reason
+
+        if not abort_reason and (need_new_char or need_new_env):
+            if need_new_char:
+                desc = clean_new_asset_description(char_spec.split(":", 1)[1].strip())
+                ok_c, lim_c = await generate_image_asset_hybrid(
+                    prompt_text=build_11panel_character_prompt(desc, project_type=mode),
+                    out_path=new_char_path,
+                    label=f"NEW 11-Panel Character [{mode}] ({new_char_path.name})",
+                    aspect_ratio="16:9",
+                    fallback_url=CONFIG["asset_notebook_url"],
+                    force_regenerate=force_regenerate,
+                )
+                if lim_c:
+                    failed_stage = "quota_limit"
+                    abort_reason = f"Kuota gambar harian Gemini habis saat membuat {new_char_path.name}"
+                    results["gemini_error_reason"] = abort_reason
+                elif ok_c:
+                    char_path = new_char_path
+                    char_paths = [new_char_path]
+
+            if not abort_reason and need_new_env and not (need_new_char and not char_path):
                 if need_new_char:
-                    desc = clean_new_asset_description(char_spec.split(":", 1)[1].strip())
-                    ok_c = await generate_image_on_gemini(
-                        page,
-                        prompt_text=build_11panel_character_prompt(desc, project_type=mode),
-                        out_path=new_char_path,
-                        label=f"NEW 11-Panel Character [{mode}] ({new_char_path.name})",
-                        notify_bridge_on_fail=False,
-                    )
-                    if ok_c:
-                        char_path = new_char_path
-                        char_paths = [new_char_path]
-                    page = await ensure_live_stealth_page(page, CONFIG["asset_notebook_url"])
+                    cool_s = random.uniform(7.0, 10.0)
+                    print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum NEW Environment...")
+                    await asyncio.sleep(cool_s)
+                desc = clean_new_asset_description(env_spec.split(":", 1)[1].strip())
+                ok_e, lim_e = await generate_image_asset_hybrid(
+                    prompt_text=build_11panel_environment_prompt(desc, project_type=mode),
+                    out_path=new_env_path,
+                    label=f"NEW 11-Panel Environment [{mode}] ({new_env_path.name})",
+                    aspect_ratio="16:9",
+                    fallback_url=CONFIG["asset_notebook_url"],
+                    force_regenerate=force_regenerate,
+                )
+                if lim_e:
+                    failed_stage = "quota_limit"
+                    abort_reason = f"Kuota gambar harian Gemini habis saat membuat {new_env_path.name}"
+                    results["gemini_error_reason"] = abort_reason
+                elif ok_e:
+                    env_path = new_env_path
 
-                if need_new_env and not (need_new_char and not char_path):
-                    desc = clean_new_asset_description(env_spec.split(":", 1)[1].strip())
-                    ok_e = await generate_image_on_gemini(
-                        page,
-                        prompt_text=build_11panel_environment_prompt(desc, project_type=mode),
-                        out_path=new_env_path,
-                        label=f"NEW 11-Panel Environment [{mode}] ({new_env_path.name})",
-                        notify_bridge_on_fail=False,
-                    )
-                    if ok_e:
-                        env_path = new_env_path
-                    page = await ensure_live_stealth_page(page, CONFIG["asset_notebook_url"])
-
-            await run_gemini_with_stealth_cdp(cdp_url, CONFIG["asset_notebook_url"], notebook_asset_action)
-
-            if need_new_char and not char_path:
+            if not abort_reason and need_new_char and not char_path:
+                failed_stage = "character_asset"
                 abort_reason = f"NEW Character-Set ({new_char_path.name}) gagal dibuat: {LAST_GEMINI_ERROR.get('reason') or 'error Gemini Web'}"
                 results["gemini_error_reason"] = abort_reason
                 print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. Menghentikan pipeline sebelum Storyboard/Flow.")
-            elif need_new_env and not env_path:
+            elif not abort_reason and need_new_env and not env_path:
+                failed_stage = "environment_asset"
                 abort_reason = f"NEW Environment-Set ({new_env_path.name}) gagal dibuat: {LAST_GEMINI_ERROR.get('reason') or 'error Gemini Web'}"
                 results["gemini_error_reason"] = abort_reason
                 print(f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. Menghentikan pipeline sebelum Storyboard/Flow.")
@@ -5515,45 +5708,41 @@ async def run_render_pipeline(
         else:
             print("[!] [SKIP-WARN] 03_first_frame.png dilewati karena ff_prompt kosong dari draf Eksekusi.")
 
-        # (a) & (c): GEMINI WEB hanya dibuka bila masih ada gambar yang perlu digenerate & belum kena hard-stop
+        # (a) & (c): GEMINI GAMBAR HYBRID 2-NYAWA (Nyawa 1: HTTP Engine -> Nyawa 2: Patchright Chrome)
         if not abort_reason and (need_prod_set or need_sb or need_ff):
-            async def gemini_pipeline_action(page):
-                nonlocal abort_reason, failed_stage
-                try:
-                    await wait_if_google_login(page, "Gemini Web")
-                    await select_gemini_model_hydrogen(page)
+            try:
+                generated_any_img = False
+                if need_prod_set:
+                    ok_ps, lim_ps = await generate_image_asset_hybrid(
+                        prompt_text=prod_set_custom_prompt or build_11panel_product_prompt(product_hint),
+                        out_path=prod_set_path,
+                        label="[11-Panel Product Set]",
+                        attach_files=[raw_prod_path],
+                        aspect_ratio="16:9",
+                        task_id=task_id or clean_tid,
+                        fallback_url=CONFIG["gemini_url"],
+                        force_regenerate=force_regenerate,
+                    )
+                    results["product_set_saved"] = ok_ps
+                    if lim_ps:
+                        failed_stage = "quota_limit"
+                        abort_reason = "Kuota gambar harian Gemini habis saat membuat 01_product_set.png"
+                        results["gemini_error_reason"] = abort_reason
+                    elif not ok_ps:
+                        if LAST_GEMINI_ERROR.get("reason"):
+                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        if mode == "affiliate":
+                            failed_stage = "product_set"
+                            abort_reason = f"01_product_set.png gagal dibuat ({results.get('gemini_error_reason') or 'error Gemini Web'})"
+                            print(
+                                f"[!] [FAIL-SAFE HARD-STOP] Mode AFFILIATE: {abort_reason}. "
+                                f"Menghentikan pipeline (tidak lanjut ke 02_storyboard.png, 03_first_frame.png, maupun Google Flow)."
+                            )
+                    else:
+                        generated_any_img = True
 
-                    if need_prod_set:
-                        results["product_set_saved"] = await generate_image_on_gemini(
-                            page,
-                            prompt_text=prod_set_custom_prompt or build_11panel_product_prompt(product_hint),
-                            out_path=prod_set_path,
-                            label="[11-Panel Product Set]",
-                            attach_files=[raw_prod_path],
-                            task_id=task_id or clean_tid,
-                            notify_bridge_on_fail=False,
-                        )
-                        if not results["product_set_saved"]:
-                            if LAST_GEMINI_ERROR.get("reason"):
-                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
-                            if mode == "affiliate":
-                                failed_stage = "product_set"
-                                abort_reason = f"01_product_set.png gagal dibuat ({results.get('gemini_error_reason') or 'error Gemini Web'})"
-                                print(
-                                    f"[!] [FAIL-SAFE HARD-STOP] Mode AFFILIATE: {abort_reason}. "
-                                    f"Menghentikan pipeline (tidak lanjut ke 02_storyboard.png, 03_first_frame.png, maupun Google Flow)."
-                                )
-                                return
-                        if need_sb or need_ff:
-                            cool_s = random.uniform(7.0, 10.0)
-                            print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum tahap gambar berikutnya...")
-                            await asyncio.sleep(cool_s)
-                            page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                            await open_fresh_gemini_notebook_turn(page, "setelah 01_product_set.png")
-
+                if not abort_reason:
                     if mode == "affiliate":
-                        # V2 Lean Attachment Pipeline (Anti-33-Panel Dilution):
-                        # Prioritaskan 00_product_raw.jpg asli Shopee; pakai 01_product_set.png hanya jika 00_product_raw.jpg tidak ada
                         ff_prod_ref = (
                             raw_prod_path
                             if (use_product_ref and raw_prod_path.exists())
@@ -5571,72 +5760,83 @@ async def run_render_pipeline(
                         sb_ref_sheets = [p for p in (*char_paths, env_path, prod_ref) if p and p.exists()]
                         ff_ref_sheets = sb_ref_sheets
 
-                    if need_sb:
-                        page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                        results["storyboard_saved"] = await generate_image_on_gemini(
-                            page,
-                            prompt_text=build_split_storyboard_prompt(
-                                sb_prompt,
-                                project_type=mode,
-                                has_product=bool(use_product_ref and (raw_prod_path.exists() or prod_set_path.exists())),
-                                has_char_ref=bool(char_paths),
-                                has_env_ref=bool(env_path and env_path.exists()),
-                            ),
-                            out_path=sb_path,
-                            label=f"[Storyboard 9:16] [{mode}] ({'3-Vertical-Row V2' if mode == 'affiliate' else '75/25 Split'})",
-                            attach_files=sb_ref_sheets,
-                            task_id=task_id or clean_tid,
-                            require_portrait_9_16=(mode != "affiliate"),
-                            notify_bridge_on_fail=False,
+                if not abort_reason and need_sb:
+                    if generated_any_img:
+                        cool_s = random.uniform(7.0, 10.0)
+                        print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 02_storyboard.png...")
+                        await asyncio.sleep(cool_s)
+                    ok_sb, lim_sb = await generate_image_asset_hybrid(
+                        prompt_text=build_split_storyboard_prompt(
+                            sb_prompt,
+                            project_type=mode,
+                            has_product=bool(use_product_ref and (raw_prod_path.exists() or prod_set_path.exists())),
+                            has_char_ref=bool(char_paths),
+                            has_env_ref=bool(env_path and env_path.exists()),
+                        ),
+                        out_path=sb_path,
+                        label=f"[Storyboard 9:16] [{mode}] ({'3-Vertical-Row V2' if mode == 'affiliate' else '75/25 Split'})",
+                        attach_files=sb_ref_sheets,
+                        aspect_ratio="9:16",
+                        require_portrait_9_16=(mode != "affiliate"),
+                        task_id=task_id or clean_tid,
+                        fallback_url=CONFIG["gemini_url"],
+                        force_regenerate=force_regenerate,
+                    )
+                    results["storyboard_saved"] = ok_sb
+                    if lim_sb:
+                        results["storyboard_saved"] = False
+                        failed_stage = "quota_limit"
+                        abort_reason = "Kuota gambar harian Gemini habis saat membuat 02_storyboard.png"
+                        results["gemini_error_reason"] = abort_reason
+                    elif (not ok_sb) or (not sb_path.exists()) or sb_path.stat().st_size <= 10_240:
+                        results["storyboard_saved"] = False
+                        if LAST_GEMINI_ERROR.get("reason"):
+                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        failed_stage = "storyboard"
+                        abort_reason = f"02_storyboard.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                        print(
+                            f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                            f"Menghentikan pipeline (DILARANG lanjut ke 03_first_frame.png maupun Google Flow)."
                         )
-                        if (not results["storyboard_saved"]) or (not sb_path.exists()) or sb_path.stat().st_size <= 10_240:
-                            results["storyboard_saved"] = False
-                            if LAST_GEMINI_ERROR.get("reason"):
-                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
-                            failed_stage = "storyboard"
-                            abort_reason = f"02_storyboard.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
-                            print(
-                                f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
-                                f"Menghentikan pipeline (DILARANG lanjut ke 03_first_frame.png maupun Google Flow)."
-                            )
-                            return
-                        if need_ff:
-                            cool_s = random.uniform(7.0, 10.0)
-                            print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 03_first_frame.png...")
-                            await asyncio.sleep(cool_s)
-                            page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                            await open_fresh_gemini_notebook_turn(page, "sebelum 03_first_frame.png (sesi bersih V2)")
-                    if need_ff:
-                        page = await ensure_live_stealth_page(page, CONFIG["gemini_url"])
-                        if not need_sb and not need_prod_set:
-                            await open_fresh_gemini_notebook_turn(page, "sesi bersih langsung 03_first_frame.png")
-                        results["first_frame_saved"] = await generate_image_on_gemini(
-                            page,
-                            prompt_text=ff_prompt,
-                            out_path=ff_path,
-                            label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Candid Raw)",
-                            attach_files=ff_ref_sheets,
-                            task_id=task_id or clean_tid,
-                            require_portrait_9_16=True,
-                            notify_bridge_on_fail=False,
-                        )
-                        if (not results["first_frame_saved"]) or (not ff_path.exists()) or ff_path.stat().st_size <= 10_240:
-                            results["first_frame_saved"] = False
-                            if LAST_GEMINI_ERROR.get("reason"):
-                                results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
-                            failed_stage = "first_frame"
-                            abort_reason = f"03_first_frame.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
-                            print(
-                                f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
-                                f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
-                            )
-                            return
-                except Exception as exc_gp:
-                    print(f"[!] [ERROR] Exception pada gemini_pipeline_action: {exc_gp}\n{traceback.format_exc()}")
-                    results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
-                    abort_reason = f"Exception di tahap Gemini Web: {exc_gp}"
+                    else:
+                        generated_any_img = True
 
-            await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], gemini_pipeline_action)
+                if not abort_reason and need_ff:
+                    if generated_any_img:
+                        cool_s = random.uniform(7.0, 10.0)
+                        print(f"[*] [Cooldown] Jeda pendinginan {cool_s:.1f} detik sebelum 03_first_frame.png...")
+                        await asyncio.sleep(cool_s)
+                    ok_ff, lim_ff = await generate_image_asset_hybrid(
+                        prompt_text=ff_prompt,
+                        out_path=ff_path,
+                        label=f"[First Frame Scene 1] [{mode}] (Single 9:16 Candid Raw)",
+                        attach_files=ff_ref_sheets,
+                        aspect_ratio="9:16",
+                        require_portrait_9_16=True,
+                        task_id=task_id or clean_tid,
+                        fallback_url=CONFIG["gemini_url"],
+                        force_regenerate=force_regenerate,
+                    )
+                    results["first_frame_saved"] = ok_ff
+                    if lim_ff:
+                        results["first_frame_saved"] = False
+                        failed_stage = "quota_limit"
+                        abort_reason = "Kuota gambar harian Gemini habis saat membuat 03_first_frame.png"
+                        results["gemini_error_reason"] = abort_reason
+                    elif (not ok_ff) or (not ff_path.exists()) or ff_path.stat().st_size <= 10_240:
+                        results["first_frame_saved"] = False
+                        if LAST_GEMINI_ERROR.get("reason"):
+                            results["gemini_error_reason"] = LAST_GEMINI_ERROR["reason"]
+                        failed_stage = "first_frame"
+                        abort_reason = f"03_first_frame.png gagal dibuat ({results.get('gemini_error_reason') or 'file tidak ada / <= 10 KB'})"
+                        print(
+                            f"[!] [FAIL-SAFE HARD-STOP] {abort_reason}. "
+                            f"Menghentikan pipeline (DILARANG lanjut ke Google Flow)."
+                        )
+            except Exception as exc_gp:
+                print(f"[!] [ERROR] Exception pada tahap gambar hybrid: {exc_gp}\n{traceback.format_exc()}")
+                results["gemini_error_reason"] = f"EXCEPTION: {exc_gp}"
+                abort_reason = f"Exception di tahap gambar Gemini: {exc_gp}"
         elif not abort_reason:
             print("[SKIP] Semua gambar proyek sudah lengkap, langsung lompat ke Google Flow.")
 
@@ -5732,15 +5932,34 @@ async def run_render_pipeline(
             if audit_grid_path.exists():
                 audit_report = ""
 
-                async def video_audit_action(page):
-                    nonlocal audit_report
-                    audit_report = await audit_video_frames_on_gemini(
-                        page,
-                        grid_path=audit_grid_path,
-                        product_set_path=prod_set_path if prod_set_path.exists() else None,
+                # Nyawa 1: Vision Teks Langsung via HTTP untuk Audit Frame Video
+                if GEMINI_IMAGE_DRIVER in ("hybrid", "http_only") and ghttp is not None:
+                    audit_imgs = [str(p) for p in (audit_grid_path, prod_set_path) if p and p.exists()]
+                    ares = await ghttp.analyze_vision_http(
+                        prompt=VIDEO_AUDIT_PROMPT,
+                        image_paths=audit_imgs,
+                        model="gemini-flash",
+                        timeout=90,
                     )
+                    if ares.get("ok") and ares.get("text"):
+                        cand_txt = clean_gemini_audit_dom_text(ares["text"])
+                        bad_a, _ = _is_invalid_video_audit_response(cand_txt)
+                        if not bad_a:
+                            audit_report = cand_txt
+                            print(f"[+] [HTTP_ENGINE] Video Audit sukses via {ares.get('model_used')} ({len(audit_report)} char).")
+                    if not audit_report:
+                        print(f"[!] [FALLBACK_TO_BROWSER] Video Audit HTTP gagal ({ares.get('reason')}) — beralih ke Patchright Chrome :9223...")
 
-                await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], video_audit_action)
+                if not audit_report:
+                    async def video_audit_action(page):
+                        nonlocal audit_report
+                        audit_report = await audit_video_frames_on_gemini(
+                            page,
+                            grid_path=audit_grid_path,
+                            product_set_path=prod_set_path if prod_set_path.exists() else None,
+                        )
+
+                    await run_gemini_with_stealth_cdp(cdp_url, CONFIG["gemini_url"], video_audit_action)
 
                 upper_rep = (audit_report or "").strip().upper()
                 if upper_rep.startswith("AUDIT_FAILED"):
@@ -5955,9 +6174,31 @@ async def run_daemon() -> None:
                         "needs_manual_action": NEEDS_MANUAL_ACTION,
                         "manual_reason": MANUAL_REASON,
                         "self_heal_stats": get_self_heal_stats(),
+                        "image_driver": GEMINI_IMAGE_DRIVER,
+                        "http_engine_status": ghttp.get_http_engine_status(GEMINI_IMAGE_DRIVER) if ghttp else "missing_dependency",
+                        "gemini_quota": ghttp.get_cached_quota() if ghttp else None,
                         "assets": list_asset_stocks(),
                     },
                 )
+            elif route == "/gemini-quota":
+                if ghttp is None:
+                    self._send_json(503, {"ok": False, "error": "Modul gemini_http_engine tidak tersedia."})
+                    return
+                fut = asyncio.run_coroutine_threadsafe(ghttp.check_daily_quota(force_refresh=True), main_loop)
+                try:
+                    q_res = fut.result(timeout=18)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "image_driver": GEMINI_IMAGE_DRIVER,
+                            "http_engine_status": ghttp.get_http_engine_status(GEMINI_IMAGE_DRIVER),
+                            "cookie_present": ghttp.has_valid_cookie_set(),
+                            "quota": q_res,
+                        },
+                    )
+                except Exception as exc_q:
+                    self._send_json(500, {"ok": False, "error": str(exc_q)})
             elif route == "/assets":
                 self._send_json(200, {"ok": True, "assets": list_asset_stocks()})
             elif route == "/logs":
@@ -6029,7 +6270,37 @@ async def run_daemon() -> None:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
-            if route == "/stop-all":
+            if route == "/refresh-gemini-cookies":
+                if ghttp is None:
+                    self._send_json(503, {"ok": False, "error": "Modul gemini_http_engine tidak tersedia."})
+                    return
+                LAST_ACTIVITY_TS = time.time()
+
+                async def _do_refresh_cookies():
+                    cdp_u = ensure_flow_chrome_running()
+                    h_res = await ghttp.harvest_cookies_from_flowstudio_cdp(cdp_u)
+                    if not h_res.get("ok"):
+                        return {
+                            "ok": False,
+                            "error": h_res.get("error") or "Gagal memanen cookie dari Chrome FlowStudio.",
+                            "cookie_count": h_res.get("cookie_count", 0),
+                        }
+                    q_res = await ghttp.check_daily_quota(force_refresh=True)
+                    return {
+                        "ok": True,
+                        "cookie_count": h_res.get("cookie_count", 0),
+                        "harvested_at": h_res.get("harvested_at"),
+                        "http_engine_status": ghttp.get_http_engine_status(GEMINI_IMAGE_DRIVER),
+                        "quota": q_res,
+                    }
+
+                fut = asyncio.run_coroutine_threadsafe(_do_refresh_cookies(), main_loop)
+                try:
+                    out_r = fut.result(timeout=35)
+                    self._send_json(200 if out_r.get("ok") else 400, out_r)
+                except Exception as exc_rc:
+                    self._send_json(500, {"ok": False, "error": str(exc_rc)})
+            elif route == "/stop-all":
                 trigger_emergency_stop("HTTP POST /stop-all")
                 ACTIVE_JOB = None
                 self._send_json(200, {"ok": True, "stopped": True, "worker": "flow_studio", "job_generation": JOB_GENERATION})

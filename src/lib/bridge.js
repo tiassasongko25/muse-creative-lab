@@ -1860,6 +1860,44 @@ export async function selectProjectProductImage({
   }
 }
 
+export async function refreshGeminiCookies() {
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/refresh-gemini-cookies`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(35000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        message: `Cookie Gemini diperbarui (${data.cookie_count || 0} cookie). HTTP Hybrid siap!`,
+        data,
+      };
+    }
+    return { ok: false, error: data.error || `Gagal refresh cookie (HTTP ${res.status})` };
+  } catch {
+    return { ok: false, error: "Worker Flow Studio (:8766) belum aktif di PC lokal." };
+  }
+}
+
+export async function fetchGeminiQuota() {
+  try {
+    const res = await fetch(`${LOCAL_FLOW_URL}/gemini-quota`, {
+      method: "GET",
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return { ok: true, data };
+    }
+    return { ok: false, error: data.error || `Gagal cek kuota (HTTP ${res.status})` };
+  } catch {
+    return { ok: false, error: "Worker Flow Studio (:8766) belum aktif di PC lokal." };
+  }
+}
+
 export async function triggerGenerateAsset({ type = "character", description = "", filename = "" }) {
   const cleanType = type === "environment" ? "environment" : "character";
   const cleanDesc = (description || "").trim();

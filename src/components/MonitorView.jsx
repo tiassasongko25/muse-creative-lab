@@ -40,6 +40,7 @@ import {
   triggerManualWakeAgent,
   getWorkerScreenshotUrl,
   restartBackgroundStudio,
+  refreshGeminiCookies,
 } from "../lib/bridge";
 
 function formatBrowserStateLabel(state) {
@@ -565,6 +566,17 @@ export default function MonitorView({
                   const bState = formatBrowserStateLabel(w?.browser_state);
                   const job = w?.active_job;
                   const isVisible = w?.browser_state === "visible_manual";
+                  const httpStatus = w?.data?.http_engine_status || "";
+                  const quota = w?.data?.gemini_quota || null;
+                  const pctLeft = quota && quota.pct_left !== null && quota.pct_left !== undefined ? Number(quota.pct_left) : null;
+                  const quotaBarCls =
+                    pctLeft === null
+                      ? "bg-[#1E6B52]"
+                      : pctLeft <= 10
+                        ? "bg-[#DC2626]"
+                        : pctLeft <= 25
+                          ? "bg-[#D97706]"
+                          : "bg-[#1E6B52]";
                   return (
                     <div className="flex flex-col justify-between rounded-xl border border-[#E4E1DA] bg-[#FAF9F6] p-3.5">
                       <div>
@@ -605,7 +617,43 @@ export default function MonitorView({
                               Self-Heal: {Number(w.data.self_heal_stats.cached_selectors_count || 0)} selector
                             </span>
                           )}
+                          {online && httpStatus && (
+                            <span
+                              title={`Driver: ${w?.data?.image_driver || "hybrid"} (${httpStatus})`}
+                              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                httpStatus === "ready"
+                                  ? "bg-[#EDF5F1] text-[#1E6B52]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                              }`}
+                            >
+                              {httpStatus === "ready"
+                                ? "HTTP Hybrid"
+                                : httpStatus === "cookie_missing" || httpStatus === "cookie_expired"
+                                  ? "Cookie Perlu Refresh"
+                                  : "Browser Fallback"}
+                            </span>
+                          )}
                         </div>
+                        {online && pctLeft !== null && (
+                          <div className="mt-2.5 rounded-lg border border-[#E4E1DA] bg-white px-2.5 py-2">
+                            <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold text-[#33312D]">
+                              <span>Kuota Gemini Harian</span>
+                              <span className="font-mono">
+                                {pctLeft}%
+                                {quota?.credits_left !== null && quota?.credits_total
+                                  ? ` (${quota.credits_left}/${quota.credits_total})`
+                                  : ""}
+                                {quota?.reset_at ? ` • Reset ${String(quota.reset_at).slice(0, 16)}` : ""}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E4E1DA]">
+                              <div
+                                style={{ width: `${Math.max(2, Math.min(100, pctLeft))}%` }}
+                                className={`h-full rounded-full transition-all ${quotaBarCls}`}
+                              />
+                            </div>
+                          </div>
+                        )}
                         {job && (
                           <div className="mt-2.5">
                             <div className="mb-1 flex items-center justify-between text-[11px] text-[#33312D]">
@@ -626,7 +674,7 @@ export default function MonitorView({
                           type="button"
                           disabled={!online}
                           onClick={() => openPeekModal("Flow Studio (:9223)", LOCAL_FLOW_URL, null)}
-                          className="inline-flex items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-50"
+                          className="inline-flex min-h-9 items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-50"
                         >
                           <Eye className="h-3 w-3" />
                           <span>Intip Layar</span>
@@ -637,10 +685,34 @@ export default function MonitorView({
                           onClick={() =>
                             handleBrowserAction("flow", LOCAL_FLOW_URL, isVisible ? "hide-browser" : "show-browser")
                           }
-                          className="inline-flex items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2.5 py-1 text-[11px] font-semibold text-[#16533F] hover:bg-[#E0EFE7] disabled:opacity-50"
+                          className="inline-flex min-h-9 items-center gap-1 rounded border border-[#C3DFD2] bg-[#EDF5F1] px-2.5 py-1 text-[11px] font-semibold text-[#16533F] hover:bg-[#E0EFE7] disabled:opacity-50"
                         >
                           {isVisible ? <EyeOff className="h-3 w-3" /> : <Monitor className="h-3 w-3" />}
                           <span>{isVisible ? "Sembunyikan" : "Buka Chrome"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!online || Boolean(workerActionBusy)}
+                          onClick={async () => {
+                            setWorkerActionBusy("refresh-cookie");
+                            const res = await refreshGeminiCookies();
+                            setWorkerActionBusy("");
+                            window.dispatchEvent(
+                              new CustomEvent("mcl:toast", {
+                                detail: {
+                                  title: res.ok ? "Cookie Gemini Diperbarui" : "Gagal Refresh Cookie",
+                                  desc: res.ok ? res.message : res.error,
+                                },
+                              })
+                            );
+                            if (res.ok) {
+                              fetchAllLocalWorkersHealth().then(setWorkersHealth).catch(() => {});
+                            }
+                          }}
+                          className="inline-flex min-h-9 items-center gap-1 rounded border border-[#CFCBC2] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A1917] hover:bg-[#F1EFE9] disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${workerActionBusy === "refresh-cookie" ? "animate-spin" : ""}`} />
+                          <span>{workerActionBusy === "refresh-cookie" ? "Refresh..." : "Refresh Cookie"}</span>
                         </button>
                       </div>
                     </div>

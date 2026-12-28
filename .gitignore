@@ -17,3 +17,6 @@ start-scout.ps1
 start-flow-studio.ps1
 shopee_candidates.json
 shopee_enriched_eksekusi.json
+*cookies*.json
+cookie.txt
+.muse-gemini-session/
