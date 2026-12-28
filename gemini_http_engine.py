@@ -30,6 +30,8 @@ _SESSION_SECURED = False
 _QUOTA_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _QUOTA_CACHE_TTL_SEC = 60.0
 _LAST_AUTH_EXPIRED = False
+_MODELS_LOGGED_ONCE = False
+_CACHED_MODELS_INFO: list[tuple[str, str]] = []
 
 REQUIRED_PRIMARY_COOKIE = "__Secure-1PSID"
 REQUIRED_SECONDARY_COOKIES = ("SID", "APISID", "__Secure-1PSIDTS")
@@ -276,34 +278,84 @@ def _build_gemini_client_from_cookies(cookie_list: list[dict[str, Any]]):
     return client
 
 
-def _resolve_model_for_client(client, requested_model: str) -> tuple[Any, str]:
-    """Petakan nama model permintaan (mis. gemini-carbon / gemini-flash) ke model valid di client."""
-    req = (requested_model or "").strip().lower()
+async def _resolve_model_for_client(client, requested_model: str) -> tuple[Any, str]:
+    """
+    Resolusi model dinamis via client.list_models():
+    Prioritas case-insensitive terhadap model_name/display_name/aliases:
+    requested_model -> 'neon' -> 'carbon' -> 'pro' -> fallback default.
+    """
+    global _MODELS_LOGGED_ONCE, _CACHED_MODELS_INFO
+    req = (requested_model or "neon").strip().lower()
     try:
         from gemini_webapi.constants import Model  # type: ignore
     except Exception:
         return requested_model or "unspecified", requested_model or "unspecified"
 
-    # Cek registry model dinamis bila sudah terisi setelah client.init()
-    reg = getattr(client, "_model_registry", None)
-    if isinstance(reg, dict) and reg:
-        if req in reg:
-            return reg[req], req
-        # Pemetaan ramah nama kode internal
-        alias_prefs: list[str] = []
-        if "carbon" in req or "pro" in req or "neon" in req:
-            alias_prefs = ["gemini-pro-advanced", "gemini-pro-plus", "gemini-pro", "gemini-3.0-pro", "gemini-2.5-pro"]
-        elif "flash" in req or "lite" in req:
-            alias_prefs = ["gemini-flash-advanced", "gemini-flash-plus", "gemini-flash", "gemini-2.5-flash"]
-        for cand in alias_prefs:
-            if cand in reg:
-                return reg[cand], cand
+    models_list: list[Any] = []
+    try:
+        lm_fn = getattr(client, "list_models", None)
+        if callable(lm_fn):
+            raw_m = lm_fn()
+            if asyncio.iscoroutine(raw_m):
+                raw_m = await raw_m
+            if isinstance(raw_m, list):
+                models_list = [m for m in raw_m if getattr(m, "is_available", True) is not False]
+    except Exception as exc_lm:
+        if not _MODELS_LOGGED_ONCE:
+            print(f"[*] [HTTP_ENGINE] list_models() dilewati ({exc_lm}).")
 
+    if models_list:
+        _CACHED_MODELS_INFO = [
+            (str(getattr(m, "model_name", "") or ""), str(getattr(m, "display_name", "") or ""))
+            for m in models_list
+        ]
+        if not _MODELS_LOGGED_ONCE:
+            _MODELS_LOGGED_ONCE = True
+            summary_m = ", ".join(f"({mn} | {dn})" for mn, dn in _CACHED_MODELS_INFO)
+            print(f"[+] [HTTP_ENGINE] Model tersedia di akun ({len(_CACHED_MODELS_INFO)}): {summary_m}")
+            print("[*] [HTTP_ENGINE] Info Thinking: gemini-webapi hanya mendukung boolean extended_thinking (tanpa dropdown Thinking level); memakai mode default cepat.")
+
+        def _find_matching(keyword: str):
+            kw = keyword.lower().strip()
+            if not kw:
+                return None
+            # 1) Exact match pada model_name / display_name / aliases
+            for m in models_list:
+                mn = str(getattr(m, "model_name", "") or "").lower()
+                dn = str(getattr(m, "display_name", "") or "").lower()
+                aliases = [str(a).lower() for a in (getattr(m, "aliases", None) or [])]
+                if kw == mn or kw == dn or kw in aliases:
+                    return m
+            # 2) Substring match pada model_name / display_name / aliases
+            for m in models_list:
+                mn = str(getattr(m, "model_name", "") or "").lower()
+                dn = str(getattr(m, "display_name", "") or "").lower()
+                aliases = [str(a).lower() for a in (getattr(m, "aliases", None) or [])]
+                if kw in mn or kw in dn or any(kw in a for a in aliases):
+                    return m
+            return None
+
+        # Jika diminta flash (mis. Vision Analyzer), prioritaskan flash
+        if "flash" in req:
+            prefs = [req, "flash"]
+        else:
+            prefs = [req, "neon", "carbon", "pro"]
+
+        seen_p: set[str] = set()
+        for p in prefs:
+            if not p or p in seen_p:
+                continue
+            seen_p.add(p)
+            hit = _find_matching(p)
+            if hit is not None:
+                mn = str(getattr(hit, "model_name", "") or p)
+                dn = str(getattr(hit, "display_name", "") or mn)
+                return hit, f"{mn} | {dn}"
+
+    # Fallback bila list_models() kosong
     if "flash" in req:
-        return Model.BASIC_FLASH, Model.BASIC_FLASH.model_name
-    if "carbon" in req or "pro" in req or "neon" in req:
-        return Model.UNSPECIFIED, "unspecified(default-pro)"
-    return Model.UNSPECIFIED, "unspecified"
+        return Model.BASIC_FLASH, f"{Model.BASIC_FLASH.model_name} | Flash (fallback)"
+    return Model.UNSPECIFIED, "unspecified | default-pro (fallback)"
 
 
 def _classify_exception(exc: Exception) -> tuple[int, str, str]:
@@ -521,8 +573,9 @@ async def generate_image_http(
     ref_paths: list[str] | None = None,
     output_path: str = "",
     aspect_ratio: str = "9:16",
-    model: str = "gemini-carbon",
+    model: str = "neon",
     timeout: int = 180,
+    require_portrait: bool = False,
 ) -> dict[str, Any]:
     """
     Generate gambar langsung via HTTP (gemini-webapi) memakai sesi chat bersih (temporary=True).
@@ -584,7 +637,7 @@ async def generate_image_http(
                 "response_snippet": "",
             }
 
-        resolved_model, model_used = _resolve_model_for_client(client, model)
+        resolved_model, model_used = await _resolve_model_for_client(client, model)
         response = await asyncio.wait_for(
             client.generate_content(
                 final_prompt,
@@ -618,12 +671,18 @@ async def generate_image_http(
                 "response_snippet": resp_text[:240],
             }
 
-        # Simpan gambar pertama hasil generate ke output_path
+        # Simpan gambar resolusi penuh (full_size=True)
         first_img = images[0]
-        saved_path_str = await asyncio.wait_for(
-            first_img.save(path=str(out_p.parent), filename=out_p.name, verbose=False),
-            timeout=60.0,
-        )
+        try:
+            saved_path_str = await asyncio.wait_for(
+                first_img.save(path=str(out_p.parent), filename=out_p.name, full_size=True, verbose=False),
+                timeout=60.0,
+            )
+        except TypeError:
+            saved_path_str = await asyncio.wait_for(
+                first_img.save(path=str(out_p.parent), filename=out_p.name, verbose=False),
+                timeout=60.0,
+            )
         actual_p = Path(saved_path_str) if saved_path_str else out_p
         if actual_p.exists() and actual_p.resolve() != out_p.resolve():
             out_p.write_bytes(actual_p.read_bytes())
@@ -646,12 +705,17 @@ async def generate_image_http(
                 "response_snippet": resp_text[:240],
             }
 
-        # Validasi header gambar via PIL.Image
+        # Validasi dimensi, konversi bersih ke PNG bila ekstensi .png, & cek require_portrait
+        img_w, img_h = 0, 0
         try:
             from PIL import Image  # type: ignore
 
-            with Image.open(out_p) as pil_check:
-                pil_check.verify()
+            with Image.open(out_p) as pil_im:
+                pil_im.load()
+                img_w, img_h = pil_im.size
+                src_fmt = (pil_im.format or "").upper()
+                if out_p.suffix.lower() == ".png" and src_fmt != "PNG":
+                    pil_im.convert("RGBA" if pil_im.mode in ("RGBA", "LA") else "RGB").save(out_p, "PNG")
         except Exception as exc_pil:
             try:
                 out_p.unlink(missing_ok=True)
@@ -661,16 +725,34 @@ async def generate_image_http(
                 "ok": False,
                 "exit_code": EXIT_HTTP_BROKEN,
                 "reason": "HTTP_PROTOCOL_BROKEN",
-                "detail": f"Header gambar tidak valid (PIL verify gagal: {exc_pil}).",
+                "detail": f"Header gambar tidak valid (PIL gagal: {exc_pil}).",
                 "model_used": model_used,
                 "response_snippet": resp_text[:240],
             }
 
+        if require_portrait and img_w > 0 and img_h > 0 and img_w > img_h:
+            try:
+                out_p.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "exit_code": EXIT_NO_IMAGE,
+                "reason": "WRONG_ASPECT_RATIO",
+                "detail": f"Hasil HTTP keluar landscape ({img_w}x{img_h}), wajib portrait 9:16.",
+                "model_used": model_used,
+                "response_snippet": resp_text[:240],
+            }
+
+        final_bytes = out_p.stat().st_size
         return {
             "ok": True,
             "exit_code": EXIT_OK,
             "reason": "OK",
-            "detail": f"Tersimpan {out_p.name} ({out_p.stat().st_size} bytes)",
+            "detail": f"Tersimpan {out_p.name} ({img_w}x{img_h}, {final_bytes} bytes)",
+            "width": img_w,
+            "height": img_h,
+            "bytes": final_bytes,
             "model_used": model_used,
             "response_snippet": resp_text[:240],
         }
@@ -755,7 +837,7 @@ async def analyze_vision_http(
             timeout=30.0,
         )
         _LAST_AUTH_EXPIRED = False
-        resolved_model, model_used = _resolve_model_for_client(client, model)
+        resolved_model, model_used = await _resolve_model_for_client(client, model)
         response = await asyncio.wait_for(
             client.generate_content(
                 prompt,

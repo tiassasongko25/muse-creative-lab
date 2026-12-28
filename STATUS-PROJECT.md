@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-28 21:12 WIB
+- **Terakhir diperbarui:** 2026-12-28 22:02 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -68,6 +68,10 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
 
 ### 2026-12-28
+- **Resolusi Model Dinamis `Neon`, Full-Size PNG, Portrait Guard & Diagnostik Fallback (`gemini_http_engine.py`, `flow_studio_scrapling.py`):**
+  - Resolusi model HTTP kini memanggil `client.list_models()` (cached & dicetak sekali ke log) dengan prioritas default `GEMINI_HTTP_MODEL=neon` (`neon -> carbon -> pro -> default`).
+  - Unduhan gambar HTTP memakai `full_size=True`, konversi ulang bersih ke format PNG valid via `PIL.Image` (mencegah bytes JPEG berkedok `.png`), menyertakan dimensi `WxH` + `bytes` pada log, dan menolak otomatis hasil landscape (`WRONG_ASPECT_RATIO`) saat `require_portrait=True` (mis. `03_first_frame.png`) agar jatuh ke Nyawa 2 (Patchright Chrome 9:16).
+  - Log `[!] [FALLBACK_TO_BROWSER]` kini menampilkan `detail` dan `response_snippet` (maks 220 char) agar penyebab `NO_IMAGE_GENERATED` langsung terbaca di Live Log Stream.
 - **Arsitektur Hybrid 2-Nyawa untuk Flow Studio (`gemini_http_engine.py`, `flow_studio_scrapling.py`, `src/lib/bridge.js`, `src/components/MonitorView.jsx`, `.gitignore`):**
   - Membuat modul mandiri `gemini_http_engine.py`: penyimpanan cookie aman di `~/.muse-gemini-session/` (`icacls` Windows, tanpa log nilai cookie), `harvest_cookies_from_flowstudio_cdp(:9223)` untuk full cookie set, `check_daily_quota()` (cache 60d, fail-open aman), `generate_image_http()` (temporary chat, JPEG ringan `<= 1280px`, validasi PIL + exit code `0-5`), dan `analyze_vision_http()`.
   - Integrasi `GEMINI_IMAGE_DRIVER=hybrid` di `flow_studio_scrapling.py`: pre-flight gate (hard-stop cepat `quota_limit` bila `limit_reached`), `generate_image_asset_hybrid()` (Nyawa 1 HTTP + auto-harvest 1x bila `AUTH_EXPIRED` -> Nyawa 2 auto-fallback Patchright Browser), vision teks hybrid untuk `/analyze-reference-frames` & `audit_video_frames_on_gemini`, upgrade `/health` (`image_driver`, `http_engine_status`, `gemini_quota`), serta endpoint baru `GET /gemini-quota` dan `POST /refresh-gemini-cookies`.

@@ -78,7 +78,7 @@ GEMINI_NOTEBOOK_URL = os.getenv(
 GEMINI_TARGET_MODEL = os.getenv("GEMINI_TARGET_MODEL", "Neon")
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "High")
 GEMINI_IMAGE_DRIVER = os.getenv("GEMINI_IMAGE_DRIVER", "hybrid").strip().lower()
-GEMINI_HTTP_MODEL = os.getenv("GEMINI_HTTP_MODEL", "gemini-carbon").strip()
+GEMINI_HTTP_MODEL = os.getenv("GEMINI_HTTP_MODEL", "neon").strip()
 
 try:
     import gemini_http_engine as ghttp  # type: ignore
@@ -4644,6 +4644,7 @@ async def generate_image_asset_hybrid(
             aspect_ratio=aspect_ratio,
             model=GEMINI_HTTP_MODEL,
             timeout=180,
+            require_portrait=require_portrait_9_16,
         )
         if res.get("exit_code") == ghttp.EXIT_AUTH_EXPIRED:
             print(f"[*] [HTTP_ENGINE] AUTH_EXPIRED pada {label} — panen ulang cookie 1x dari Chrome :9223 lalu retry HTTP...")
@@ -4657,6 +4658,7 @@ async def generate_image_asset_hybrid(
                     aspect_ratio=aspect_ratio,
                     model=GEMINI_HTTP_MODEL,
                     timeout=180,
+                    require_portrait=require_portrait_9_16,
                 )
 
         code = int(res.get("exit_code", 5))
@@ -4677,8 +4679,11 @@ async def generate_image_asset_hybrid(
             print(f"[!] [HTTP_ENGINE] {detail_msg}")
             return False, False
 
+        snippet_dbg = str(res.get("response_snippet") or "").replace("\n", " ").strip()[:220]
+        detail_dbg = str(res.get("detail") or "").replace("\n", " ").strip()[:220]
         print(
-            f"[!] [FALLBACK_TO_BROWSER] HTTP Engine gagal (exit_code={code}, reason={reason}) "
+            f"[!] [FALLBACK_TO_BROWSER] HTTP Engine gagal (exit_code={code}, reason={reason}, "
+            f"detail='{detail_dbg or '-'}', response_snippet='{snippet_dbg or '-'}') "
             f"— otomatis beralih ke Patchright Chrome :9223..."
         )
 
