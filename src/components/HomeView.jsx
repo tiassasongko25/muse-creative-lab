@@ -78,13 +78,28 @@ export default function HomeView({
   function mergeNewerUsage(prev, incoming) {
     if (!incoming || typeof incoming !== "object") return prev;
     const next = { ...prev };
+    const updatedRoles = [];
     for (const [role, entry] of Object.entries(incoming)) {
       if (!entry || typeof entry !== "object") continue;
       const curTs = next[role]?.scraped_at ? new Date(next[role].scraped_at).getTime() : 0;
       const newTs = entry.scraped_at ? new Date(entry.scraped_at).getTime() : 0;
       if (!next[role] || newTs >= curTs) {
         next[role] = entry;
+        updatedRoles.push(role);
       }
+    }
+    if (updatedRoles.length > 0) {
+      setScrapeErrors((prevErr) => {
+        const cleaned = { ...prevErr };
+        let changed = false;
+        updatedRoles.forEach((r) => {
+          if (cleaned[r]) {
+            delete cleaned[r];
+            changed = true;
+          }
+        });
+        return changed ? cleaned : prevErr;
+      });
     }
     return next;
   }
@@ -122,8 +137,8 @@ export default function HomeView({
     }, 1250);
   }
 
-  async function handleScrapeSingleRole(role) {
-    if (scrapingRoles[role] || scrapingAll) return;
+  async function handleScrapeSingleRole(role, { allowDuringAll = false } = {}) {
+    if (scrapingRoles[role] || (!allowDuringAll && scrapingAll)) return;
     setScrapingRoles((prev) => ({ ...prev, [role]: true }));
     setScrapeErrors((prev) => {
       const next = { ...prev };
@@ -132,14 +147,15 @@ export default function HomeView({
     });
     try {
       const res = await scrapeMuseUsage(role);
-      if (res.ok && res.data?.data) {
-        setUsageMap((prev) => mergeNewerUsage(prev, { [role]: res.data.data }));
+      const entry = res.data?.data || res.data?.agents?.[role] || res.data?.results?.[role]?.data || null;
+      if (res.ok && entry) {
+        setUsageMap((prev) => mergeNewerUsage(prev, { [role]: entry }));
         triggerSuccessFlash([role]);
       } else {
         setScrapeErrors((prev) => ({
           ...prev,
           [role]: {
-            message: res.error || "Gagal memindai limit.",
+            message: res.error || `Gagal memindai limit ${role}.`,
             needsLogin: res.status === "needs_login",
           },
         }));
@@ -152,49 +168,19 @@ export default function HomeView({
   async function handleScrapeAllRoles() {
     if (scrapingAll) return;
     setScrapingAll(true);
-    const busyAll = {};
-    AGENTS.forEach((a) => {
-      busyAll[a.name] = true;
-    });
-    setScrapingRoles(busyAll);
     setScrapeErrors({});
     try {
-      const res = await scrapeMuseUsage("semua");
-      if (res.ok && res.data?.results) {
-        const updates = {};
-        const succeeded = [];
-        const errs = {};
-        for (const [r, val] of Object.entries(res.data.results)) {
-          if (val?.ok && val.data) {
-            updates[r] = val.data;
-            succeeded.push(r);
-          } else {
-            errs[r] = {
-              message: val?.error || "Gagal memindai limit.",
-              needsLogin: val?.status === "needs_login",
-            };
-          }
-        }
-        if (Object.keys(updates).length > 0) {
-          setUsageMap((prev) => mergeNewerUsage(prev, updates));
-          triggerSuccessFlash(succeeded);
-        }
-        if (Object.keys(errs).length > 0) {
-          setScrapeErrors(errs);
-        }
-      } else {
-        const fallbackErr = {};
-        AGENTS.forEach((a) => {
-          fallbackErr[a.name] = {
-            message: res.error || "Worker :8767 sedang offline.",
-            needsLogin: res.status === "needs_login",
-          };
-        });
-        setScrapeErrors(fallbackErr);
+      const waves = [
+        ["Manager", "RnD"],
+        ["Eksekusi", "QA"],
+      ];
+      for (const wave of waves) {
+        await Promise.all(
+          wave.map((role) => handleScrapeSingleRole(role, { allowDuringAll: true }))
+        );
       }
     } finally {
       setScrapingAll(false);
-      setScrapingRoles({});
     }
   }
 
@@ -459,7 +445,7 @@ export default function HomeView({
                     : 0;
                 const scrapedTimeLabel =
                   hasLive && liveUsage.scraped_at
-                    ? `Settings • ${formatTimeWIB(liveUsage.scraped_at)} WIB`
+                    ? `Settings · ${formatTimeWIB(liveUsage.scraped_at)}`
                     : "";
 
                 return (
@@ -471,7 +457,7 @@ export default function HomeView({
                         : "border-[#E4E1DA] hover:border-[#CFCBC2]"
                     }`}
                   >
-                    <div>
+                    <div className="flex flex-1 flex-col">
                       <div className="flex items-start gap-4">
                         <div className="h-18 w-18 shrink-0 overflow-hidden rounded-2xl border border-[#E4E1DA] bg-[#F7F6F2]">
                           <img
@@ -533,7 +519,7 @@ export default function HomeView({
                         </div>
                       </div>
 
-                      <p className="mt-3.5 text-sm leading-relaxed text-[#33312D]">{ag.desc}</p>
+                      <p className="mt-3.5 flex-1 text-sm leading-relaxed text-[#33312D]">{ag.desc}</p>
 
                       {/* Animated Limit & Billion Token Progress Bars */}
                       <div className="mt-4 space-y-3 rounded-xl border border-[#E4E1DA] bg-[#F7F6F2] p-3.5">

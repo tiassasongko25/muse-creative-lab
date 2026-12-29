@@ -1905,30 +1905,95 @@ export async function fetchGeminiQuota() {
 }
 
 export async function scrapeMuseUsage(role = "semua") {
-  const isAll = String(role || "").toLowerCase() === "semua";
-  const timeoutMs = isAll ? 40000 : 25000;
+  const cleanRole = String(role || "semua").trim();
+  const isAll = cleanRole.toLowerCase() === "semua";
+  const timeoutMs = isAll ? 90000 : 45000;
+  const startedAtMs = Date.now();
+
+  async function tryRecoverFromCache() {
+    const cacheRes = await fetchLocalUsageCache();
+    if (!cacheRes?.ok || !cacheRes.agents) return null;
+    if (!isAll) {
+      const entry = cacheRes.agents[cleanRole];
+      const ts = entry?.scraped_at ? new Date(entry.scraped_at).getTime() : 0;
+      if (entry && ts >= startedAtMs - 3000) {
+        return {
+          ok: true,
+          recoveredFromCache: true,
+          data: { ok: true, role: cleanRole, data: entry },
+        };
+      }
+      return null;
+    }
+    const freshResults = {};
+    let anyFresh = false;
+    for (const [r, entry] of Object.entries(cacheRes.agents)) {
+      const ts = entry?.scraped_at ? new Date(entry.scraped_at).getTime() : 0;
+      if (entry && ts >= startedAtMs - 3000) {
+        freshResults[r] = { ok: true, role: r, data: entry };
+        anyFresh = true;
+      }
+    }
+    if (anyFresh) {
+      return {
+        ok: true,
+        recoveredFromCache: true,
+        data: { ok: true, role: "semua", results: freshResults, cache: cacheRes },
+      };
+    }
+    return null;
+  }
+
   try {
     const res = await fetch(`${MUSE_WATCHER_URL}/scrape-usage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({ role: cleanRole }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
       return { ok: true, data };
     }
+    const rawErr = String(data.error || "").trim();
+    if (res.status >= 500 || /timeout/i.test(rawErr)) {
+      const recovered = await tryRecoverFromCache();
+      if (recovered) return recovered;
+    }
+    const cleanErr =
+      rawErr && !/:\s*$/.test(rawErr)
+        ? rawErr
+        : `Gagal memindai limit ${cleanRole} (HTTP ${res.status})`;
     return {
       ok: false,
       status: data.status || "",
-      error: data.error || `Gagal memindai limit ${role} (HTTP ${res.status})`,
+      error: cleanErr,
       data,
     };
-  } catch {
+  } catch (err) {
+    const errName = String(err?.name || "");
+    const errMsg = String(err?.message || "").trim();
+    const isTimeout = errName === "TimeoutError" || errName === "AbortError" || /timeout|aborted/i.test(errMsg);
+    if (isTimeout) {
+      const recovered = await tryRecoverFromCache();
+      if (recovered) return recovered;
+      return {
+        ok: false,
+        status: "timeout",
+        error: `Timeout (>${Math.round(timeoutMs / 1000)}d) — worker masih memproses di latar belakang`,
+      };
+    }
+    if (/failed to fetch|networkerror|load failed/i.test(errMsg)) {
+      return {
+        ok: false,
+        status: "offline",
+        error: "Worker lokal :8767 tidak terjangkau",
+      };
+    }
     return {
       ok: false,
-      status: "offline",
-      error: "Worker Muse Watcher (:8767) sedang offline di PC lokal.",
+      status: "error",
+      error: errMsg || "Gagal menghubungi worker :8767",
     };
   }
 }

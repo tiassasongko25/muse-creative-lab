@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-28 22:55 WIB
+- **Terakhir diperbarui:** 2026-12-29 11:15 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -66,6 +66,12 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 ## 5. Catatan Perubahan Terbaru (`>= 2026-12-26`)
 
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
+
+### 2026-12-29
+- **Fix Timeout, Cache-Recovery, 2-Gelombang Refresh Semua & Polesan UI Kartu Agen (`src/lib/bridge.js`, `src/components/HomeView.jsx`, `muse_wake_watcher.py`):**
+  - `muse_wake_watcher.py`: Naikkan timeout `POST /scrape-usage` (`44d` single / `85d` semua) dan pastikan pesan `error` tidak pernah kosong saat `TimeoutError`.
+  - `src/lib/bridge.js`: Naikkan timeout `scrapeMuseUsage()` (`45d` single / `90d` semua), pesan error eksplisit (tanpa teks kosong setelah `:`), serta tambah fallback verifikasi 1x ke `GET :8767/usage-cache` saat timeout agar data baru tetap dianggap sukses.
+  - `src/components/HomeView.jsx`: Ubah **Refresh Semua** menjadi 2 gelombang paralel (`Manager`+`RnD` lalu `Eksekusi`+`QA`), auto-hapus error merah saat data baru masuk, hapus duplikasi `WIB` (`Settings · HH.MM WIB`), dan sejajarkan kotak `Limit Mingguan` di seluruh 4 kartu (`flex-1` pada deskripsi).
 
 ### 2026-12-28
 - **Refresh Limit Akun Muse 0% Token via Modal Settings (`muse_wake_watcher.py`, `supabase/functions/bridge/index.ts`, `src/lib/bridge.js`, `src/components/HomeView.jsx`, `src/components/ChatView.jsx`):**

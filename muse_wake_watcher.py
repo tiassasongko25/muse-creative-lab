@@ -471,9 +471,10 @@ async def scrape_agent_usage(role: str) -> dict[str, Any]:
             )
             return {"ok": True, "role": role, "data": entry}
         except Exception as exc:
-            st["last_error"] = str(exc)
-            emit_log(f"Error scrape usage {role}: {exc}", role=role, level="error")
-            return {"ok": False, "role": role, "error": str(exc)}
+            err_msg = str(exc).strip() or type(exc).__name__
+            st["last_error"] = err_msg
+            emit_log(f"Error scrape usage {role}: {err_msg}", role=role, level="error")
+            return {"ok": False, "role": role, "error": err_msg}
 WAKE_DEBOUNCE_SEC = float(os.getenv("MUSE_WAKE_DEBOUNCE_SEC", "4"))
 WAKE_COOLDOWN_SEC = float(os.getenv("MUSE_WAKE_COOLDOWN_SEC", "25"))
 
@@ -1572,20 +1573,24 @@ async def run_daemon() -> None:
                     ok_any = False
                     for r_name, r_val in zip(targets, results_list):
                         if isinstance(r_val, Exception):
-                            agents_out[r_name] = {"ok": False, "role": r_name, "error": str(r_val)}
+                            err_s = str(r_val).strip() or type(r_val).__name__
+                            agents_out[r_name] = {"ok": False, "role": r_name, "error": err_s}
                         else:
+                            if isinstance(r_val, dict) and not r_val.get("ok") and not str(r_val.get("error") or "").strip():
+                                r_val = {**r_val, "error": f"Gagal memindai limit {r_name}"}
                             agents_out[r_name] = r_val
                             if isinstance(r_val, dict) and r_val.get("ok"):
                                 ok_any = True
                     return {"ok": ok_any, "role": "semua", "results": agents_out, "cache": _load_usage_cache()}
 
                 fut = asyncio.run_coroutine_threadsafe(_run_scrape(), main_loop)
+                timeout_sec = 85 if len(targets) > 1 else 44
                 try:
-                    timeout_sec = 38 if len(targets) > 1 else 24
                     res_scrape = fut.result(timeout=timeout_sec)
                     self._send_json(200 if res_scrape.get("ok") else 400, res_scrape)
                 except Exception as exc_sc:
-                    self._send_json(500, {"ok": False, "error": f"Timeout/error scrape usage: {exc_sc}"})
+                    err_detail = str(exc_sc).strip() or f"melebihi batas {timeout_sec}d (worker masih memproses di latar belakang)"
+                    self._send_json(500, {"ok": False, "error": f"Timeout/error scrape usage ({type(exc_sc).__name__}): {err_detail}"})
 
             elif route == "/wake":
                 raw_role = str(body.get("role") or "semua").strip()
