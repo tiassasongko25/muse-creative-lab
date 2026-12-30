@@ -1730,7 +1730,7 @@ async def supabase_tiktok_poller() -> None:
 
                 # Trigger 2: Auto-Chain AMAN HANYA pada pesan kurasi Manager -> Eksekusi di #PROJECT-...
                 # (Auto-chain pada SHOPEE_ENRICHED_FOR_EKSEKUSI dinonaktifkan karena Manager belum memilih produk final)
-                recipient_low = str(m.get("recipient") or "").strip().lower()
+                recipient_low = str(msg.get("recipient") or "").strip().lower()
                 if (
                     sender.lower() == "manager"
                     and recipient_low == "eksekusi"

@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-29 11:15 WIB
+- **Terakhir diperbarui:** 2026-12-30 11:45 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -66,6 +66,10 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 ## 5. Catatan Perubahan Terbaru (`>= 2026-12-26`)
 
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
+
+### 2026-12-30
+- **Fix Bug `NameError: name 'm' is not defined` di Poller TikTok Scout (`tiktok_scout_scrapling.py`):**
+  - Memperbaiki referensi `m.get("recipient")` menjadi `msg.get("recipient")` pada blok Trigger 2 Auto-Chain (`Manager -> Eksekusi`) agar poller `:8768` bebas spam error.
 
 ### 2026-12-29
 - **Fix Timeout, Cache-Recovery, 2-Gelombang Refresh Semua & Polesan UI Kartu Agen (`src/lib/bridge.js`, `src/components/HomeView.jsx`, `muse_wake_watcher.py`):**
