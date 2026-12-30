@@ -6725,7 +6725,7 @@ async def run_render_pipeline(
             task_id=task_id or clean_tid,
             event_type="FLOW_RENDER_READY",
             content=summary,
-            metadata={**results, "stage": "completed", "files": saved_list, "public_urls": results.get("public_urls") or {}},
+            metadata={**results, "stage": "awaiting_video_audit", "files": saved_list, "public_urls": results.get("public_urls") or {}},
         )
     else:
         results["stage"] = "incomplete"

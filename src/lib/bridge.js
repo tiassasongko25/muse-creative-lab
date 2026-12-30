@@ -955,31 +955,41 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
       } else if (dbStatus === "archived") {
         stageKey = "archived";
         stageLabel = "Diarsipkan";
+      } else if (dbStatus === "awaiting_tiktok_dna") {
+        stageKey = "awaiting_tiktok_dna";
+        stageLabel = "Beku: Scout TikTok";
+      } else if (dbStatus === "tiktok_scout_failed") {
+        stageKey = "tiktok_scout_failed";
+        stageLabel = "Scout TikTok Gagal";
       } else if (
         dbStatus === "incomplete" ||
-        (p.isIncomplete && !p.isRendered && dbStatus !== "completed")
+        (p.isIncomplete && !p.isRendered && !["completed", "ready_to_publish", "published", "awaiting_video_audit"].includes(dbStatus))
       ) {
         stageKey = "incomplete";
         stageLabel = "Render Belum Lengkap";
-      } else if (dbStatus === "flow_video_qa_review") {
-        stageKey = "flow_video_qa_review";
+      } else if (dbStatus === "video_revision_needed") {
+        stageKey = "video_revision_needed";
+        stageLabel = "Perlu Revisi Video";
+      } else if (dbStatus === "awaiting_video_audit" || dbStatus === "flow_video_qa_review") {
+        stageKey = "awaiting_video_audit";
         stageLabel = "Audit Video QA";
       } else if (
-        p.isRendered ||
-        dbStatus === "completed" ||
         dbStatus === "published" ||
-        dbStatus === "flow_render_ready" ||
-        dbStatus === "ready_to_publish" ||
-        dbLastEvent === "OWNER_PUBLISH_APPROVED" ||
         dbLastEvent === "OWNER_PUBLISHED"
       ) {
         stageKey = "rendered";
-        stageLabel =
-          dbStatus === "published" || dbLastEvent === "OWNER_PUBLISHED"
-            ? "Sudah Publish ✓"
-            : dbLastEvent === "OWNER_PUBLISH_APPROVED"
-              ? "Siap Publish ✓"
-              : "Rendered";
+        stageLabel = "Sudah Publish ✓";
+      } else if (
+        dbStatus === "ready_to_publish" ||
+        dbStatus === "completed" ||
+        dbLastEvent === "OWNER_PUBLISH_APPROVED" ||
+        dbLastEvent === "QA_VIDEO_AUDIT_PASSED"
+      ) {
+        stageKey = "ready_to_publish";
+        stageLabel = "Siap Publish ✓";
+      } else if (p.isRendered || dbStatus === "flow_render_ready") {
+        stageKey = "awaiting_video_audit";
+        stageLabel = "Audit Video QA";
       } else if (p.hasVisualBoard || dbLastEvent === "FLOW_VISUAL_ASSETS_READY") {
         stageKey = "rendering";
         stageLabel = "Visual Board Siap • Rendering";
@@ -1000,6 +1010,9 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
           stageKey = "naskah";
           stageLabel = "Naskah";
         }
+      } else if (dbStatus === "tiktok_dna_ready") {
+        stageKey = "tiktok_dna_ready";
+        stageLabel = "Visual DNA Siap";
       } else if (isEnrichedStage) {
         stageKey = "curate";
         stageLabel = "Kurasi Manager";
@@ -1062,6 +1075,8 @@ export function computeProjects(messages, tasksMap = {}, folderOverrides = {}) {
         topicLabel,
         stageKey,
         stageLabel,
+        dbStatus,
+        isTiktokFrozen: dbStatus === "awaiting_tiktok_dna",
         stepTimings,
         totalDurationLabel,
       };
@@ -1388,6 +1403,30 @@ export async function archiveProjectTask(taskId, archived = true) {
   }
 }
 
+export async function unfreezeTiktokGate(taskId) {
+  const cleanTid = String(taskId || "").trim();
+  const token = getSavedToken();
+  if (!cleanTid) return { ok: false, error: "task_id tidak valid." };
+  if (!token) return { ok: false, error: "Token akses belum diatur." };
+  try {
+    const res = await fetch(BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "unfreeze_tiktok_gate", task_id: cleanTid }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: data.error || `Gagal buka kunci (HTTP ${res.status})` };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Gagal menghubungi server bridge." };
+  }
+}
+
 export async function markProjectPublished(taskId, published = true) {
   const clean = String(taskId || "").trim();
   if (!isProjectTaskId(clean)) return { ok: false, error: "task_id proyek tidak valid." };
@@ -1445,6 +1484,10 @@ export function extractPublishKitData(taskId, messages = [], projectObj = null) 
 
   let videoUrl = "";
   let hasVideo = false;
+  let latestRenderMsgId = 0;
+  let qaPassMsgId = 0;
+  let finalApprovalMsgId = 0;
+  let latestRevisionMsgId = 0;
   let productName = "";
   let priceText = "";
   let productUrl = "";
@@ -1466,6 +1509,7 @@ export function extractPublishKitData(taskId, messages = [], projectObj = null) 
 
     if (/FLOW_RENDER_READY/i.test(b) && (!meta || meta.video_saved !== false)) {
       hasVideo = true;
+      if (m.id > latestRenderMsgId) latestRenderMsgId = m.id;
       const u = meta?.public_urls?.video;
       if (typeof u === "string" && u.startsWith("http")) videoUrl = u;
     }
@@ -1495,6 +1539,51 @@ export function extractPublishKitData(taskId, messages = [], projectObj = null) 
   }
 
   if (!hasVideo) return null;
+
+  // Hitung status Audit Video berdasarkan kronologi SETELAH FLOW_RENDER_READY terbaru (abaikan audit lama)
+  for (const m of roomMsgs) {
+    if (m.id <= latestRenderMsgId) continue;
+    const b = String(m.body || "");
+    const meta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+    if (/FLOW_VIDEO_QA_CHECK/i.test(b)) {
+      const aSt = String(meta?.audit_status || "").toUpperCase();
+      if (/FAIL|REVISI|GLITCH/.test(aSt)) {
+        latestRevisionMsgId = Math.max(latestRevisionMsgId, m.id);
+      }
+      continue;
+    }
+    if (m.sender === "QA") {
+      if (/\b(REVISI|TIDAK\s+LOLOS|PERLU\s+PERBAIKAN|VISUAL_FAIL|VISUAL_GLITCH)\b/i.test(b)) {
+        latestRevisionMsgId = Math.max(latestRevisionMsgId, m.id);
+      } else if (/\b(LOLOS|VISUAL_PASS|SIAP\s+PUBLISH)\b/i.test(b)) {
+        qaPassMsgId = Math.max(qaPassMsgId, m.id);
+      }
+    } else if (m.sender === "Owner" && /\b(PERLU\s+PENYESUAIAN|TIDAK\s+SETUJU|REVISI)\b/i.test(b)) {
+      latestRevisionMsgId = Math.max(latestRevisionMsgId, m.id);
+    } else if (
+      m.sender !== "Owner" &&
+      m.recipient === "Owner" &&
+      /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(b)
+    ) {
+      if (qaPassMsgId > latestRevisionMsgId) {
+        finalApprovalMsgId = Math.max(finalApprovalMsgId, m.id);
+      }
+    }
+  }
+
+  const dbSt = String(projectObj?.dbStatus || "").toLowerCase();
+  const latestPassId = Math.max(qaPassMsgId, finalApprovalMsgId);
+  const isDbReady = dbSt === "ready_to_publish" || dbSt === "published";
+  const isVideoAuditPassed =
+    (latestPassId > 0 && latestPassId > latestRevisionMsgId) ||
+    (isDbReady && latestRevisionMsgId === 0);
+  const videoAuditState = isVideoAuditPassed
+    ? "passed"
+    : dbSt === "video_revision_needed" || latestRevisionMsgId > latestPassId
+      ? "revision_needed"
+      : "awaiting_audit";
+  const anchorMessageId = finalApprovalMsgId || qaPassMsgId || latestRenderMsgId;
+
   if (!videoUrl && storageBase) {
     videoUrl = `${storageBase}/storage/v1/object/public/project-assets/${encodeURIComponent(cleanTid)}/04_video.mp4`;
   }
@@ -1608,6 +1697,9 @@ export function extractPublishKitData(taskId, messages = [], projectObj = null) 
     captionReels,
     onScreenText,
     isPublished: Boolean(projectObj?.isPublished || isTaskPublishedLocal(cleanTid)),
+    isVideoAuditPassed,
+    videoAuditState,
+    anchorMessageId,
   };
 }
 

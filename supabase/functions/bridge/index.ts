@@ -9,9 +9,11 @@ const corsHeaders = {
 const EVENT_STATUS_MAP: Record<string, string> = {
   SHOPEE_CANDIDATES_READY: "drafting",
   SHOPEE_ENRICHED_FOR_EKSEKUSI: "enriched",
+  TIKTOK_SCOUT_STARTED: "awaiting_tiktok_dna",
+  TIKTOK_SCOUT_ERROR: "tiktok_scout_failed",
   FLOW_VISUAL_ASSETS_READY: "rendering",
-  FLOW_VIDEO_QA_CHECK: "flow_video_qa_review",
-  FLOW_RENDER_READY: "completed",
+  FLOW_VIDEO_QA_CHECK: "awaiting_video_audit",
+  FLOW_RENDER_READY: "awaiting_video_audit",
   FLOW_RENDER_INCOMPLETE: "incomplete",
 };
 
@@ -92,7 +94,7 @@ function buildRoleGuidance(
         : "Mode AFFILIATE V2 + ATURAN-017 (Real-TikTok Adaptive Engine: optik HP ~26mm deep focus tanpa DSLR bokeh; dukung DURASI_MODE: 8S_1CLIP | 16S_2CLIPS | 24S_3CLIPS | 32S_4CLIPS dan FORMAT_AUDIO: AMBIENT_PLUS_AUTO_VO sebagai default review informatif, atau SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK; boleh memakai ENVIRONMENT: TEXT_CONCRETE: <ruang nyata Indonesia> dan CHARACTER: HANDS_ONLY atau CANDID_AUTO: <orang Indonesia biasa> tanpa terpaksa memakai stok IKEA/salon lama; wajib #affiliate).";
 
   if (r === "manager") {
-    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, cek task.render_completed & task.pending_approval_stage (JANGAN menagih ulang approval pra-render jika render_completed=true atau last_event=OWNER_PUBLISH_APPROVED), kunci 1 konsep/produk + rekomendasikan DURASI_MODE (8S_1CLIP/16S_2CLIPS/24S_3CLIPS/32S_4CLIPS) & FORMAT_AUDIO (AMBIENT_PLUS_AUTO_VO / SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) + framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
+    return `${modeHint} Manager: jaga estafet tanpa hilang konteks, cek task.render_completed, task.pipeline_frozen, & task.pending_approval_stage (JANGAN menagih ulang approval pra-render jika render_completed=true atau last_event=OWNER_PUBLISH_APPROVED). Jika mode AFFILIATE, brief belum punya arahan visual spesifik, dan adaptive_visual_references belum punya referensi relevan untuk produk terpilih, WAJIB kirim [SCOUT-TIKTOK: <keyword bersih 1 produk>] dulu (JANGAN langsung ke Eksekusi sampai TIKTOK_TREND_READY masuk). Kunci 1 konsep/produk + rekomendasikan DURASI_MODE (8S_1CLIP/16S_2CLIPS/24S_3CLIPS/32S_4CLIPS) & FORMAT_AUDIO (AMBIENT_PLUS_AUTO_VO / SILENT_ACTION_BROLL / HANDS_ONLY_POV / CASUAL_NATIVE_TALK) + framing sesuai fisik produk, kirim ringkasan 3 baris + [APPROVAL] ke Owner setelah QA lolos.${refHint}`;
   }
   if (r === "rnd") {
     return `${modeHint} RnD: fokus riset pasar nyata, kirim [CEK-SHOPEE: <keyword>], [RUN_SHOPEE_SCOUT], atau [SCOUT-TIKTOK: <keyword>], susun angle, rekomendasi DURASI_MODE & FORMAT_AUDIO, & 3 hook aksi fisik berbasis fakta.${refHint}`;
@@ -562,6 +564,8 @@ Deno.serve(async (req) => {
       monetization_model: string;
       status: string;
       last_event: string;
+      pipeline_frozen: boolean;
+      freeze_reason: string;
       render_completed: boolean;
       pending_approval_stage: "none" | "pre_render" | "final_publish";
       context_summary: string;
@@ -571,6 +575,8 @@ Deno.serve(async (req) => {
       monetization_model: isGeneral ? "Brainstorming / Eksplorasi" : "",
       status: isGeneral ? "discussion" : "drafting",
       last_event: "",
+      pipeline_frozen: false,
+      freeze_reason: "",
       render_completed: false,
       pending_approval_stage: "none",
       context_summary: isGeneral
@@ -592,6 +598,7 @@ Deno.serve(async (req) => {
             : {};
         const rawSt = String(taskRow.status || "drafting").toLowerCase();
         const rawLe = String(taskRow.last_event || "").toUpperCase();
+        const isFrozen = rawSt === "awaiting_tiktok_dna";
         taskInfo = {
           task_id: queryTaskId,
           project_type: String(
@@ -602,9 +609,13 @@ Deno.serve(async (req) => {
           ),
           status: rawSt,
           last_event: rawLe,
+          pipeline_frozen: isFrozen,
+          freeze_reason: isFrozen
+            ? "TikTok Scout sedang mengambil & menyimpan Visual DNA ke database."
+            : "",
           render_completed:
-            rawSt === "completed" ||
-            ["FLOW_RENDER_READY", "OWNER_PUBLISH_APPROVED"].includes(rawLe),
+            ["completed", "ready_to_publish", "published", "awaiting_video_audit"].includes(rawSt) ||
+            ["FLOW_RENDER_READY", "OWNER_PUBLISH_APPROVED", "QA_VIDEO_AUDIT_PASSED"].includes(rawLe),
           pending_approval_stage: "none",
           context_summary: String(
             taskRow.context_summary || tMeta.context_summary || "",
@@ -1148,6 +1159,34 @@ Deno.serve(async (req) => {
         .eq("id", refId);
       if (delErr) return json({ ok: false, error: delErr.message }, 500);
       return json({ ok: true, deleted_id: refId });
+    }
+
+    // Buka kunci manual TikTok Freeze Gate oleh Owner (Owner only)
+    if (payload.action === "unfreeze_tiktok_gate") {
+      if (!isOwnerCaller) {
+        return json({ ok: false, error: "Hanya Owner yang dapat membuka kunci manual TikTok Freeze Gate." }, 403);
+      }
+      const ufTid = sanitizeTaskId(payload.task_id);
+      if (!ufTid) return json({ ok: false, error: "task_id tidak valid" }, 400);
+      const nowIso = new Date().toISOString();
+      const { error: ufErr } = await supabase
+        .from("tasks")
+        .upsert(
+          {
+            task_id: ufTid,
+            status: "tiktok_dna_ready",
+            last_event: "OWNER_UNFREEZE_TIKTOK_GATE",
+            updated_at: nowIso,
+          },
+          { onConflict: "task_id" },
+        );
+      if (ufErr) return json({ ok: false, error: ufErr.message }, 500);
+      return json({
+        ok: true,
+        task_id: ufTid,
+        status: "tiktok_dna_ready",
+        last_event: "OWNER_UNFREEZE_TIKTOK_GATE",
+      });
     }
 
     // Arsipkan / pulihkan proyek (Owner only): status "archived" + last_event OWNER_ARCHIVED, atau kembali "active"
@@ -1789,7 +1828,32 @@ Deno.serve(async (req) => {
       insertedId = normalTry.data.id;
     }
 
-    // State Machine public.tasks: drafting -> enriched -> qa_review -> awaiting_owner_approval -> rendering -> completed / cancelled
+    // Hard-Block Freeze Gate: tolak draf naskah/prompting Eksekusi selama proyek berstatus awaiting_tiktok_dna
+    if (
+      taskId &&
+      /^PROJECT-/i.test(taskId) &&
+      sender.toLowerCase() === "eksekusi" &&
+      (isProdDraft || /\bBAGIAN\s*[123]\b/i.test(finalBody))
+    ) {
+      const { data: freezeRow } = await supabase
+        .from("tasks")
+        .select("status")
+        .eq("task_id", taskId)
+        .maybeSingle();
+      if (String(freezeRow?.status || "").toLowerCase() === "awaiting_tiktok_dna") {
+        return json(
+          {
+            ok: false,
+            error: "PIPELINE_FROZEN_TIKTOK_SCOUT",
+            resolution:
+              "Alur dibekukan sementara karena TikTok Scout sedang mengambil & menyimpan Visual DNA ke database. Tunggu hingga TIKTOK_TREND_READY masuk.",
+          },
+          409,
+        );
+      }
+    }
+
+    // State Machine public.tasks: drafting -> enriched -> awaiting_tiktok_dna -> tiktok_dna_ready -> qa_review -> awaiting_owner_approval -> rendering -> awaiting_video_audit -> video_revision_needed / ready_to_publish -> completed / published
     let taskUpdated = false;
     let nextTaskStatus = "";
     let nextTaskEvent = eventType || "";
@@ -1798,16 +1862,66 @@ Deno.serve(async (req) => {
         ? taskId
         : null;
 
-    if (targetStateTid && eventType && EVENT_STATUS_MAP[eventType]) {
+    if (
+      targetStateTid &&
+      (eventType === "TIKTOK_SCOUT_STARTED" || /\[SCOUT-TIKTOK:\s*[^\]]+\]/i.test(finalBody))
+    ) {
+      nextTaskStatus = "awaiting_tiktok_dna";
+      nextTaskEvent = "TIKTOK_SCOUT_LOCKED";
+    } else if (targetStateTid && eventType === "TIKTOK_TREND_READY") {
+      const dbSavedOk =
+        metadata &&
+        metadata.db_saved === true &&
+        Number(metadata.saved_count || 0) > 0;
+      if (dbSavedOk) {
+        nextTaskStatus = "tiktok_dna_ready";
+        nextTaskEvent = "TIKTOK_TREND_READY";
+      }
+    } else if (targetStateTid && eventType === "TIKTOK_SCOUT_ERROR") {
+      nextTaskStatus = "tiktok_scout_failed";
+      nextTaskEvent = "TIKTOK_SCOUT_ERROR";
+    } else if (targetStateTid && eventType && EVENT_STATUS_MAP[eventType]) {
       if (eventType === "FLOW_RENDER_READY") {
         nextTaskStatus =
-          metadata && metadata.video_saved === true ? "completed" : "incomplete";
+          metadata && metadata.video_saved === true
+            ? "awaiting_video_audit"
+            : "incomplete";
+      } else if (eventType === "FLOW_VIDEO_QA_CHECK") {
+        const auditSt = String(metadata?.audit_status || "").toUpperCase();
+        nextTaskStatus = /FAIL|REVISI|GLITCH/.test(auditSt)
+          ? "video_revision_needed"
+          : "awaiting_video_audit";
       } else {
         nextTaskStatus = EVENT_STATUS_MAP[eventType];
       }
     } else if (targetStateTid && eventType === "FLOW_RENDER_INCOMPLETE") {
       nextTaskStatus = "incomplete";
       nextTaskEvent = "FLOW_RENDER_INCOMPLETE";
+    } else if (targetStateTid && sender === "QA") {
+      // Cek apakah proyek sudah memiliki FLOW_RENDER_READY -> ini adalah audit video final QA
+      const { data: renderRowsQa } = await supabase
+        .from("messages")
+        .select("id, metadata")
+        .eq("task_id", targetStateTid)
+        .ilike("body", "%FLOW_RENDER_READY%")
+        .limit(5);
+      const hasRenderedVideoQa =
+        Array.isArray(renderRowsQa) &&
+        renderRowsQa.some(
+          (r) =>
+            !r?.metadata ||
+            typeof r.metadata !== "object" ||
+            (r.metadata as Record<string, unknown>).video_saved !== false,
+        );
+      if (hasRenderedVideoQa) {
+        if (/\b(REVISI|TIDAK\s+LOLOS|PERLU\s+PERBAIKAN|VISUAL_FAIL|VISUAL_GLITCH)\b/i.test(finalBody)) {
+          nextTaskStatus = "video_revision_needed";
+          nextTaskEvent = "QA_VIDEO_REVISION_NEEDED";
+        } else if (/\b(LOLOS|VISUAL_PASS|SIAP\s+PUBLISH)\b/i.test(finalBody)) {
+          nextTaskStatus = "ready_to_publish";
+          nextTaskEvent = "QA_VIDEO_AUDIT_PASSED";
+        }
+      }
     } else if (targetStateTid && isProdDraft && recipient.toLowerCase() === "qa") {
       nextTaskStatus = "qa_review";
       nextTaskEvent = "EKSEKUSI_DRAFT_TO_QA";
@@ -1817,7 +1931,7 @@ Deno.serve(async (req) => {
       recipient === "Owner" &&
       /\[(APPROVAL|ESKALASI|BUTUH[- ]APPROVAL)\b/i.test(finalBody)
     ) {
-      // Cegah regresi status completed/published -> awaiting_owner_approval pada Approval 2 pasca-render
+      // Cegah regresi status ready_to_publish/completed/published -> awaiting_owner_approval pada Approval 2 pasca-render
       const { data: existingTask } = await supabase
         .from("tasks")
         .select("status, last_event")
@@ -1826,10 +1940,8 @@ Deno.serve(async (req) => {
       const curSt = String(existingTask?.status || "").toLowerCase();
       const curEv = String(existingTask?.last_event || "").toUpperCase();
       let alreadyRendered =
-        curSt === "completed" ||
-        curSt === "published" ||
-        curEv === "FLOW_RENDER_READY" ||
-        curEv === "OWNER_PUBLISH_APPROVED";
+        ["completed", "ready_to_publish", "published", "awaiting_video_audit"].includes(curSt) ||
+        ["FLOW_RENDER_READY", "OWNER_PUBLISH_APPROVED", "QA_VIDEO_AUDIT_PASSED"].includes(curEv);
       if (!alreadyRendered) {
         const { data: renderRows } = await supabase
           .from("messages")
@@ -1850,7 +1962,12 @@ Deno.serve(async (req) => {
         }
       }
       if (alreadyRendered) {
-        nextTaskStatus = curSt === "published" ? "published" : "completed";
+        nextTaskStatus =
+          curSt === "published"
+            ? "published"
+            : curSt === "completed"
+              ? "completed"
+              : "ready_to_publish";
         nextTaskEvent = "AWAITING_FINAL_PUBLISH_APPROVAL";
       } else {
         nextTaskStatus = "awaiting_owner_approval";

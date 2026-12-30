@@ -40,6 +40,7 @@ import {
   triggerFlowStudioPipeline,
   triggerTikTokScout,
   extractPublishKitData,
+  unfreezeTiktokGate,
 } from "../lib/bridge";
 import {
   ACCEPT_ATTR,
@@ -126,6 +127,7 @@ export default function ChatView({
   const [assetFilename, setAssetFilename] = useState("");
   const [endorseMode, setEndorseMode] = useState(false);
   const [scoutBusy, setScoutBusy] = useState(false);
+  const [unfreezeBusy, setUnfreezeBusy] = useState(false);
   const feedRef = useRef(null);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -636,6 +638,46 @@ export default function ChatView({
           <span className="min-w-0 flex-1 truncate text-[#5E5A53]" title={projectObj.contextSummary}>
             <strong className="text-[#1A1917]">Konteks:</strong> {projectObj.contextSummary}
           </span>
+          {publishKit?.isVideoAuditPassed && (
+            <button
+              type="button"
+              onClick={() => {
+                document
+                  .getElementById("publish-kit-card")
+                  ?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+              className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full bg-[#1E6B52] px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs transition-colors hover:bg-[#16533F]"
+            >
+              <span>📦 Publish Kit</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Banner Freeze TikTok Scout (ketika proyek berstatus awaiting_tiktok_dna) */}
+      {!isGeneral && projectObj?.dbStatus === "awaiting_tiktok_dna" && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#F59E0B]/50 bg-[#FFFBEB] px-4 py-2 text-xs text-[#78350F] sm:px-6">
+          <span className="font-semibold">
+            🔒 Alur dibekukan — TikTok Scout sedang mencari &amp; menyimpan Visual DNA ke database...
+          </span>
+          <button
+            type="button"
+            disabled={unfreezeBusy}
+            onClick={async () => {
+              setUnfreezeBusy(true);
+              const res = await unfreezeTiktokGate(projectObj.id);
+              setUnfreezeBusy(false);
+              if (res.ok) {
+                setSendFeedback("Kunci TikTok Scout dibuka manual. Alur proyek aktif kembali.");
+                if (onRefresh) onRefresh();
+              } else {
+                setSendFeedback(res.error || "Gagal membuka kunci manual.");
+              }
+            }}
+            className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-[#D97706] bg-white px-2.5 py-1 text-[11px] font-bold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-60"
+          >
+            {unfreezeBusy ? "Membuka..." : "Buka Kunci Manual"}
+          </button>
         </div>
       )}
 
@@ -653,32 +695,35 @@ export default function ChatView({
           </div>
         ) : (
           visibleMessages.map((m) => (
-            <MessageBubble
-              key={m.id}
-              m={m}
-              allMessages={allMessages}
-              reactions={reactionsMap[m.id] || []}
-              expanded={Boolean(expandedIds[m.id])}
-              onToggleExpand={toggleExpand}
-              copied={copiedId === m.id}
-              projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
-              onCopy={handleCopyDraft}
-              onReact={onReact}
-              onDecideApproval={onDecideApproval}
-              onProposalDecision={onProposalDecision}
-              onOpenProject={onOpenProject}
-              onPreviewImage={onPreviewImage}
-            />
+            <div key={m.id} className="space-y-3">
+              <MessageBubble
+                m={m}
+                allMessages={allMessages}
+                reactions={reactionsMap[m.id] || []}
+                expanded={Boolean(expandedIds[m.id])}
+                onToggleExpand={toggleExpand}
+                copied={copiedId === m.id}
+                projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
+                videoAuditState={publishKit?.videoAuditState || ""}
+                onCopy={handleCopyDraft}
+                onReact={onReact}
+                onDecideApproval={onDecideApproval}
+                onProposalDecision={onProposalDecision}
+                onOpenProject={onOpenProject}
+                onPreviewImage={onPreviewImage}
+              />
+              {publishKit?.isVideoAuditPassed && publishKit.anchorMessageId === m.id && (
+                <div id="publish-kit-card">
+                  <PublishKitCard
+                    kit={publishKit}
+                    allMessages={allMessages}
+                    projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
+                    onRefresh={onRefresh}
+                  />
+                </div>
+              )}
+            </div>
           ))
-        )}
-
-        {publishKit && (
-          <PublishKitCard
-            kit={publishKit}
-            allMessages={allMessages}
-            projectType={currentProjectType === "general" ? "affiliate" : currentProjectType}
-            onRefresh={onRefresh}
-          />
         )}
 
         {typingAgents.length > 0 && (

@@ -1511,6 +1511,7 @@ export default function MessageBubble({
   onToggleExpand,
   copied,
   projectType = "affiliate",
+  videoAuditState = "",
   onCopy,
   onReact,
   onDecideApproval,
@@ -1906,8 +1907,20 @@ export default function MessageBubble({
               </span>
             )}
             {isFlowRenderReady && (
-              <span className="rounded-full bg-[#EDF5F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E6B52]">
-                Render Flow Selesai
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  videoAuditState === "revision_needed"
+                    ? "bg-[#FEE2E2] text-[#991B1B]"
+                    : videoAuditState === "awaiting_audit"
+                      ? "bg-[#FEF3C7] text-[#92400E]"
+                      : "bg-[#EDF5F1] text-[#1E6B52]"
+                }`}
+              >
+                {videoAuditState === "revision_needed"
+                  ? "⚠️ Perlu Revisi Audit"
+                  : videoAuditState === "awaiting_audit"
+                    ? "⏳ Pratinjau Video — Menunggu Audit Final QA"
+                    : "Render Flow Selesai"}
               </span>
             )}
             {isFlowRenderIncomplete && (

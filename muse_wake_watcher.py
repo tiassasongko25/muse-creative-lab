@@ -1175,6 +1175,32 @@ def clear_pending_wake_queues() -> None:
         PENDING_WAKE_TIMERS[r] = None
 
 
+def _is_task_frozen_tiktok_sync(task_id: str) -> bool:
+    """Cek status tabel public.tasks di Supabase: True jika sedang awaiting_tiktok_dna."""
+    tid = str(task_id or "").strip()
+    if not tid or not tid.upper().startswith("PROJECT-"):
+        return False
+    key = str(CONFIG.get("supabase_key") or "").strip()
+    if not key:
+        return False
+    try:
+        from urllib.parse import quote
+
+        url = f"{CONFIG['supabase_url']}/rest/v1/tasks?task_id=eq.{quote(tid)}&select=status&limit=1"
+        req = Request(
+            url,
+            headers={"apikey": key, "Authorization": f"Bearer {key}", "Accept": "application/json"},
+            method="GET",
+        )
+        with urlopen(req, timeout=6) as resp:
+            rows = json.loads(resp.read().decode("utf-8", errors="ignore") or "[]")
+            if isinstance(rows, list) and rows:
+                return str(rows[0].get("status") or "").strip().lower() == "awaiting_tiktok_dna"
+    except Exception:
+        pass
+    return False
+
+
 async def _flush_role_wake_queue(role: str) -> None:
     """Tunggu debounce 4 detik (+ sisa cooldown 25 detik per role) lalu gabungkan semua pesan ke 1x wake."""
     try:
@@ -1194,6 +1220,27 @@ async def _flush_role_wake_queue(role: str) -> None:
             return
         if check_global_hibernation():
             return
+
+        # Freeze Gate TikTok Scout: tahan bangun Eksekusi jika proyek masih awaiting_tiktok_dna
+        if role == "Eksekusi":
+            unfrozen_items: list[dict[str, Any]] = []
+            checked_cache: dict[str, bool] = {}
+            for it in items:
+                t_id = str(it.get("task_id") or "").strip()
+                if t_id.upper().startswith("PROJECT-"):
+                    if t_id not in checked_cache:
+                        checked_cache[t_id] = await asyncio.to_thread(_is_task_frozen_tiktok_sync, t_id)
+                    if checked_cache[t_id]:
+                        emit_log(
+                            f"[FREEZE] Menahan bangun Eksekusi untuk {t_id} karena TikTok Scout belum selesai menyimpan Visual DNA ke DB",
+                            role=role,
+                            level="warn",
+                        )
+                        continue
+                unfrozen_items.append(it)
+            items = unfrozen_items
+            if not items:
+                return
 
         smart_prompt = build_smart_wake_prompt(items)
         ids_summary = ",".join(str(i.get("id")) for i in items if i.get("id") is not None)

@@ -1,6 +1,6 @@
 # STATUS-PROJECT — Muse Creative Lab
 
-- **Terakhir diperbarui:** 2026-12-30 11:45 WIB
+- **Terakhir diperbarui:** 2026-12-30 15:25 WIB
 - **Direktori proyek:** `C:\Users\Tias\.gemini\antigravity\scratch\bridge-tim-muse-react`
 - **Salinan otomatis Google Drive:** `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.md` dan `G:\My Drive\Muse-Creative-Lab\STATUS-PROJECT.pdf`
 - **Arsip changelog lama (`<= 2026-12-25`):** `CHANGELOG-ARCHIVE.md`
@@ -68,6 +68,9 @@ Dijalankan sunyi lewat `start-background-studio.vbs` / `scripts/start-background
 > Riwayat perubahan `<= 2026-12-25` diarsipkan di `CHANGELOG-ARCHIVE.md`.
 
 ### 2026-12-30
+- **TikTok Freeze Gate + Audit Video Gate & Kronologis `PublishKitCard` (`bridge/index.ts`, `tiktok_scout_scrapling.py`, `muse_wake_watcher.py`, `flow_studio_scrapling.py`, `bridge.js`, `ChatView.jsx`, `MessageBubble.jsx`):**
+  - **Hard Freeze Gate TikTok Scout:** `[SCOUT-TIKTOK: ...]` / `TIKTOK_SCOUT_STARTED` mengunci proyek ke `awaiting_tiktok_dna` (draf `Eksekusi` ditolak HTTP `409 PIPELINE_FROZEN_TIKTOK_SCOUT`, watcher `:8767` menahan wake `Eksekusi`), hanya terbuka (`tiktok_dna_ready`) saat `TIKTOK_TREND_READY` membawa `db_saved: true` & `saved_count > 0` (atau `TIKTOK_SCOUT_ERROR` -> `tiktok_scout_failed`, plus action `unfreeze_tiktok_gate` untuk tombol **Buka Kunci Manual** di banner Freeze `ChatView.jsx`).
+  - **Pemisahan Status Pasca-Render & Kronologis `PublishKitCard`:** `FLOW_RENDER_READY` kini menyetel `awaiting_video_audit` (bukan `completed`), `QA` revisi menyetel `video_revision_needed`, dan `QA` lolos menyetel `ready_to_publish`. `PublishKitCard` hanya tampil setelah `isVideoAuditPassed === true` dan dirender **kronologis** menempel di pesan audit/approval final (ditambah pil `📦 Publish Kit` di Sticky Brief Bar).
 - **Fix Bug `NameError: name 'm' is not defined` di Poller TikTok Scout (`tiktok_scout_scrapling.py`):**
   - Memperbaiki referensi `m.get("recipient")` menjadi `msg.get("recipient")` pada blok Trigger 2 Auto-Chain (`Manager -> Eksekusi`) agar poller `:8768` bebas spam error.
 

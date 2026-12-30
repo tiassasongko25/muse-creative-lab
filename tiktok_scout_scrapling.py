@@ -1449,17 +1449,29 @@ async def run_discover_trend(
         if not candidates:
             post_to_muse_bridge(
                 sender="TikTokScout",
-                recipient="semua",
+                recipient="Manager" if str(origin_tid or "").upper().startswith("PROJECT-") else "semua",
                 task_id=origin_tid,
                 event_type="TIKTOK_SCOUT_ERROR",
                 content=(
                     f"[TIKTOK_SCOUT_ERROR] Tidak ditemukan video TikTok publik untuk '{kw}' lewat No-Login Web Discovery. "
                     f"Coba keyword yang lebih spesifik atau tempel 1 URL TikTok manual di Trend & Prompt Lab."
                 ),
-                metadata={"stage": "no_candidates", "keyword": kw, "category": cat},
+                metadata={"stage": "no_candidates", "keyword": kw, "category": cat, "db_saved": False, "saved_count": 0},
             )
             return {"ok": False, "error": "no_candidates", "keyword": kw}
 
+        is_project_room = str(origin_tid or "").upper().startswith("PROJECT-")
+        if is_project_room:
+            post_to_muse_bridge(
+                sender="TikTokScout",
+                recipient="Manager",
+                task_id=origin_tid,
+                event_type="TIKTOK_SCOUT_STARTED",
+                content=f"[STATUS: TIKTOK_SCOUT_STARTED] Mengambil & membedah Visual DNA TikTok untuk '{kw}' (Kategori: {cat})...",
+                metadata={"stage": "awaiting_tiktok_dna", "keyword": kw, "category": cat},
+            )
+
+        saved_reference_ids: list[str] = []
         slug_kw = sanitize_slug(kw or cat)
         for idx, cand in enumerate(candidates, start=1):
             if STOP_REQUESTED or len(saved_refs) >= limit:
@@ -1571,7 +1583,11 @@ async def run_discover_trend(
                 print(f"[ABORTED-BY-STOP] Buang hasil TIKTOK_TREND_READY '{kw}' ({vid_id}) karena /stop-all diterima.")
                 return {"aborted": True, "reason": "aborted_by_stop", "keyword": kw}
 
-            post_to_muse_bridge(
+            if not (isinstance(ref_record.get("visual_dna"), dict) and len(ref_record["visual_dna"]) > 0):
+                print(f"[!] [TikTok Scout] Visual DNA kosong untuk {vid_id}, lewati simpan DB.")
+                continue
+
+            save_resp = post_to_muse_bridge(
                 sender="TikTokScout",
                 recipient="Manager",
                 task_id=origin_tid,
@@ -1581,19 +1597,28 @@ async def run_discover_trend(
                 extra_payload={"reference": ref_record},
                 metadata={"reference": ref_record},
             )
-            saved_refs.append(ref_record)
+            if isinstance(save_resp, dict) and save_resp.get("ok") is True:
+                ref_id_saved = str(
+                    save_resp.get("id")
+                    or (save_resp.get("reference") or {}).get("id")
+                    or vid_id
+                )
+                saved_reference_ids.append(ref_id_saved)
+                saved_refs.append(ref_record)
+            else:
+                print(f"[!] [TikTok Scout] Gagal simpan referensi {vid_id} ke DB: {save_resp}")
 
         if saved_refs and job_gen != JOB_GENERATION:
             print(f"[ABORTED-BY-STOP] Buang broadcast TIKTOK_TREND_READY '{kw}' karena /stop-all diterima.")
             return {"aborted": True, "reason": "aborted_by_stop", "keyword": kw}
 
-        if saved_refs:
-            lines = [f"[TIKTOK_TREND_READY] Selesai membedah {len(saved_refs)} referensi video viral TikTok (No-Login V2) untuk '{kw}' (Kategori: {cat}):"]
+        if saved_refs and len(saved_reference_ids) > 0:
+            lines = [f"[TIKTOK_TREND_READY] Selesai membedah & menyimpan {len(saved_reference_ids)} referensi Visual DNA TikTok ke database untuk '{kw}' (Kategori: {cat}):"]
             for i, r in enumerate(saved_refs, start=1):
                 vdna = r.get("visual_dna") or {}
                 pblue = r.get("prompt_blueprint") or {}
                 hook = vdna.get("viral_hook_0_3s") or "-"
-                audio_rec = vdna.get("audio_format_recommendation") or pblue.get("audio_format_recommendation") or "SILENT_ACTION_BROLL"
+                audio_rec = vdna.get("audio_format_recommendation") or pblue.get("audio_format_recommendation") or "AMBIENT_PLUS_AUTO_VO"
                 phys_act = vdna.get("physical_product_action") or pblue.get("physical_product_action") or "-"
                 req_frame = vdna.get("required_framing_for_product") or pblue.get("required_framing_for_product") or vdna.get("framing_and_angle") or "-"
                 optics = vdna.get("phone_optics_and_imperfections") or vdna.get("camera_lens_feel") or "-"
@@ -1607,7 +1632,7 @@ async def run_discover_trend(
                 )
             post_to_muse_bridge(
                 sender="TikTokScout",
-                recipient="semua",
+                recipient="Manager" if is_project_room else "semua",
                 task_id=origin_tid,
                 event_type="TIKTOK_TREND_READY",
                 content="\n".join(lines),
@@ -1615,11 +1640,32 @@ async def run_discover_trend(
                     "stage": "tiktok_trend_ready",
                     "keyword": kw,
                     "product_category": cat,
+                    "db_saved": True,
+                    "saved_count": len(saved_reference_ids),
+                    "saved_reference_ids": saved_reference_ids,
                     "total_references": len(saved_refs),
                     "references": saved_refs,
                 },
             )
-        return {"ok": bool(saved_refs), "keyword": kw, "category": cat, "count": len(saved_refs), "references": saved_refs}
+        else:
+            post_to_muse_bridge(
+                sender="TikTokScout",
+                recipient="Manager" if is_project_room else "semua",
+                task_id=origin_tid,
+                event_type="TIKTOK_SCOUT_ERROR",
+                content=(
+                    f"[TIKTOK_SCOUT_ERROR] Gagal menyimpan Visual DNA ke database untuk '{kw}' "
+                    f"(0 referensi tersimpan). Gerbang dibuka dengan status gagal agar proyek bisa dilanjutkan atau diulang."
+                ),
+                metadata={
+                    "stage": "db_save_failed",
+                    "keyword": kw,
+                    "product_category": cat,
+                    "db_saved": False,
+                    "saved_count": 0,
+                },
+            )
+        return {"ok": len(saved_reference_ids) > 0, "keyword": kw, "category": cat, "count": len(saved_reference_ids), "references": saved_refs}
     except Exception as exc:
         print(f"[!] [TikTok Scout] Error run_discover_trend: {exc}\n{traceback.format_exc()}")
         return {"ok": False, "error": str(exc)}
@@ -1728,34 +1774,7 @@ async def supabase_tiktok_poller() -> None:
                         await BATCH_QUEUE.put({"keyword": kw, "max_videos": 2, "task_id": tid})
                     continue
 
-                # Trigger 2: Auto-Chain AMAN HANYA pada pesan kurasi Manager -> Eksekusi di #PROJECT-...
-                # (Auto-chain pada SHOPEE_ENRICHED_FOR_EKSEKUSI dinonaktifkan karena Manager belum memilih produk final)
-                recipient_low = str(msg.get("recipient") or "").strip().lower()
-                if (
-                    sender.lower() == "manager"
-                    and recipient_low == "eksekusi"
-                    and tid.upper().startswith("PROJECT-")
-                    and tid not in AUTO_CHAINED_TASKS
-                ):
-                    m_curated = re.search(
-                        r"(?:^|\n)\s*[-*]?\s*(?:\*\*)?(?:Produk\s+Terpilih|PRODUCT|Produk\s+Final|Produk)(?:\*\*)?\s*:\s*([^\n]+)",
-                        body,
-                        flags=re.IGNORECASE,
-                    )
-                    prod_name = m_curated.group(1).strip().strip("*`") if m_curated else ""
-                    if prod_name and len(prod_name) >= 4:
-                        PROCESSED_MESSAGE_IDS.add(mid)
-                        AUTO_CHAINED_TASKS.add(tid)
-                        cat = detect_product_category(prod_name)
-                        if not _has_fresh_reference_in_bridge(cat):
-                            core_kw = extract_core_keywords(prod_name, max_words=4)
-                            print(
-                                f"[+] [Auto-Chain] Kurasi Manager -> Eksekusi ({tid}) produk '{prod_name[:50]}' "
-                                f"belum punya referensi segar (<7h) kategori '{cat}' -> antre TikTok Scout '{core_kw}'."
-                            )
-                            if BATCH_QUEUE is not None:
-                                await BATCH_QUEUE.put({"keyword": core_kw, "product_category": cat, "max_videos": 2, "task_id": tid})
-
+                # Trigger 2 (Auto-Chain Manager -> Eksekusi) dinonaktifkan agar tidak bertabrakan dengan Freeze Gate [SCOUT-TIKTOK: ...]
                 PROCESSED_MESSAGE_IDS.add(mid)
         except Exception as exc:
             print(f"[*] [Poller TikTok] Error sementara: {exc}")
